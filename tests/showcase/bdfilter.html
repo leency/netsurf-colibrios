@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>backdrop-filter</title><style>
+body { margin: 6px; font: 12px sans-serif; }
+h4 { margin: 10px 0 3px; background: #ff0; }
+p.note { margin: 2px 0 6px; color: #555; }
+
+/* One case: the backdrop is the whole box; the tile with the filter covers
+ * its RIGHT half, so the left half is the unfiltered reference. */
+.case { display: inline-block; vertical-align: top; width: 230px;
+        margin: 0 8px 8px 0; }
+.stage { position: relative; width: 230px; height: 96px;
+         border: 1px solid #333; }
+.rainbow { height: 40px; background: linear-gradient(to right,
+           #f00, #ff0, #0f0, #0ff, #00f, #f0f); }
+.ramp { height: 26px; background: linear-gradient(to right, #000, #fff); }
+.photo { height: 30px; background: #fff; }
+.photo img { height: 30px; }
+.tile { position: absolute; top: 0; right: 0; width: 115px; height: 96px;
+        outline: 1px dashed #000; }
+.cap { font: 11px monospace; margin-top: 2px; }
+.want { color: #070; }
+
+.f-gray    { backdrop-filter: grayscale(100%); }
+.f-gray50  { backdrop-filter: grayscale(0.5); }
+.f-sepia   { backdrop-filter: sepia(100%); }
+.f-sat     { backdrop-filter: saturate(200%); }
+.f-sat0    { backdrop-filter: saturate(0); }
+.f-bright  { backdrop-filter: brightness(150%); }
+.f-dark    { backdrop-filter: brightness(0.4); }
+.f-con     { backdrop-filter: contrast(150%); }
+.f-con0    { backdrop-filter: contrast(0.3); }
+.f-inv     { backdrop-filter: invert(100%); }
+.f-hue     { backdrop-filter: hue-rotate(180deg); }
+.f-hue90   { backdrop-filter: hue-rotate(0.25turn); }
+.f-chain   { backdrop-filter: grayscale(1) brightness(1.5) contrast(2); }
+.f-wk      { -webkit-backdrop-filter: invert(1); }
+.f-none    { backdrop-filter: invert(1); }
+.f-none.off { backdrop-filter: none; }
+.f-blur    { backdrop-filter: blur(8px); }
+.f-blurinv { backdrop-filter: blur(8px) invert(1); }
+.f-opac    { backdrop-filter: opacity(0.2) invert(1); }
+.f-url     { backdrop-filter: url(#nope) invert(1); }
+
+/* Tailwind v4's own spelling: one var() per function, empty fallbacks,
+ * and a var() inside the function too. */
+.tw { --tw-backdrop-blur: ; --tw-backdrop-brightness: ;
+      --tw-backdrop-grayscale: ; --tw-backdrop-sepia: ;
+      backdrop-filter: var(--tw-backdrop-blur,) var(--tw-backdrop-brightness,)
+                       var(--tw-backdrop-grayscale,) var(--tw-backdrop-sepia,); }
+.tw-sepia { --amt: 100%; --tw-backdrop-sepia: sepia(var(--amt)); }
+.tw-bright { --tw-backdrop-brightness: brightness(150%); }
+
+/* The tile is translucent white over the filtered backdrop, as on
+ * tailwindcss.com: the filter must apply UNDER the tile's own background. */
+.tinted { background: rgba(255, 255, 255, 0.3); }
+
+/* Not inherited: the child of a filtered tile must not filter again. */
+.inner { position: absolute; left: 20px; top: 30px; width: 60px;
+         height: 30px; background: rgba(0,0,0,0.0); outline: 1px solid #00f; }
+</style></head>
+<body>
+<p class="note">Каждый случай: левая половина &mdash; без фильтра, правая (под
+пунктиром) &mdash; с <code>backdrop-filter</code>. Зелёная строка &mdash; что
+должно быть справа.</p>
+
+<h4>Цветовые функции</h4>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-gray"></div></div>
+<div class="cap">grayscale(100%)</div><div class="cap want">серое, без цвета</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-gray50"></div></div>
+<div class="cap">grayscale(0.5)</div><div class="cap want">цвет вдвое бледнее</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-sepia"></div></div>
+<div class="cap">sepia(100%)</div><div class="cap want">коричневатое</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-sat"></div></div>
+<div class="cap">saturate(200%)</div><div class="cap want">ярче цвет, шкала без изменений</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-sat0"></div></div>
+<div class="cap">saturate(0)</div><div class="cap want">серое (как grayscale)</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-bright"></div></div>
+<div class="cap">brightness(150%)</div><div class="cap want">светлее, шкала белеет раньше</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-dark"></div></div>
+<div class="cap">brightness(0.4)</div><div class="cap want">заметно темнее</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-con"></div></div>
+<div class="cap">contrast(150%)</div><div class="cap want">шкала круче, края чёрные/белые</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-con0"></div></div>
+<div class="cap">contrast(0.3)</div><div class="cap want">всё к серому, блёкло</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-inv"></div></div>
+<div class="cap">invert(100%)</div><div class="cap want">негатив, шкала белое&rarr;чёрное</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-hue"></div></div>
+<div class="cap">hue-rotate(180deg)</div><div class="cap want">цвета сдвинуты, шкала та же</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-hue90"></div></div>
+<div class="cap">hue-rotate(0.25turn)</div><div class="cap want">сдвиг на четверть круга</div></div>
+
+<h4>Списки и написания</h4>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-chain"></div></div>
+<div class="cap">grayscale(1) brightness(1.5) contrast(2)</div><div class="cap want">серое, резко чёрно-белое</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-wk"></div></div>
+<div class="cap">-webkit-backdrop-filter: invert(1)</div><div class="cap want">негатив (как Safari; Chrome префикса не знает)</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-none off"></div></div>
+<div class="cap">invert(1), затем none</div><div class="cap want">БЕЗ изменений (none перебил)</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile tinted f-gray"></div></div>
+<div class="cap">grayscale + фон rgba(255,255,255,.3)</div><div class="cap want">серое и чуть белёсое</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-inv"><div class="inner"></div></div></div>
+<div class="cap">invert(1), внутри ребёнок</div><div class="cap want">негатив везде, в синей рамке тоже (не двойной)</div></div>
+
+<h4>Как у Tailwind (var() на каждую функцию)</h4>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile tw tw-sepia"></div></div>
+<div class="cap">backdrop-sepia (sepia(var(--amt)))</div><div class="cap want">коричневатое</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile tw tw-bright"></div></div>
+<div class="cap">backdrop-brightness-150</div><div class="cap want">светлее</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile tw"></div></div>
+<div class="cap">все переменные пустые</div><div class="cap want">без изменений</div></div>
+
+<h4>Не поддержано нарочно (справа НЕ должно меняться, кроме указанного)</h4>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-blur"></div></div>
+<div class="cap">blur(8px)</div><div class="cap want">без изменений (blur отключён; в Chrome размыто)</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-blurinv"></div></div>
+<div class="cap">blur(8px) invert(1)</div><div class="cap want">негатив, без размытия (в Chrome ещё и размыто)</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-opac"></div></div>
+<div class="cap">opacity(0.2) invert(1)</div><div class="cap want">негатив (opacity пропущен)</div></div>
+<div class="case"><div class="stage"><div class="rainbow"></div><div class="ramp"></div><div class="photo"><img src="netsurf.png"></div><div class="tile f-url"></div></div>
+<div class="cap">url(#nope) invert(1)</div><div class="cap want">без изменений (весь список недействителен)</div></div>
+
+<h4>END</h4>
+</body></html>

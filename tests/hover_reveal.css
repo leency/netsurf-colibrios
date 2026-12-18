@@ -1,0 +1,7 @@
+.bbclink{display:inline-flex;position:relative;pointer-events:none;opacity:0}
+.bbclink::after{content:'';display:block;position:absolute;height:2px;opacity:0}
+.bbclink:hover::after,.bbclink:focus::after,.bbclink[data-open='true']::after{width:100%;opacity:1}
+.rozicon{position:absolute;opacity:0}
+.rozitem:hover .rozicon{opacity:1}
+.sronly{position:absolute;overflow:hidden;margin:0;width:1px;height:1px;clip-path:inset(100%);clip:rect(1px, 1px, 1px, 1px);white-space:nowrap}
+.sprite{position:absolute;clip:rect(0, 80px, 20px, 0);width:80px;height:20px}

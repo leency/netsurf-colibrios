@@ -31,6 +31,7 @@
  *
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -147,6 +148,7 @@ typedef struct {
 	llcache_validate no_cache;	/**< No-Cache Cache-control parameter */
 	char *etag;		/**< Etag: response header */
 	time_t last_modified;	/**< Last-Modified: response header */
+	bool no_store;		/**< No-Store Cache-control parameter */
 } llcache_cache_control;
 
 /** Representation of a fetch header */
@@ -196,12 +198,26 @@ struct llcache_object {
 	llcache_header *headers;     /**< Fetch headers */
 	size_t num_headers;	     /**< Number of fetch headers */
 
+	/** HTTP status of the response this object carries, 0 if unknown
+	 * (not HTTP, or reconstructed from the disc cache). Recorded while
+	 * the fetch is live because the fetch is gone by the time a client
+	 * asks: an `<object data=...>` that got a 404 must show its fallback
+	 * even though the 404 body decoded perfectly well (Acid3 test 16
+	 * ships a decoy PNG in the error body). */
+	long http_code;
+
 	/* Instrumentation. These elements are strictly for information
 	 * to improve the cache performance and to provide performance
 	 * metrics. The values are non-authoritative and must not be used to
 	 * determine object lifetime etc.
 	 */
 	time_t last_used; /**< time the last user was removed from the object */
+
+	/** Pass of llcache_catch_up_all_users() that has already notified this
+	 * object's users. See the walk there: it cannot hold ->next across a
+	 * notify, so it restarts from the head each time and uses this to skip
+	 * what it has done. */
+	uint64_t notify_gen;
 };
 
 /**
@@ -246,6 +262,14 @@ struct llcache_s {
 	size_t minimum_bandwidth;
 
 	/**
+	 * Monotonic time (ms) at which writeout deferral began because
+	 * fetches were active, or 0 when not currently deferring. Used
+	 * to cap the total deferral so constantly-polling pages cannot
+	 * starve the writeout forever.
+	 */
+	uint64_t persist_defer_start;
+
+	/**
 	 * The maximum bandwidth to allow the backing store to use in
 	 * bytes/second
 	 */
@@ -271,6 +295,39 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p);
 
 /* forward referenced catch up function */
 static void llcache_users_not_caught_up(void);
+
+/* TEMPORARY (flexmaxh hang): re-entrancy depth of llcache_catch_up_all_users.
+ * A client callback can reach back into llcache (an object DONE triggers a
+ * re-box, which retrieves more objects), so the catch-up pass can nest. The
+ * trace pairs each `LLC fresh` with the pass that is supposed to notify it. */
+static int llcache_catch_up_depth = 0;
+
+/* How deep llcache_sync_catch_up() may nest before it refuses to recurse.
+ *
+ * The nesting is real and load-bearing at depth 1-2 (a client callback pumps
+ * getComputedStyle, which flushes styles, which syncs the cache), so it cannot
+ * simply be forbidden. But it had NO ceiling, and each level costs a full
+ * catch-up frame plus the client callback, the style flush and whatever layout
+ * that reaches -- kilobytes of stack apiece, with a script often running at the
+ * bottom. NetSurf's stack here is the 8 MiB block __crt_start takes from the
+ * kernel heap (fn 68.12) and nothing watches it: a runaway nest walked off the
+ * bottom of it and the kernel killed the process with a page fault whose EIP
+ * pointed at JS_CallInternal -- the innocent frame that happened to be the one
+ * to touch the guard page, which is why the trace named the JS engine for a
+ * crash the JS engine had no part in.
+ *
+ * Beyond the ceiling the work is not dropped, only deferred: the pass is marked
+ * not-caught-up, which arms the scheduled catch-up that runs from the event
+ * loop with the whole stack to itself. */
+#define LLCACHE_MAX_CATCH_UP_DEPTH 8
+
+/** Pass counter for llcache_catch_up_all_users(); see llcache_object::notify_gen.
+ * Monotonic, so a nested pass's higher stamp also counts as done for the outer
+ * one and the two cannot ping-pong over the same object. */
+static uint64_t llcache_notify_gen = 0;
+
+/* TEMPORARY: which call site last re-homed an llcache user. */
+static const char *llcache_add_user_why = "?";
 
 
 /******************************************************************************
@@ -375,6 +432,47 @@ static nserror llcache_object_remove_user(llcache_object *object,
 }
 
 /**
+ * Remove a user that a client callback may have moved to another object.
+ *
+ * A redirect, a 304 Not Modified and the stale-copy fallback all migrate
+ * EVERY user of an object onto a different one. Upstream can hold `object`
+ * across a callback because there a callback is a leaf: the cache is only
+ * ever pumped from the scheduler. This port pumps the fetchers and the cache
+ * synchronously from inside client code -- fetch_sync_poll() +
+ * llcache_sync_catch_up() under getComputedStyle(), see
+ * html_css_flush_pending_styles() -- so by the time a callback returns the
+ * user can belong somewhere else entirely, and unlinking it from the object
+ * the loop started on trips the ownership assertion in
+ * llcache_object_remove_user(). Gitea's "Upload file" (a 303 to /user/login,
+ * whose bundle measures styles while the base sheets are still revalidating)
+ * hit exactly that. Unlink from wherever the user lives now.
+ */
+static nserror llcache_object_unlink_user(llcache_object *object,
+		llcache_object_user *user)
+{
+	llcache_object_user *u;
+
+	for (u = object->users; u != NULL; u = u->next) {
+		if (u == user)
+			return llcache_object_remove_user(object, user);
+	}
+
+	/* Migrated away, so this object's list is not where it lives and its
+	 * new owner does the teardown. Do NOT chase user->handle->object to
+	 * find that owner: nothing clears that pointer when an object is
+	 * destroyed, and following it faulted inside
+	 * llcache_object_remove_user() with object = 0x45554e45 -- four bytes
+	 * of a string in freed memory -- on clicking "New file" in gitea's
+	 * Add File menu. `object` is the only pointer here that is
+	 * guaranteed live.
+	 *
+	 * NSERROR_NOT_FOUND tells the caller the user is still linked
+	 * somewhere, so it must not be destroyed: llcache_object_user_destroy()
+	 * asserts it has been unlinked first. */
+	return NSERROR_NOT_FOUND;
+}
+
+/**
  * Iterate the users of an object, calling their callbacks.
  *
  * \param object	The object to iterate
@@ -390,22 +488,37 @@ static nserror llcache_send_event_to_users(llcache_object *object,
 	user = object->users;
 	while (user != NULL) {
 		bool was_target = user->iterator_target;
+		bool migrated;
+
 		user->iterator_target = true;
 
 		error = user->handle->cb(user->handle, event,
 					user->handle->pw);
+
+		/* see llcache_object_unlink_user() */
+		migrated = (user->handle != NULL &&
+			    user->handle->object != object);
 
 		next_user = user->next;
 
 		user->iterator_target = was_target;
 
 		if (user->queued_for_delete && !was_target) {
-			llcache_object_remove_user(object, user);
-			llcache_object_user_destroy(user);
+			if (llcache_object_unlink_user(object, user) ==
+					NSERROR_OK)
+				llcache_object_user_destroy(user);
 		}
 
 		if (error != NSERROR_OK)
 			break;
+
+		if (migrated) {
+			/* next_user was read from a list that is no longer
+			 * this object's. Stop here; the users are caught up
+			 * on their new object by the next pass. */
+			llcache_users_not_caught_up();
+			break;
+		}
 
 		user = next_user;
 	}
@@ -571,6 +684,51 @@ static nserror llcache_fetch_split_header(const uint8_t *data, size_t len,
 	return NSERROR_OK;
 }
 
+/* ---- server/client clock skew ------------------------------------------
+ *
+ * RFC 2616 13.2.3 puts `res_time - date` into an object's age: the local
+ * clock when the response arrived, minus the server's own Date header. That
+ * term only means anything if the two clocks agree, and on ColibriOS they
+ * routinely do not -- the RTC is read as though it were UTC when it is in
+ * fact local time, so a machine in UTC+3 sees every response as three hours
+ * old and NOTHING is ever fresh. investing.com's icon sprite ships
+ * `cache-control: max-age=1200` and was refetched 65 times in a single page
+ * load because of it; every other asset on the page was fetched exactly
+ * twice.
+ *
+ * So measure the skew rather than assume it away. A response generated on
+ * the spot has a true age of zero, which makes the observed `res_time -
+ * date` exactly the skew; anything that sat in an upstream cache observes
+ * more. The minimum over every response this run therefore converges on the
+ * skew from above, and subtracting it leaves the real age.
+ *
+ * Erring low is the safe direction: an underestimate only leaves objects
+ * looking older than they are, which is precisely today's behaviour.
+ */
+static time_t llcache_clock_skew;
+static bool llcache_clock_skew_known;
+
+static void llcache_note_clock_skew(time_t res_time, time_t date)
+{
+	time_t observed;
+
+	if (res_time == 0 || date == 0)
+		return;
+
+	observed = res_time - date;
+
+	if (llcache_clock_skew_known && observed >= llcache_clock_skew)
+		return;
+
+	llcache_clock_skew = observed;
+	llcache_clock_skew_known = true;
+
+	{ extern void nsk_log(const char *); char b[96];
+	  snprintf(b, sizeof(b), "LLC clock skew %lds (local - server)\n",
+	    (long) observed);
+	  nsk_log(b); }
+}
+
 /**
  * parse cache control header value
  *
@@ -592,11 +750,16 @@ llcache_fetch_parse_cache_control(llcache_object *object, char *value)
 
 	if (http_cache_control_no_cache(cc) ||
 			http_cache_control_no_store(cc)) {
-		/**
-		 * \todo When we get a disk cache we should
-		 *  distinguish between these two.
-		 */
 		object->cache.no_cache = LLCACHE_VALIDATE_ALWAYS;
+	}
+
+	/* no-store additionally forbids the response from ever reaching
+	 * the disc cache. Kept separate from the validate-always flag so
+	 * build_candidate_list() can tell the two apart: no-cache
+	 * responses may be persisted and revalidated, no-store must not
+	 * be written out at all. */
+	if (http_cache_control_no_store(cc)) {
+		object->cache.no_store = true;
 	}
 
 	if (http_cache_control_has_max_age(cc)) {
@@ -648,6 +811,9 @@ llcache_fetch_header_cache_control(llcache_object *object,
 				NSLOG(llcache, INFO,
 				      "Processing Date header value \"%s\" returned %d",
 				      value, res);
+			} else {
+				llcache_note_clock_skew(object->cache.res_time,
+							object->cache.date);
 			}
 		} else if (strcasecmp(name, "ETag") == 0) {
 			/* extract ETag header */
@@ -889,6 +1055,89 @@ static nserror get_referer_header(nsurl *url, nsurl *referer, char **header_out)
 }
 
 /**
+ * Construct the Origin header a POST navigation has to carry.
+ *
+ * Fetch requires Origin on every request whose method is not GET or HEAD --
+ * including an ordinary <form method="post"> navigation -- and servers lean
+ * on it as their CSRF check, because unlike Referer it cannot be turned off.
+ * XHR and fetch() add it for themselves (XMLHttpRequest.bnd); documents come
+ * through here, and did not, so every form POST arrived looking like it came
+ * from nowhere.
+ *
+ * chatgpt.com is where that showed: closing the cookie banner by its X
+ * submits a real `<form action="/unauth-mweb/privacy" method="post">` (the
+ * banner works with JS off), and the server answered
+ * **403 "Invalid request origin"** -- a bare error page in place of the whole
+ * site. The site's own XHR to the same endpoint, a few lines earlier in the
+ * log, carried Origin and got its 303.
+ *
+ * The value is the ORIGIN of the page that initiated the navigation, which is
+ * what `referer` holds here. Two cases send `Origin: null` instead, both
+ * matching what browsers do rather than leaking a scheme downgrade: no
+ * referer to take an origin from, and an https page posting to a non-https
+ * target.
+ *
+ * \param url The url being navigated to
+ * \param referer The referring url, or NULL
+ * \param header_out A pointer to receive the header. The buffer must
+ *                    be freed by the caller.
+ * \return NSERROR_OK and \a header_out updated on success else error code
+ */
+static nserror get_origin_header(nsurl *url, nsurl *referer, char **header_out)
+{
+	lwc_string *scheme = NULL;
+	lwc_string *ref_scheme = NULL;
+	char *origin = NULL;
+	size_t origin_len = 0;
+	bool ref_https = false;
+	bool target_https = false;
+	char *header;
+	size_t len;
+
+	if (referer != NULL) {
+		scheme = nsurl_get_component(url, NSURL_SCHEME);
+		ref_scheme = nsurl_get_component(referer, NSURL_SCHEME);
+	}
+
+	if (scheme != NULL && ref_scheme != NULL) {
+		if (lwc_string_isequal(ref_scheme, corestring_lwc_https,
+				       &ref_https) != lwc_error_ok) {
+			ref_https = false;
+		}
+		if (lwc_string_isequal(scheme, corestring_lwc_https,
+				       &target_https) != lwc_error_ok) {
+			target_https = false;
+		}
+
+		if (ref_https == false || target_https == true) {
+			nsurl_get(referer,
+				  NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+				  &origin, &origin_len);
+		}
+	}
+
+	if (scheme != NULL) {
+		lwc_string_unref(scheme);
+	}
+	if (ref_scheme != NULL) {
+		lwc_string_unref(ref_scheme);
+	}
+
+	len = SLEN("Origin: ") + (origin != NULL ? origin_len : SLEN("null")) + 1;
+	header = malloc(len);
+	if (header == NULL) {
+		free(origin);
+		return NSERROR_NOMEM;
+	}
+
+	snprintf(header, len, "Origin: %s", origin != NULL ? origin : "null");
+	free(origin);
+
+	*header_out = header;
+	return NSERROR_OK;
+}
+
+/**
  * (Re)fetch an object
  *
  * Sets up headers and attempts to start an actual fetch from the
@@ -916,8 +1165,8 @@ static nserror llcache_object_refetch(llcache_object *object)
 		}
 	}
 
-	/* Generate headers */
-	headers = malloc(4 * sizeof(char *));
+	/* Generate headers: etag, modified-since, Referer, Origin, NULL. */
+	headers = malloc(5 * sizeof(char *));
 	if (headers == NULL) {
 		return NSERROR_NOMEM;
 	}
@@ -966,6 +1215,17 @@ static nserror llcache_object_refetch(llcache_object *object)
 			header_idx++;
 		}
 	}
+
+	/* Origin header -- POST only, and unlike Referer it is not the user's
+	 * to switch off: servers reject the request without it. */
+	if (object->fetch.post != NULL) {
+		if (get_origin_header(object->url,
+				      object->fetch.referer,
+				      &headers[header_idx]) == NSERROR_OK) {
+			header_idx++;
+		}
+	}
+
 	headers[header_idx] = NULL;
 
 	/* Reset cache control data */
@@ -1138,8 +1398,12 @@ llcache_object_rfc2616_remaining_lifetime(const llcache_cache_control *cd)
 	int current_age, freshness_lifetime;
 	time_t now = time(NULL);
 
-	/* Calculate staleness of cached object as per RFC 2616 13.2.3/13.2.4 */
-	current_age = max(0, (cd->res_time - cd->date));
+	/* Calculate staleness of cached object as per RFC 2616 13.2.3/13.2.4.
+	 *
+	 * The apparent age is the only term that straddles two clocks, so it
+	 * is the only one that carries the skew -- see llcache_note_clock_skew().
+	 */
+	current_age = max(0, (cd->res_time - cd->date - llcache_clock_skew));
 	current_age = max(current_age, (cd->age == INVALID_AGE) ? 0 : cd->age);
 	current_age += cd->res_time - cd->req_time + now - cd->res_time;
 
@@ -1149,7 +1413,9 @@ llcache_object_rfc2616_remaining_lifetime(const llcache_cache_control *cd)
 	} else if (cd->expires != 0) {
 		freshness_lifetime = cd->expires - cd->date;
 	} else if (cd->last_modified != 0) {
-		freshness_lifetime = (now - cd->last_modified) / 10;
+		/* Last-Modified is the server's clock, `now` is ours. */
+		freshness_lifetime =
+			(now - llcache_clock_skew - cd->last_modified) / 10;
 	} else {
 		freshness_lifetime = 0;
 	}
@@ -1201,6 +1467,14 @@ static bool llcache_object_is_fresh(const llcache_object *object)
 /**
  * Clone an object's cache data
  *
+ * Validators and timing only. The `no-cache` / `no-store` directives are
+ * deliberately NOT carried across: they belong to one response, and both
+ * callers here move data between two different responses. Cloning them made
+ * the flag one-way -- a revalidation primed from the stored copy started out
+ * already forbidden, its own reply could only agree, and merging that back
+ * confirmed the ban for ever. llcache_fetch_notmodified() installs the
+ * directives the 304 actually carried instead.
+ *
  * \post If \a deep is false, then any pointers in \a source will be set to NULL
  *
  * \param source       Source object containing cache data to clone
@@ -1246,9 +1520,6 @@ static nserror llcache_object_clone_cache_data(llcache_object *source,
 
 	if (source->cache.max_age != INVALID_AGE)
 		destination->cache.max_age = source->cache.max_age;
-
-	if (source->cache.no_cache != LLCACHE_VALIDATE_FRESH)
-		destination->cache.no_cache = source->cache.no_cache;
 
 	if (source->cache.last_modified != 0)
 		destination->cache.last_modified = source->cache.last_modified;
@@ -1931,6 +2202,31 @@ llcache_object_retrieve_from_cache(nsurl *url,
 	/* Search for the most recently fetched matching object */
 	for (obj = llcache->cached_objects; obj != NULL; obj = obj->next) {
 
+		/* A fetch that died before the response started leaves a
+		 * COMPLETE object with no headers and no data behind. That is
+		 * not a cached copy of anything: it cannot answer a request
+		 * and there is nothing in it to revalidate. But it IS the
+		 * newest match for the URL, so it displaced the real entry and
+		 * poisoned every later request -- each one went down the
+		 * revalidation path with the husk as its candidate, and when
+		 * the revalidation failed too (as it will, while the host is
+		 * still unreachable) the FETCH_ERROR fallback below handed the
+		 * user that same husk. No Content-Type, so hlcache rejects the
+		 * whole thing as UnacceptableType and the image never draws
+		 * again -- not even once the network comes back, because the
+		 * husk keeps answering. tomshardware.com lost two of the three
+		 * Firework video posters to this: one TLS handshake timeout on
+		 * cdn3.fireworktv.com, and the eight retries that followed were
+		 * all answered from the corpse of the first.
+		 *
+		 * An object still fetching is a different thing entirely: it
+		 * has no headers YET, and joining it is how a second <img> with
+		 * the same src shares the first one's fetch. Only COMPLETE
+		 * counts as a husk. */
+		if (obj->fetch.state == LLCACHE_FETCH_COMPLETE &&
+		    obj->num_headers == 0 && obj->source_len == 0)
+			continue;
+
 		if ((newest == NULL ||
 		     obj->cache.req_time > newest->cache.req_time) &&
 		    nsurl_compare(obj->url, url,
@@ -1972,9 +2268,48 @@ llcache_object_retrieve_from_cache(nsurl *url,
 		/* Found a suitable object, and it's still fresh */
 		NSLOG(llcache, DEBUG, "Found fresh %p", newest);
 
+		{ extern void nsk_log(const char *); char b[300];
+		  snprintf(b, sizeof(b),
+		    "LLC fresh obj=%p st=%d hdrs=%u %.170s\n",
+		    (void *)newest, (int)newest->fetch.state,
+		    (unsigned)newest->num_headers, nsurl_access(url));
+		  nsk_log(b); }
+
 		/* The client needs to catch up with the object's state.
 		 * This will occur the next time that llcache_poll is called.
 		 */
+
+		/* "Fresh" also covers an object that is merely still fetching
+		 * (see llcache_object_is_fresh()), which is how a second <img>
+		 * with the same src joins the first one's fetch. For a stale-ok
+		 * caller that dedup is a trap: the first copy of the image was
+		 * served from the stale candidate below and paints at once,
+		 * while every later copy of the SAME picture lands here on the
+		 * background revalidation and waits out the round trip. On
+		 * kolibrios.org the language flags repeat four times each, so
+		 * three quarters of them would still trickle in late.
+		 *
+		 * Serve them the same candidate the first one got. It is pinned
+		 * for as long as the revalidation is in flight (candidate_count
+		 * is what the fetching object holds it by), so it cannot be
+		 * cleaned out from under these users. */
+		if ((flags & LLCACHE_RETRIEVE_STALE_OK) != 0 &&
+		    newest->fetch.state != LLCACHE_FETCH_COMPLETE &&
+		    newest->candidate != NULL &&
+		    newest->candidate->fetch.state == LLCACHE_FETCH_COMPLETE &&
+		    newest->candidate->num_headers > 0 &&
+		    newest->candidate->source_len > 0) {
+			{ extern void nsk_log(const char *); char b[260];
+			  snprintf(b, sizeof(b),
+			    "LLC stale-share cand=%p len=%u reval=%p %.140s\n",
+			    (void *) newest->candidate,
+			    (unsigned) newest->candidate->source_len,
+			    (void *) newest, nsurl_access(url)); nsk_log(b); }
+
+			*result = newest->candidate;
+
+			return NSERROR_OK;
+		}
 
 		/* ensure the source data is present */
 		error = llcache_retrieve_persisted_data(newest);
@@ -2014,6 +2349,30 @@ llcache_object_retrieve_from_cache(nsurl *url,
 
 			NSLOG(llcache, DEBUG, "Found candidate %p (%p)", obj, newest);
 
+			/* Why the stored copy was not good enough, in the
+			 * terms llcache_object_rfc2616_remaining_lifetime()
+			 * actually decides on. A revalidation that should not
+			 * have happened is invisible without these: the
+			 * candidate looks perfectly cacheable from outside,
+			 * and the header that ruined it may not even be the
+			 * one a `curl -I` shows. */
+			{ extern void nsk_log(const char *); char b[400];
+			  const llcache_cache_control *cc = &newest->cache;
+			  snprintf(b, sizeof(b),
+			    "LLC revalidate new=%p cand=%p hdrs=%u "
+			    "nocache=%d nostore=%d maxage=%d age=%d "
+			    "expires=%ld date=%ld res-date=%ld now-req=%ld "
+			    "%.150s\n",
+			    (void *)obj, (void *)newest,
+			    (unsigned)newest->num_headers,
+			    (int)cc->no_cache, (int)cc->no_store,
+			    cc->max_age, cc->age,
+			    (long)cc->expires, (long)cc->date,
+			    (long)(cc->res_time - cc->date),
+			    (long)(time(NULL) - cc->req_time),
+			    nsurl_access(url));
+			  nsk_log(b); }
+
 			/* Clone candidate's cache data */
 			error = llcache_object_clone_cache_data(newest, obj, true);
 			if (error != NSERROR_OK) {
@@ -2036,6 +2395,64 @@ llcache_object_retrieve_from_cache(nsurl *url,
 
 			/* Add new object to cache */
 			llcache_object_add_to_list(obj, &llcache->cached_objects);
+
+			/* The fetcher can report FETCH_ERROR from inside
+			 * fetch_start -- it does so whenever the connection
+			 * cannot even be opened -- and that lands in
+			 * llcache_fetch_callback before this object has a
+			 * single user, so the fallback there has nobody to
+			 * move onto the stale copy. Catch it here: an object
+			 * that is already complete without a single header is
+			 * an empty husk, and handing it back costs the caller
+			 * the Content-Type (hlcache then rejects the whole
+			 * fetch as "UnacceptableType"). Serve the stale copy
+			 * we were revalidating instead; the husk stays in the
+			 * cache list for llcache_clean to reap. */
+			if (obj->fetch.state == LLCACHE_FETCH_COMPLETE &&
+					obj->num_headers == 0 &&
+					obj->users == NULL &&
+					obj->candidate == NULL) {
+				{ extern void nsk_log(const char *); char b[260];
+				  snprintf(b, sizeof(b),
+				    "LLC revalidate-failed-sync obj=%p -> stale cand=%p %.150s\n",
+				    (void *) obj, (void *) newest,
+				    nsurl_access(url)); nsk_log(b); }
+
+				*result = newest;
+
+				return NSERROR_OK;
+			}
+
+			/* stale-while-revalidate: the fetch above is now running
+			 * in the background, so hand the caller the copy we
+			 * already have instead of making it wait a round trip
+			 * for a 304 that will only say "the one you have".
+			 *
+			 * The result of the revalidation is NOT delivered to
+			 * this caller: on a 304 there is nothing to deliver
+			 * (llcache_fetch_notmodified() finds our object has no
+			 * users of its own, folds its cache data into the
+			 * candidate, and the candidate -- the very object
+			 * returned here -- becomes the live one), and on a 200
+			 * the new object simply takes over as the newest match
+			 * for the URL, so the NEXT load picks it up. One load of
+			 * staleness for an image that genuinely changed is the
+			 * whole price, and it is only ever paid by contents the
+			 * caller has declared cosmetic. */
+			if ((flags & LLCACHE_RETRIEVE_STALE_OK) != 0 &&
+			    newest->fetch.state == LLCACHE_FETCH_COMPLETE &&
+			    newest->num_headers > 0 &&
+			    newest->source_len > 0) {
+				{ extern void nsk_log(const char *); char b[260];
+				  snprintf(b, sizeof(b),
+				    "LLC stale-serve cand=%p len=%u reval=%p %.140s\n",
+				    (void *) newest, (unsigned) newest->source_len,
+				    (void *) obj, nsurl_access(url)); nsk_log(b); }
+
+				*result = newest;
+
+				return NSERROR_OK;
+			}
 
 			*result = obj;
 
@@ -2185,6 +2602,14 @@ static nserror llcache_object_add_user(llcache_object *object,
 	object->users = user;
 
 	NSLOG(llcache, DEBUG, "Adding user %p to %p", user, object);
+
+	{ extern void nsk_log(const char *); char b[160];
+	  snprintf(b, sizeof(b),
+	    "LLCUSER add(%s) user=%p handle=%p ustate=%d obj=%p objstate=%d %.60s\n",
+	    llcache_add_user_why,
+	    (void *) user, (void *) user->handle, (int) user->handle->state,
+	    (void *) object, (int) object->fetch.state,
+	    nsurl_access(object->url)); nsk_log(b); }
 
 	return NSERROR_OK;
 }
@@ -2353,13 +2778,28 @@ static nserror llcache_fetch_redirect(llcache_object *object,
 			&match) == lwc_error_ok && match == false) &&
 	    (lwc_string_isequal(object_scheme, corestring_lwc_about,
 			&match) == lwc_error_ok && match == false)) {
-		/* file, about and resource are not valid redirect targets */
-		if ((lwc_string_isequal(object_scheme, corestring_lwc_file,
+		/* file, about and resource are not valid redirect targets.
+		 *
+		 * The three tests below asked `object_scheme` -- the scheme
+		 * being redirected FROM, which the enclosing condition has
+		 * just established is neither resource: nor about:, so the
+		 * whole guard only ever fired on a file: source and `scheme`,
+		 * the target it means to inspect, went unused. A remote server
+		 * could therefore redirect a page straight at
+		 * file:///hd0/1/... and have it loaded; mainstream browsers
+		 * refuse. Ask the target. resource: -> file: still works: the
+		 * outer condition exempts a resource: source, which is how
+		 * resource:favicon.ico reaches res/favicon.png. */
+		if ((lwc_string_isequal(scheme, corestring_lwc_file,
 				&match) == lwc_error_ok && match == true) ||
-		    (lwc_string_isequal(object_scheme, corestring_lwc_about,
+		    (lwc_string_isequal(scheme, corestring_lwc_about,
 				&match) == lwc_error_ok && match == true) ||
-		    (lwc_string_isequal(object_scheme, corestring_lwc_resource,
+		    (lwc_string_isequal(scheme, corestring_lwc_resource,
 				&match) == lwc_error_ok && match == true)) {
+			{ extern void nsk_log(const char *); char b[260];
+			  snprintf(b, sizeof(b),
+				   "LLCREDIR blocked target scheme %.180s\n",
+				   nsurl_access(hsts_url)); nsk_log(b); }
 			lwc_string_unref(object_scheme);
 			lwc_string_unref(scheme);
 			nsurl_unref(hsts_url);
@@ -2379,11 +2819,38 @@ static nserror llcache_fetch_redirect(llcache_object *object,
 	if (http_code == 301 || http_code == 302 || http_code == 303) {
 		/* 301, 302, 303 redirects are all unconditional GET requests */
 		post = NULL;
-	} else if (http_code != 307 || post != NULL) {
-		/** \todo 300, 305, 307 with POST */
+	} else if (http_code == 300 || http_code == 305) {
+		/* 300 Multiple Choices names no single target, and 305 Use
+		 * Proxy must never be followed automatically (RFC 7231 6.4.5).
+		 * No mainstream browser follows either, but the https fetcher
+		 * forwards every 3xx that carries a Location, so both do reach
+		 * here. Say so: dropping a redirect leaves a blank window and
+		 * no other trace in the log. */
+		{ extern void nsk_log(const char *); char b[260];
+		  snprintf(b, sizeof(b), "LLCREDIR unhandled code=%d %.180s\n",
+			   (int) http_code, nsurl_access(hsts_url)); nsk_log(b); }
 		nsurl_unref(hsts_url);
 		return NSERROR_OK;
 	}
+	/* Everything else keeps the method and the body -- `post` is passed
+	 * through unchanged:
+	 *
+	 *  - 307 and 308 are method-preserving by definition (RFC 7231 6.4.7,
+	 *    RFC 7538 3). The old test was `http_code != 307 || post != NULL`,
+	 *    so 308 was silently dropped: the fetchers reported
+	 *    FETCH_REDIRECT, llcache returned OK without starting anything and
+	 *    the window stayed blank. http://mspaintmeme.com/ answers 308 to
+	 *    https and showed nothing at all. A 307/308 carrying POST data was
+	 *    dropped the same way; llcache_object_fetch() clones the post
+	 *    data, so forwarding it is safe.
+	 *
+	 *  - the fetchers' own synthetic retries report FETCH_REDIRECT with
+	 *    the FAILING status still set on the fetch, so the code here is
+	 *    4xx/5xx rather than 3xx: the plain-HTTP `NON2XX -> retrying over
+	 *    TLS` upgrade (http://twitter.com/ answers 520), the Cloudflare
+	 *    h2-challenge retry over HTTP/1.1 (CFWALL, 403) and the neutral-UA
+	 *    retry (UAWALL, 4xx). The same test dropped all three, so none of
+	 *    them had ever actually run. */
 
 	/* Attempt to fetch target URL */
 	error = llcache_object_retrieve(hsts_url, object->fetch.flags,
@@ -2402,10 +2869,126 @@ static nserror llcache_fetch_redirect(llcache_object *object,
 		next = user->next;
 
 		llcache_object_remove_user(object, user);
+		llcache_add_user_why = "redirect";
 		llcache_object_add_user(dest, user);
 	}
 
 	/* Dest is now our object */
+	*replacement = dest;
+
+	return NSERROR_OK;
+}
+
+/**
+ * Retry a dead http:// fetch over https://
+ *
+ * Plenty of hosts no longer answer on port 80 at all, or answer it with
+ * something that never becomes a response (a reset, a black hole, a TLS
+ * server sat on the wrong port). The user typed a bare hostname, the port
+ * defaulted the scheme to http, and all they get is "Error occurred
+ * fetching page". Every one of those sites is reachable on 443, so before
+ * showing the error page, try the same URL as https once.
+ *
+ * Only for a fetch that died before producing anything: once headers or
+ * body bytes have arrived the server did answer, and the error is a real
+ * one that must not be papered over. POSTs are never replayed -- a silent
+ * re-send against a different origin is not ours to make.
+ *
+ * The upgraded fetch cannot come back here (its scheme is https), so this
+ * is one-shot by construction.
+ *
+ * \param object       Object whose http:// fetch failed
+ * \param replacement  Pointer to location to receive replacement object
+ * \return NSERROR_OK if the retry was started (users moved to the
+ *         replacement), NSERROR_NOT_FOUND if this fetch is not a
+ *         candidate and the caller should report the error as usual,
+ *         appropriate error otherwise
+ */
+static nserror llcache_fetch_https_retry(llcache_object *object,
+		llcache_object **replacement)
+{
+	nserror error;
+	llcache_object *dest;
+	llcache_object_user *user, *next;
+	lwc_string *scheme;
+	nsurl *https_url;
+	bool match;
+	llcache_event event;
+
+	if (object->source_len > 0 || object->num_headers > 0 ||
+	    object->fetch.post != NULL ||
+	    object->fetch.redirect_count > 10) {
+		return NSERROR_NOT_FOUND;
+	}
+
+	scheme = nsurl_get_component(object->url, NSURL_SCHEME);
+	if (scheme == NULL) {
+		return NSERROR_NOT_FOUND;
+	}
+	if (lwc_string_caseless_isequal(scheme, corestring_lwc_http,
+			&match) != lwc_error_ok || match == false) {
+		lwc_string_unref(scheme);
+		return NSERROR_NOT_FOUND;
+	}
+	lwc_string_unref(scheme);
+
+	/* An explicit :80 is dropped by nsurl as redundant for http, so the
+	 * upgraded URL is https://host/... with the default 443. */
+	error = nsurl_replace_scheme(object->url, corestring_lwc_https,
+			&https_url);
+	if (error != NSERROR_OK) {
+		return NSERROR_NOT_FOUND;
+	}
+
+	if (fetch_can_fetch(https_url) == false) {
+		nsurl_unref(https_url);
+		return NSERROR_NOT_FOUND;
+	}
+
+	{ extern void nsk_log(const char *); char b[300];
+	  snprintf(b, sizeof(b), "LLC http-failed, retrying as https: %.240s\n",
+	    nsurl_access(https_url)); nsk_log(b); }
+
+	/* The dead fetch is finished with */
+	object->fetch.state = LLCACHE_FETCH_COMPLETE;
+	object->fetch.fetch = NULL;
+	if (object->candidate != NULL) {
+		object->candidate->candidate_count--;
+		object->candidate = NULL;
+	}
+	llcache_invalidate_cache_control_data(object);
+
+	/* Tell the users, so the url bar and history follow the upgrade
+	 * exactly as they would a 301 to the same place. */
+	event.type = LLCACHE_EVENT_REDIRECT;
+	event.data.redirect.from = object->url;
+	event.data.redirect.to = https_url;
+
+	error = llcache_send_event_to_users(object, &event);
+	if (error != NSERROR_OK) {
+		nsurl_unref(https_url);
+		return error;
+	}
+
+	error = llcache_object_retrieve(https_url, object->fetch.flags,
+			object->fetch.referer, NULL,
+			object->fetch.redirect_count + 1,
+			false, &dest);
+
+	nsurl_unref(https_url);
+
+	if (error != NSERROR_OK) {
+		return error;
+	}
+
+	for (user = object->users; user != NULL; user = next) {
+		next = user->next;
+
+		llcache_object_remove_user(object, user);
+		llcache_add_user_why = "https-upgrade";
+		llcache_object_add_user(dest, user);
+	}
+
 	*replacement = dest;
 
 	return NSERROR_OK;
@@ -2448,6 +3031,7 @@ static nserror llcache_fetch_notmodified(llcache_object *object,
 			next = user->next;
 
 			llcache_object_remove_user(object, user);
+			llcache_add_user_why = "notmodified";
 			llcache_object_add_user(object->candidate, user);
 		}
 
@@ -2459,12 +3043,28 @@ static nserror llcache_fetch_notmodified(llcache_object *object,
 				false);
 		/* Bring candidate's cache data up to date */
 		llcache_object_cache_update(object->candidate);
-		/* Revert no-cache to normal, if required */
-		if (object->candidate->cache.no_cache ==
-				LLCACHE_VALIDATE_ONCE) {
-			object->candidate->cache.no_cache =
-				LLCACHE_VALIDATE_FRESH;
-		}
+
+		/* The 304's directives REPLACE the stored ones, rather than
+		 * being OR-ed onto them. This is what RFC 9111 5.2 asks for --
+		 * freshness is decided by the most recent response -- and it
+		 * is also the only way out of a ban.
+		 *
+		 * Sites behind a bot-mitigation front end hand out both: the
+		 * origin's `Cache-Control: max-age=315360000` and, on the
+		 * response that plants the challenge cookie, a second
+		 * `Cache-Control: no-cache, no-store, must-revalidate` of the
+		 * front end's own. Whoever loads such a URL first stored it
+		 * forbidden, and once forbidden it could never be released:
+		 * every later user revalidated, and every 304 -- carrying only
+		 * the clean ten-year header, the cookie now being held --
+		 * changed nothing. habr.com's icon sprite came back nine times
+		 * in one load that way, once per distinct `#fragment` user.
+		 *
+		 * This also subsumes the old VALIDATE_ONCE revert: a "check it
+		 * once" mark is cleared by the check, unless the answer itself
+		 * asks for another one. */
+		object->candidate->cache.no_cache = object->cache.no_cache;
+		object->candidate->cache.no_store = object->cache.no_store;
 
 		/* Candidate is now our object */
 		*replacement = object->candidate;
@@ -2719,6 +3319,7 @@ static nserror llcache_fetch_ssl_error(llcache_object *object)
 static nserror llcache_fetch_timeout(llcache_object *object)
 {
 	llcache_event event;
+	llcache_object *upgraded = object;
 
 	/* The fetch has already been cleaned up by the fetcher but
 	 * we would like to retry if we can.
@@ -2726,6 +3327,14 @@ static nserror llcache_fetch_timeout(llcache_object *object)
 	if (object->fetch.retries_remaining > 1) {
 		object->fetch.retries_remaining--;
 		return llcache_object_refetch(object);
+	}
+
+	/* Out of retries on http://: a host that black-holes port 80 times
+	 * out rather than refusing, so this is the same case as the hard
+	 * error -- try https before giving up. */
+	if (llcache_fetch_https_retry(object, &upgraded) == NSERROR_OK) {
+		llcache_users_not_caught_up();
+		return NSERROR_OK;
 	}
 
 	/* The fetch has has already been cleaned up by the fetcher */
@@ -2768,6 +3377,8 @@ static nserror
 build_candidate_list(struct llcache_object ***lst_out, int *lst_len_out)
 {
 	llcache_object *object, *next;
+	llcache_object *sibling;
+	bool store_busy;
 	struct llcache_object **lst;
 	int lst_len = 0;
 	int remaining_lifetime;
@@ -2787,17 +3398,68 @@ build_candidate_list(struct llcache_object ***lst_out, int *lst_len_out)
 			continue;
 		}
 
+		/* no-store responses must never be written to disc */
+		if (object->cache.no_store) {
+			continue;
+		}
+
+		/* ColibriOS: writing the store is synchronous FAT16 in the
+		 * browser thread. A multi-megabyte body costs tens of
+		 * seconds to write and a couple of seconds to refetch, so
+		 * the write is the losing trade -- and the JS bytecode
+		 * cache keys on content, so a refetched bundle still hits
+		 * it. Skip big bodies; they stay served from RAM for this
+		 * session. */
+		if (object->source_len > (256u * 1024u)) {
+			continue;
+		}
+
 		remaining_lifetime = llcache_object_rfc2616_remaining_lifetime(
 				&object->cache);
 
-		/* cacehable objects with no pending fetches, not
-		 * already on disc and with sufficient lifetime to
-		 * make disc cache worthwhile
+		/* cacheable objects with no pending fetches, not
+		 * already on disc, and either with sufficient lifetime
+		 * to make the disc cache worthwhile or carrying a
+		 * validator (ETag / Last-Modified). Validator-bearing
+		 * objects are worth persisting even when technically
+		 * stale: after a restart the retrieve path finds them
+		 * non-fresh and issues a cheap conditional fetch
+		 * (If-None-Match / If-Modified-Since), so a 304 saves
+		 * refetching the whole body.
 		 */
 		if ((object->candidate_count == 0) &&
 		    (object->fetch.fetch == NULL) &&
 		    (object->store_state == LLCACHE_STATE_RAM) &&
-		    (remaining_lifetime > llcache->minimum_lifetime)) {
+		    ((remaining_lifetime > llcache->minimum_lifetime) ||
+		     (object->cache.etag != NULL) ||
+		     (object->cache.last_modified != 0))) {
+			/* A superseded object for the same URL may still
+			 * be borrowing the on-disc entry's data (it was
+			 * loaded from the backing store and then replaced
+			 * by a full refetch). set_store_entry() refuses
+			 * to overwrite an entry with referenced
+			 * allocation, so attempting the write now merely
+			 * fails noisily every persist run. Skip until
+			 * the stale sibling has been cleaned up and has
+			 * released the entry.
+			 */
+			store_busy = false;
+			for (sibling = llcache->cached_objects;
+			     sibling != NULL;
+			     sibling = sibling->next) {
+				if ((sibling != object) &&
+				    (sibling->store_state ==
+						LLCACHE_STATE_DISC) &&
+				    (nsurl_compare(sibling->url, object->url,
+						NSURL_COMPLETE) == true)) {
+					store_busy = true;
+					break;
+				}
+			}
+			if (store_busy) {
+				continue;
+			}
+
 			lst[lst_len] = object;
 			lst_len++;
 			if (lst_len == MAX_PERSIST_PER_RUN)
@@ -2890,6 +3552,21 @@ write_backing_store(struct llcache_object *object,
 		*elapsed = 1;
 	}
 
+	/* ColibriOS: the write is synchronous FAT16 in the browser thread,
+	 * and a slow one here surfaces far away -- ibm.com's "CSS convert
+	 * 68 s" was one llcache_persist callback (SCHEDTOP worst=68400)
+	 * that a TIMECSS zone happened to span. Name the object, so the
+	 * next such mystery reads straight off the log. */
+	if (*elapsed > 200) {
+		extern void nsk_log(const char *);
+		char b[200];
+
+		snprintf(b, sizeof(b), "LLCPERSIST %uK ms=%lu %.120s\n",
+			 (unsigned) (object->source_len >> 10),
+			 *elapsed, nsurl_access(object->url));
+		nsk_log(b);
+	}
+
 	return NSERROR_OK;
 }
 
@@ -2923,10 +3600,60 @@ static void llcache_persist_slowcheck(void *p)
 	}
 }
 
+/** Delay before retrying a writeout deferred by network activity (ms) */
+#define LLCACHE_PERSIST_DEFER_MS 500
+
+/** Maximum total writeout deferral before writing anyway (ms) */
+#define LLCACHE_PERSIST_MAX_DEFER_MS 30000
+
+/* ColibriOS: the writeout waits for the DOCUMENT, not for the network.
+ * Each html content holds this from creation until its load event fires
+ * (or it is stopped/destroyed): html.c html_persist_hold/release. A page
+ * that keeps polling still gets written once it has loaded; a page that
+ * is still loading is never competing with its own writeout for the disc.
+ * Exit (llcache_finalise) ignores the hold and writes everything. */
+static int llcache_persist_holds;
+
+void llcache_persist_hold(int delta)
+{
+	llcache_persist_holds += delta;
+	if (llcache_persist_holds < 0) {
+		llcache_persist_holds = 0;
+	}
+}
+
+/**
+ * Check whether any llcache object still has an active fetch.
+ *
+ * \return true if at least one fetch is in progress.
+ */
+static bool llcache_fetch_in_progress(void)
+{
+	llcache_object *object;
+
+	for (object = llcache->cached_objects;
+	     object != NULL;
+	     object = object->next) {
+		if (object->fetch.fetch != NULL) {
+			return true;
+		}
+	}
+	for (object = llcache->uncached_objects;
+	     object != NULL;
+	     object = object->next) {
+		if (object->fetch.fetch != NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Possibly write objects data to backing store.
  *
- * \param p The context pointer passed to the callback.
+ * \param p The context pointer passed to the callback. Non-NULL only
+ *          for the forced flush from llcache_finalise(), which must
+ *          never defer (nothing would fire the rescheduled callback).
  */
 static void llcache_persist(void *p)
 {
@@ -2934,6 +3661,7 @@ static void llcache_persist(void *p)
 	struct llcache_object **lst; /* candidate object list */
 	int lst_count; /* number of candidates in list */
 	int idx; /* current candidate object index in list */
+	int wrote_count = 0; /* number of objects written out in this run */
 	int next = -1; /* when the next run should be scheduled for */
 
 	unsigned long write_limit; /* max number of bytes to write in this run*/
@@ -2944,6 +3672,56 @@ static void llcache_persist(void *p)
 	size_t total_written = 0; /* total bytes written in this run */
 	unsigned long total_elapsed = 1; /* total ms used to write bytes */
 	unsigned long total_bandwidth = 0; /* total bandwidth */
+
+	/* Writeout is synchronous in the single browser thread, so
+	 * during a page load it competes with the network and the
+	 * renderer. Defer while any fetch is active: the objects are
+	 * not going anywhere and writing them out a few seconds later
+	 * costs nothing, but a capped deferral so pages which never
+	 * stop fetching (polling) cannot starve the writeout forever.
+	 */
+#if defined(_KOLIBRIOS)
+	if (p == NULL && llcache_persist_holds > 0) {
+		guit->misc->schedule(LLCACHE_PERSIST_DEFER_MS,
+				     llcache_persist, NULL);
+		return;
+	}
+#else
+	if (p == NULL && llcache_fetch_in_progress()) {
+		uint64_t nowms = 0;
+
+		nsu_getmonotonic_ms(&nowms);
+		if (llcache->persist_defer_start == 0) {
+			llcache->persist_defer_start = nowms;
+		}
+		if ((nowms - llcache->persist_defer_start) <
+				LLCACHE_PERSIST_MAX_DEFER_MS) {
+			guit->misc->schedule(LLCACHE_PERSIST_DEFER_MS,
+					llcache_persist, NULL);
+			return;
+		}
+		/* deferred for too long already; write anyway */
+	}
+	llcache->persist_defer_start = 0;
+#endif
+
+#if defined(_KOLIBRIOS)
+	/* The store writes asynchronously (fs_backing_store.c, bs_enqueue):
+	 * store() returns as soon as the bytes are queued, so the bandwidth
+	 * accounting below no longer paces anything real. Pace on the
+	 * queue instead: while the writer thread is behind by more than
+	 * this, hand nothing more over. Not at finalise (p != NULL), which
+	 * must write everything. */
+	if (p == NULL) {
+		extern size_t nsk_bs_pending_bytes;
+
+		if (nsk_bs_pending_bytes > (2u * 1024u * 1024u)) {
+			guit->misc->schedule(LLCACHE_PERSIST_DEFER_MS,
+					     llcache_persist, NULL);
+			return;
+		}
+	}
+#endif
 
 	ret = build_candidate_list(&lst, &lst_count);
 	if (ret != NSERROR_OK) {
@@ -2961,6 +3739,7 @@ static void llcache_persist(void *p)
 		}
 
 		/* successfully wrote object to backing store */
+		wrote_count++;
 		total_written += written;
 		total_elapsed += elapsed;
 		total_bandwidth = (total_written * 1000) / total_elapsed;
@@ -3033,6 +3812,18 @@ static void llcache_persist(void *p)
 	llcache->total_written += total_written;
 	llcache->total_elapsed += total_elapsed;
 
+	/* One line per run that wrote anything: how many objects, how
+	 * many bytes and how long the run blocked the browser thread.
+	 * This is the data for judging writeout stalls on slow media. */
+	if (total_written > 0) {
+		extern void nsk_log(const char *);
+		char b[96];
+
+		snprintf(b, sizeof(b), "PERSIST n=%d wrote=%u ms=%lu\n",
+			 wrote_count, (unsigned)total_written, total_elapsed);
+		nsk_log(b);
+	}
+
 	NSLOG(llcache, DEBUG,
 	      "writeout size:%"PRIsizet" time:%lu bandwidth:%lubytes/s",
 	      total_written, total_elapsed, total_bandwidth);
@@ -3067,6 +3858,7 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 	case FETCH_HEADER:
 		/* Received a fetch header */
 		object->fetch.state = LLCACHE_FETCH_HEADERS;
+		object->http_code = fetch_http_code(object->fetch.fetch);
 
 		error = llcache_fetch_process_header(object,
 				msg->data.header_or_data.buf,
@@ -3137,6 +3929,78 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 	case FETCH_ERROR:
 		/* An error occurred while fetching */
 		/* The fetch has has already been cleaned up by the fetcher */
+
+		/* A freshness revalidation that died before the response
+		 * started leaves this object empty: no headers, no data.
+		 * Completing it in that state throws away the cached copy we
+		 * were revalidating, and the user sees an object with no
+		 * Content-Type -- which hlcache rejects as "UnacceptableType".
+		 * board.kolibrios.org lost font-awesome.min.css exactly that
+		 * way, so every `.fa-fw` icon fell back to width:auto and the
+		 * post editor's inline <svg> smiley took the 300x300 default
+		 * intrinsic size of a replaced element. Serve the stale copy
+		 * instead; its freshness is left alone, so the next request
+		 * revalidates again.
+		 *
+		 * Only when there IS a copy, though: a candidate carrying no
+		 * headers is itself a husk left by an earlier failure, and
+		 * handing that over is the very "no Content-Type" outcome this
+		 * is here to avoid. llcache_object_retrieve() no longer offers
+		 * one as a candidate; this keeps the invariant local. */
+		if (object->candidate != NULL &&
+				object->candidate->num_headers > 0 &&
+				object->fetch.state == LLCACHE_FETCH_INIT &&
+				object->source_len == 0) {
+			llcache_object *fallback = object->candidate;
+			llcache_object_user *user, *next;
+
+			for (user = object->users; user != NULL; user = next) {
+				next = user->next;
+
+				llcache_object_remove_user(object, user);
+				llcache_add_user_why = "fallback";
+				llcache_object_add_user(fallback, user);
+			}
+
+			fallback->candidate_count--;
+
+			object->candidate = NULL;
+			object->fetch.state = LLCACHE_FETCH_COMPLETE;
+			object->fetch.fetch = NULL;
+			llcache_invalidate_cache_control_data(object);
+
+			{ extern void nsk_log(const char *); char b[260];
+			  snprintf(b, sizeof(b),
+			    "LLC revalidate-failed obj=%p -> stale cand=%p %.150s\n",
+			    (void *) object, (void *) fallback,
+			    nsurl_access(object->url)); nsk_log(b); }
+
+			object = fallback;
+
+			llcache_users_not_caught_up();
+			break;
+		}
+
+		/* Port 80 gave us nothing: try the same URL over TLS before
+		 * falling through to the error page.
+		 *
+		 * Not after "HTTP stalled", though. That one means the socket
+		 * connected, the request went out, and the server then sat on
+		 * it for the whole stall budget -- port 80 is plainly alive, it
+		 * is the server that is not answering, and 443 on the same
+		 * machine is no likelier to. The retry only doubled the wait:
+		 * archive.org (2026-09-15) held its load event 20 s on
+		 * apollo.archive.org's container script over http and another
+		 * 20 s on the https retry, both with zero bytes back. The
+		 * unreachable-port cases this retry is for -- refused, reset,
+		 * black-holed SYN -- fail with other errors and still get it. */
+		if ((msg->data.error == NULL ||
+		     strcmp(msg->data.error, "HTTP stalled") != 0) &&
+		    llcache_fetch_https_retry(object, &object) == NSERROR_OK) {
+			llcache_users_not_caught_up();
+			break;
+		}
+
 		object->fetch.state = LLCACHE_FETCH_COMPLETE;
 		object->fetch.fetch = NULL;
 
@@ -3338,6 +4202,36 @@ static nserror llcache_object_notify_users(llcache_object *object)
 		llcache_handle *handle = user->handle;
 		const llcache_fetch_state objstate = object->fetch.state;
 
+		/* An earlier user's callback may have migrated the whole user
+		 * list onto another object -- see llcache_object_unlink_user().
+		 * Everything from here down assumes `user` belongs to
+		 * `object`, so stop walking a list that is no longer ours and
+		 * let the next pass catch the users up where they now live. */
+		if (handle != NULL && handle->object != object) {
+			llcache_users_not_caught_up();
+			break;
+		}
+
+		/* A notify frame further up the stack is iterating this
+		 * user right now: this port nests catch-up passes (client
+		 * callbacks pump llcache_sync_catch_up() under
+		 * getComputedStyle()), and each pass re-visits every object
+		 * because the generation stamp advances. Processing the
+		 * user here would clear the outer frame's iterator_target
+		 * on the way out -- llcache_handle_release() from within
+		 * the outer frame's callback then frees the user
+		 * immediately instead of queueing it, and the outer loop
+		 * walks freed memory. Clicking through git.kolibrios.org
+		 * crashed exactly there: a script object's user chunk got
+		 * reused for a string and `user->next` read as "ult-".
+		 * Leave the user to its owner; it will be caught up by a
+		 * rescheduled pass if events are still pending. */
+		if (user->iterator_target) {
+			next_user = user->next;
+			llcache_users_not_caught_up();
+			continue;
+		}
+
 		/* Flag that this user is the current iteration target
 		 * in case the client attempts to destroy it underneath us */
 		user->iterator_target = true;
@@ -3400,8 +4294,9 @@ static nserror llcache_object_notify_users(llcache_object *object)
 
 			if (user->queued_for_delete) {
 				next_user = user->next;
-				llcache_object_remove_user(object, user);
-				llcache_object_user_destroy(user);
+				if (llcache_object_unlink_user(object,
+						user) == NSERROR_OK)
+					llcache_object_user_destroy(user);
 
 				if (error != NSERROR_OK)
 					return error;
@@ -3419,6 +4314,11 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
+				{ extern void nsk_log(const char *); char b[120];
+				  snprintf(b, sizeof(b),
+				    "LLCNOTIFY abort-at-INIT err=%d user=%p obj=%p\n",
+				    (int) error, (void *) user, (void *) object);
+				  nsk_log(b); }
 				return error;
 			}
 		}
@@ -3429,14 +4329,22 @@ static nserror llcache_object_notify_users(llcache_object *object)
 			handle->state = LLCACHE_FETCH_DATA;
 
 			/* Emit HAD_HEADERS event */
+			{ extern void nsk_log(const char *); char b[300];
+			  snprintf(b, sizeof(b),
+			    "LLCHDR obj=%p st=%d hdrs=%u %.180s\n",
+			    (void *)object, (int)object->fetch.state,
+			    (unsigned)object->num_headers,
+			    nsurl_access(object->url)); nsk_log(b); }
+
 			event.type = LLCACHE_EVENT_HAD_HEADERS;
 
 			error = handle->cb(handle, &event, handle->pw);
 
 			if (user->queued_for_delete) {
 				next_user = user->next;
-				llcache_object_remove_user(object, user);
-				llcache_object_user_destroy(user);
+				if (llcache_object_unlink_user(object,
+						user) == NSERROR_OK)
+					llcache_object_user_destroy(user);
 
 				if (error != NSERROR_OK)
 					return error;
@@ -3454,6 +4362,11 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
+				{ extern void nsk_log(const char *); char b[120];
+				  snprintf(b, sizeof(b),
+				    "LLCNOTIFY abort-at-HEADERS err=%d user=%p obj=%p\n",
+				    (int) error, (void *) user, (void *) object);
+				  nsk_log(b); }
 				return error;
 			}
 		}
@@ -3489,8 +4402,9 @@ static nserror llcache_object_notify_users(llcache_object *object)
 			error = handle->cb(handle, &event, handle->pw);
 			if (user->queued_for_delete) {
 				next_user = user->next;
-				llcache_object_remove_user(object, user);
-				llcache_object_user_destroy(user);
+				if (llcache_object_unlink_user(object,
+						user) == NSERROR_OK)
+					llcache_object_user_destroy(user);
 
 				if (error != NSERROR_OK)
 					return error;
@@ -3508,6 +4422,11 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
+				{ extern void nsk_log(const char *); char b[120];
+				  snprintf(b, sizeof(b),
+				    "LLCNOTIFY abort-at-DATA err=%d user=%p obj=%p\n",
+				    (int) error, (void *) user, (void *) object);
+				  nsk_log(b); }
 				return error;
 			}
 		}
@@ -3523,8 +4442,9 @@ static nserror llcache_object_notify_users(llcache_object *object)
 			error = handle->cb(handle, &event, handle->pw);
 			if (user->queued_for_delete) {
 				next_user = user->next;
-				llcache_object_remove_user(object, user);
-				llcache_object_user_destroy(user);
+				if (llcache_object_unlink_user(object,
+						user) == NSERROR_OK)
+					llcache_object_user_destroy(user);
 
 				if (error != NSERROR_OK)
 					return error;
@@ -3542,6 +4462,11 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
+				{ extern void nsk_log(const char *); char b[120];
+				  snprintf(b, sizeof(b),
+				    "LLCNOTIFY abort-at-DONE err=%d user=%p obj=%p\n",
+				    (int) error, (void *) user, (void *) object);
+				  nsk_log(b); }
 				return error;
 			}
 		}
@@ -3669,9 +4594,77 @@ total_object_size(llcache_object *object)
  *
  * \param ignored We ignore this because all our state comes from llcache.
  */
+/* How long one catch-up pass may run before it hands the machine back.
+ *
+ * A pass notifies every object's users, and a notify runs CLIENT code: an
+ * object reaching DONE re-boxes the page, which selects styles, which runs
+ * script. So the pass is not a list walk, it is "everything the page owes",
+ * and on youtube's search results one of them ran for 83 SECONDS
+ * (`SCHEDTOP llcache_catch_up_all_users ms=123340 n=51 worst=83260`,
+ * 2026-08-16). Nothing else happens meanwhile: the fetcher polled once a
+ * second against a 10 ms target, so every network phase counter -- which is
+ * stamped inside https_step, i.e. inside the poll -- reported seconds of
+ * "dns+tcp" and "tls" that were really this pass not yielding. No redraw and
+ * no input either, which is what "the page is hung" looks like.
+ *
+ * The pass already knows how to be resumed: leaving all_caught_up false and
+ * calling llcache_users_not_caught_up() re-arms it, and notify_gen makes the
+ * next pass skip what this one finished. So bound it by wall clock and take
+ * the rest next time. 100 ms is a frame's worth -- long enough that a page
+ * with a hundred cheap objects still finishes in one pass, short enough that
+ * a single expensive notify is the only thing that can overrun it. */
+#define LLCACHE_CATCH_UP_BUDGET_MS 100
+
+/* The sweep a budgeted pass left unfinished, so the next one CONTINUES it
+ * rather than starting over.
+ *
+ * Each pass normally takes a fresh generation and notifies every object once.
+ * Resuming with a fresh one would restart from the head, so an object whose
+ * notify alone overruns the budget would be the only one ever reached and
+ * everything behind it would starve. Carrying the generation over makes each
+ * object notified at most once per sweep, which is what guarantees the sweep
+ * finishes. Only the outermost pass uses it: a nested one is inside a client
+ * callback waiting for an answer and must do a full pass of its own. */
+static uint64_t llcache_catch_up_resume_gen;
+
+/* Set when something became not-caught-up while a sweep was running, or while
+ * an over-budget sweep was still owed its resume; cleared only when a fresh
+ * sweep starts.
+ *
+ * The generation stamp says "this object has been visited in this sweep", and
+ * a resumed pass deliberately keeps the stamp so it continues rather than
+ * restarting. But an object is routinely re-dirtied after it has been
+ * visited -- a new user is added to it (llcache_handle_retrieve), a user asks
+ * for a replay, a notify migrates a user list -- and the sweep it is stamped
+ * with can no longer deliver it. Without this flag the resumed pass finds
+ * nothing left with an older stamp, returns with all_caught_up still true,
+ * and nobody ever schedules another pass: the user is stranded for good.
+ *
+ * That is only fatal when the fetcher will never speak up again on its own,
+ * which is exactly the second visit to a page -- the object is already
+ * COMPLETE in the cache (`objstate=3`), so the catch-up pass is the whole
+ * delivery mechanism. Reloading git.kolibrios.org stranded the seventh
+ * stylesheet (RepoFileSearch.css) that way: `LINK+ n=7 active=1` with no
+ * matching CSSDONE, the HTML never left its loading state, and the status bar
+ * sat on "Connecting..." forever.
+ *
+ * So: let the sweep drain with its own stamp (that is what bounds it), then
+ * owe a FRESH sweep to whatever was re-dirtied behind it.
+ *
+ * This also outranks llcache_catch_up_resume_gen, which would otherwise send
+ * the next pass back under the stale stamp -- see llcache_users_not_caught_up()
+ * for the load that hit it. The starvation guard the resume exists for is
+ * unaffected: a pass is only forced to restart when an object actually became
+ * deliverable, which is progress, not a treadmill. */
+static bool llcache_catch_up_sweep_dirtied;
+
 static void llcache_catch_up_all_users(void *ignored)
 {
 	llcache_object *object;
+	uint64_t gen;
+	nserror err;
+	uint64_t budget_start = 0;
+	bool budget_spent = false;
 
 	/* Assume after this we'll be all caught up.  If any user of a handle
 	 * defers then we'll invalidate all_caught_up and reschedule via
@@ -3679,27 +4672,207 @@ static void llcache_catch_up_all_users(void *ignored)
 	 */
 	llcache->all_caught_up = true;
 
-	/* Catch new users up with state of objects */
-	for (object = llcache->cached_objects; object != NULL;
-			object = object->next) {
-		llcache_object_notify_users(object);
+	{ extern void nsk_log(const char *); char b[80];
+	  snprintf(b, sizeof(b), "LLCCATCH begin depth=%d\n",
+	    (int) llcache_catch_up_depth); nsk_log(b); }
+	llcache_catch_up_depth++;
+	nsu_getmonotonic_ms(&budget_start);
+
+	/* Catch new users up with state of objects.
+	 *
+	 * `object->next` must NOT be held across llcache_object_notify_users():
+	 * that call runs client code, and this port lets client code pump the
+	 * fetchers and the cache synchronously (fetch_sync_poll() +
+	 * llcache_sync_catch_up() under getComputedStyle(), see
+	 * html_css_flush_pending_styles()). A fetch finishing in there destroys
+	 * objects, so the iterator walked freed memory: reading a dead object's
+	 * `users` gave 0x45554e45 -- four bytes of a string in the reallocated
+	 * block -- and the next dereference took the process down. Clicking
+	 * "New file" in gitea's Add File menu did it every time.
+	 *
+	 * So restart from the head after every notify and use a per-pass stamp
+	 * to skip what is done. The list is short and this only runs when the
+	 * cache is not caught up. */
+	/* Continue an unfinished sweep rather than starting a new one; see
+	 * llcache_catch_up_resume_gen. Depth is already incremented, so 1 is
+	 * the outermost pass. */
+	/* ...unless something was re-dirtied while the resume was owed, in
+	 * which case that stamp can no longer deliver it and the resume has
+	 * to be abandoned. Resuming is an optimisation; a fresh stamp is
+	 * always correct. */
+	if (llcache_catch_up_depth == 1 && llcache_catch_up_resume_gen != 0 &&
+			llcache_catch_up_sweep_dirtied == false) {
+		gen = llcache_catch_up_resume_gen;
+		llcache_catch_up_resume_gen = 0;
+	} else {
+		gen = ++llcache_notify_gen;
+		/* A new outermost sweep: whatever was re-dirtied behind the
+		 * previous one is covered by this stamp. A NESTED pass also
+		 * takes a fresh gen but is not a new sweep -- clearing the
+		 * flag there would drop the outer sweep's debt. */
+		if (llcache_catch_up_depth == 1) {
+			/* Also drops an abandoned resume point: this stamp
+			 * supersedes it, and leaving it set would send the
+			 * pass after this one back to a dead generation. */
+			llcache_catch_up_resume_gen = 0;
+			llcache_catch_up_sweep_dirtied = false;
+		}
 	}
 
-	for (object = llcache->uncached_objects; object != NULL;
-			object = object->next) {
-		llcache_object_notify_users(object);
+	for (;;) {
+		for (object = llcache->cached_objects; object != NULL;
+				object = object->next) {
+			if (object->notify_gen < gen)
+				break;
+		}
+		if (object == NULL)
+			break;
+
+		object->notify_gen = gen;
+		err = llcache_object_notify_users(object);
+		if (err != NSERROR_OK) {
+			extern void nsk_log(const char *); char b[120];
+			snprintf(b, sizeof(b),
+			  "LLCCATCH notify-err=%d obj=%p (users stranded)\n",
+			  (int) err, (void *) object);
+			nsk_log(b);
+		}
+
+		/* Out of budget: the rest is owed to the next pass, and
+		 * notify_gen already says where to resume. Only at the
+		 * outermost depth -- a nested pass is inside a client callback
+		 * that is WAITING on it (the getComputedStyle -> style flush
+		 * -> sync catch-up chain), and answering "later" there means
+		 * answering with stale data. */
+		if (llcache_catch_up_depth == 1) {
+			uint64_t now = 0;
+
+			nsu_getmonotonic_ms(&now);
+			if (now - budget_start >= LLCACHE_CATCH_UP_BUDGET_MS) {
+				budget_spent = true;
+				break;
+			}
+		}
 	}
+
+	for (; budget_spent == false; ) {
+		for (object = llcache->uncached_objects; object != NULL;
+				object = object->next) {
+			if (object->notify_gen < gen)
+				break;
+		}
+		if (object == NULL)
+			break;
+
+		object->notify_gen = gen;
+		err = llcache_object_notify_users(object);
+		if (err != NSERROR_OK) {
+			extern void nsk_log(const char *); char b[120];
+			snprintf(b, sizeof(b),
+			  "LLCCATCH notify-err=%d unc-obj=%p (users stranded)\n",
+			  (int) err, (void *) object);
+			nsk_log(b);
+		}
+
+		if (llcache_catch_up_depth == 1) {
+			uint64_t now = 0;
+
+			nsu_getmonotonic_ms(&now);
+			if (now - budget_start >= LLCACHE_CATCH_UP_BUDGET_MS) {
+				budget_spent = true;
+				break;
+			}
+		}
+	}
+
+	llcache_catch_up_depth--;
+
+	/* Owe the remainder to the next pass, and tell it which sweep to
+	 * continue so the objects behind the expensive one are reached. */
+	if (budget_spent) {
+		/* Ask first, record the resume point second. The two are in
+		 * this order because llcache_users_not_caught_up() now treats
+		 * an owed resume as a reason to invalidate it -- and this
+		 * call is the sweep asking for its own continuation, not
+		 * something re-dirtying an object behind its stamp. */
+		llcache_users_not_caught_up();
+		llcache_catch_up_resume_gen = gen;
+	} else if (llcache_catch_up_depth == 0 &&
+			llcache_catch_up_sweep_dirtied) {
+		/* The sweep is drained, but objects were re-dirtied behind its
+		 * stamp and cannot be reached under it. Ask for a fresh one.
+		 * Depth is already 0, so this arm does not re-set the flag. */
+		llcache_catch_up_sweep_dirtied = false;
+		llcache_users_not_caught_up();
+	}
+
+	{ extern void nsk_log(const char *); char b[96];
+	  snprintf(b, sizeof(b), "LLCCATCH end caught_up=%d spent=%d\n",
+	    (int) llcache->all_caught_up, (int) budget_spent); nsk_log(b); }
 }
 
 /**
  * Ask for ::llcache_catch_up_all_users to be scheduled ASAP to pump the
  * user state machines.
  */
+/* exported interface documented in content/llcache.h
+ *
+ * One synchronous catch-up pass, for callers pumping an internal fetch to
+ * completion (see fetch_sync_poll()): the fetcher has delivered the data,
+ * but the client notification that turns it into a converted content would
+ * otherwise wait on the scheduler. */
+void llcache_sync_catch_up(void)
+{
+	if (llcache_catch_up_depth >= LLCACHE_MAX_CATCH_UP_DEPTH) {
+		{ extern void nsk_log(const char *); char b[80];
+		  snprintf(b, sizeof(b), "LLCCATCH refused depth=%d\n",
+		    (int) llcache_catch_up_depth); nsk_log(b); }
+		llcache_users_not_caught_up();
+		return;
+	}
+	llcache_catch_up_all_users(NULL);
+}
+
 static void llcache_users_not_caught_up(void)
 {
+	/* Inside a sweep, or between an over-budget sweep and its resume:
+	 * either way the object this refers to may already carry that sweep's
+	 * stamp, so the stamp can no longer deliver it and a fresh one is
+	 * owed.
+	 *
+	 * The second half of that condition was missing, and the window it
+	 * left is not narrow. A sweep that runs the parser and a page's
+	 * inline scripts inside llcache_object_notify_users() routinely
+	 * overruns LLCACHE_CATCH_UP_BUDGET_MS, so it ends with a resume owed
+	 * and depth back at 0 -- and THAT is when the stylesheet fetches it
+	 * started at the top of the page complete. Their objects were already
+	 * stamped by that sweep (empty, before their data arrived), the
+	 * resumed pass skipped straight over them under the same stamp and
+	 * reported all_caught_up, and nobody scheduled another. The three
+	 * res/*.css users were never notified, html_can_begin_conversion()
+	 * stayed false, and the document sat on "Connecting..." for ever --
+	 * intermittently, because it turns on whether the resource: -> file:
+	 * redirect lands before or after the parse begins. */
+	if (llcache_catch_up_depth > 0 || llcache_catch_up_resume_gen != 0)
+		llcache_catch_up_sweep_dirtied = true;
+
 	if (llcache->all_caught_up) {
 		llcache->all_caught_up = false;
 		guit->misc->schedule(0, llcache_catch_up_all_users, NULL);
+		{ extern void nsk_log(const char *); char b[80];
+		  snprintf(b, sizeof(b), "LLCCATCH armed depth=%d\n",
+		    (int) llcache_catch_up_depth); nsk_log(b); }
+	} else {
+		/* The no-op case, and by far the loudest line in the log:
+		 * 7153 of 22021 on one seznam.cz load, a third of the trace
+		 * spent saying nothing happened. Each nsk_log() is a flushed
+		 * FAT16 write (~0.5ms, and the cost grows with the file), so
+		 * this alone was ~3.6s of the profile's 10.4s "debug log
+		 * write" zone. Hot-path sink: enable nsk_log_hot_enabled when
+		 * actually tracing the catch-up machinery. */
+		{ extern void nsk_log_hot(const char *); char b[80];
+		  snprintf(b, sizeof(b), "LLCCATCH already-armed depth=%d\n",
+		    (int) llcache_catch_up_depth); nsk_log_hot(b); }
 	}
 }
 
@@ -3715,6 +4888,28 @@ static void llcache_users_not_caught_up(void)
  *
  * Exported interface documented in llcache.h
  */
+/* exported interface documented in content/llcache.h */
+void llcache_shrink(void)
+{
+	uint32_t floor;
+
+	if (llcache == NULL)
+		return;
+
+	/* Never below 4 MB: a cache too small to hold the document being
+	 * read is worse than no cache, and the point here is to stop the
+	 * guest dying, not to make it unusable. */
+	floor = 4u * 1024u * 1024u;
+	if (llcache->limit <= floor)
+		return;
+
+	llcache->limit /= 2;
+	if (llcache->limit < floor)
+		llcache->limit = floor;
+
+	llcache_clean(false);
+}
+
 void llcache_clean(bool purge)
 {
 	llcache_object *object, *next;
@@ -3911,8 +5106,11 @@ void llcache_finalise(void)
 	llcache_object *object, *next;
 	uint64_t total_bandwidth = 0; /* total bandwidth */
 
-	/* Attempt to persist anything we have left lying around */
-	llcache_persist(NULL);
+	/* Attempt to persist anything we have left lying around.
+	 * Non-NULL context forces the write: deferring at shutdown
+	 * would lose the flush, as the rescheduled callback can never
+	 * fire again. */
+	llcache_persist(llcache);
 	/* Now clear the persistence callback */
 	guit->misc->schedule(-1, llcache_persist, NULL);
 
@@ -4023,6 +5221,7 @@ llcache_handle_retrieve(nsurl *url,
 	}
 
 	/* Add user to object */
+	llcache_add_user_why = "retrieve";
 	llcache_object_add_user(object, user);
 
 	*result = user->handle;
@@ -4033,6 +5232,127 @@ llcache_handle_retrieve(nsurl *url,
 	nsurl_unref(hsts_url);
 
 	return NSERROR_OK;
+}
+
+
+/* Exported interface documented in content/llcache.h */
+nserror llcache_peek(nsurl *url, const uint8_t **data, size_t *size,
+		char ***headers)
+{
+	llcache_object *obj, *newest = NULL;
+	char **vec;
+	size_t i, n;
+
+	if (llcache == NULL)
+		return NSERROR_NOT_FOUND;
+
+	/* Same search as llcache_object_retrieve(): newest match wins. No
+	 * HSTS transform, because a caller that fetches for itself has
+	 * already done its own; a plain http URL simply misses here. */
+	for (obj = llcache->cached_objects; obj != NULL; obj = obj->next) {
+		if ((newest == NULL ||
+		     obj->cache.req_time > newest->cache.req_time) &&
+		    nsurl_compare(obj->url, url, NSURL_COMPLETE) == true) {
+			newest = obj;
+		}
+	}
+
+	if (newest == NULL)
+		return NSERROR_NOT_FOUND;
+
+	/* Complete, unexpired, and a plain success. An in-flight object is
+	 * "fresh" to llcache_object_is_fresh() and must not pass here: there
+	 * is nothing to hand back yet, and the caller has no way to wait. */
+	if (newest->fetch.state != LLCACHE_FETCH_COMPLETE ||
+	    llcache_object_is_fresh(newest) == false ||
+	    newest->http_code != 200 ||
+	    newest->cache.no_store ||
+	    newest->num_headers == 0)
+		return NSERROR_NOT_FOUND;
+
+	/* A disc-resident object is read back here, which is a synchronous
+	 * FAT16 read on the caller's stack -- and the caller runs inside
+	 * script execution. Refusing those instead was tried and is WORSE: on
+	 * a warm backing store it drops the hit rate from 40 to 1 on habr.com,
+	 * i.e. the whole point of the peek, to save a round trip the network
+	 * would charge 0.2-1.5 s for. The write side of the same store
+	 * measures 6.1 ms/object and 0.36 ms/KB (388 objects, 6.5 MB, 2351 ms
+	 * of PERSIST in one load), so the read is worth roughly a quarter of a
+	 * second across a whole page.
+	 *
+	 * Measured rather than assumed, because a guess about this cost sent
+	 * one round of work in the wrong direction: `disc=` below reports it
+	 * per hit, so the next dump settles it instead of another argument. */
+	if (newest->store_state == LLCACHE_STATE_DISC &&
+	    newest->source_data == NULL) {
+		extern uint64_t nsk_clock_now(void);
+		uint64_t t0 = nsk_clock_now();
+		nserror ret = llcache_retrieve_persisted_data(newest);
+		unsigned long us =
+			(unsigned long) ((nsk_clock_now() - t0) / 1000ull);
+
+		if (ret != NSERROR_OK)
+			return NSERROR_NOT_FOUND;
+
+		{ extern void nsk_log(const char *); char b[220];
+		  snprintf(b, sizeof(b),
+		    "LLCPEEK disc=%luus len=%"PRIsizet" %.140s\n",
+		    us, newest->source_len, nsurl_access(url));
+		  nsk_log(b); }
+	}
+
+	if (newest->source_data == NULL || newest->source_len == 0)
+		return NSERROR_NOT_FOUND;
+
+	/* Room for one synthesised Content-Length on top of the stored set. */
+	vec = calloc(newest->num_headers + 2, sizeof(*vec));
+	if (vec == NULL)
+		return NSERROR_NOMEM;
+
+	for (i = 0, n = 0; i < newest->num_headers; i++) {
+		const char *name = newest->headers[i].name;
+		const char *value = newest->headers[i].value;
+
+		if (name == NULL)
+			continue;
+		if (value == NULL)
+			value = "";
+
+		/* What is handed back is the DECODED body -- the fetcher
+		 * inflates before llcache ever sees it -- so the transfer
+		 * headers describing the wire form would be a lie about it,
+		 * and the stored Content-Length counts compressed bytes.
+		 * Drop the first two and state the real length below. */
+		if (strcasecmp(name, "Content-Encoding") == 0 ||
+		    strcasecmp(name, "Transfer-Encoding") == 0 ||
+		    strcasecmp(name, "Content-Length") == 0)
+			continue;
+
+		vec[n] = malloc(strlen(name) + 2 + strlen(value) + 1);
+		if (vec[n] == NULL)
+			goto nomem;
+		sprintf(vec[n], "%s: %s", name, value);
+		n++;
+	}
+
+	vec[n] = malloc(SLEN("Content-Length: ") + 32);
+	if (vec[n] == NULL)
+		goto nomem;
+	sprintf(vec[n], "Content-Length: %"PRIsizet, newest->source_len);
+	n++;
+
+	*data = newest->source_data;
+	*size = newest->source_len;
+	*headers = vec;
+
+	return NSERROR_OK;
+
+nomem:
+	while (n > 0)
+		free(vec[--n]);
+	free(vec);
+
+	return NSERROR_NOMEM;
 }
 
 
@@ -4079,6 +5399,7 @@ nserror llcache_handle_clone(llcache_handle *handle, llcache_handle **result)
 
 	error = llcache_object_user_new(handle->cb, handle->pw, &newuser);
 	if (error == NSERROR_OK) {
+		llcache_add_user_why = "clone";
 		llcache_object_add_user(handle->object, newuser);
 		newuser->handle->state = handle->state;
 		*result = newuser->handle;
@@ -4124,9 +5445,11 @@ nserror llcache_handle_abort(llcache_handle *handle)
 			/* Mark user as needing deletion */
 			user->queued_for_delete = true;
 
+			llcache_add_user_why = "snapshot-new";
 			llcache_object_add_user(newobject, newuser);
 		} else {
 			llcache_object_remove_user(object, user);
+			llcache_add_user_why = "snapshot-old";
 			llcache_object_add_user(newobject, user);
 		}
 
@@ -4188,6 +5511,12 @@ nserror llcache_handle_invalidate_cache_data(llcache_handle *handle)
 nsurl *llcache_handle_get_url(const llcache_handle *handle)
 {
 	return handle->object != NULL ? handle->object->url : NULL;
+}
+
+/* See llcache.h for documentation */
+long llcache_handle_get_http_code(const llcache_handle *handle)
+{
+	return handle->object != NULL ? handle->object->http_code : 0;
 }
 
 /* See llcache.h for documentation */

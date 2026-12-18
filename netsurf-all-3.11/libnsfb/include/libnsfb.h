@@ -42,8 +42,31 @@ enum nsfb_type_e {
     NSFB_SURFACE_LINUX, /**< Linux framebuffer surface */
     NSFB_SURFACE_ABLE, /**< ABLE framebuffer surface */
     NSFB_SURFACE_RAM, /**< RAM surface */
+    NSFB_SURFACE_KOLIBRI, /**< ColibriOS window surface [32 bpp] */
+    NSFB_SURFACE_EXTMEM, /**< Caller-owned memory, caller-supplied input/update */
     NSFB_SURFACE_COUNT, /**< The number of surface kinds */
 };
+
+/** Hooks for the EXTMEM surface: a framebuffer whose pixels, input and
+ * update notification all belong to the caller. NetSurf's ColibriOS
+ * frontend uses it for the page process of a two-process browser: the
+ * pixels are a shared-memory area, input is a ring filled by the window
+ * process, and an update is a damage rectangle posted back to it.
+ * Set with nsfb_extmem_set_ops() BEFORE nsfb_set_geometry(). */
+struct nsfb_extmem_ops {
+    /** The pixel area: base pointer, row stride in bytes and the largest
+     * geometry it can hold. 32bpp only. */
+    uint8_t *(*frame)(int *stride, int *max_w, int *max_h);
+    /** The surface geometry changed (after a resize was accepted). */
+    void (*geometry)(int width, int height);
+    /** Same contract as a surface's input routine: fill *event and return
+     * true, or return false after at most timeout ms (-1 = forever). */
+    bool (*input)(struct nsfb_event_s *event, int timeout);
+    /** A box of the frame was plotted and is ready to be shown. */
+    void (*update)(const nsfb_bbox_t *box);
+};
+
+void nsfb_extmem_set_ops(const struct nsfb_extmem_ops *ops);
 
 enum nsfb_format_e {
     NSFB_FMT_ANY = 0, /* No specific format - use surface default */

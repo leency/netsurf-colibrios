@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas as a flex item</title>
+<style>
+  body { margin: 0; font: 14px monospace; }
+  .row {
+    display: flex;
+    justify-content: center;
+    align-items: center;   /* NOT stretch: the item keeps its own height */
+    height: 300px;
+    background: #eee;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: 300px;
+    background: #ddd;
+  }
+  canvas { background: #123; }
+  #out { white-space: pre; }
+</style>
+</head>
+<body>
+
+<!-- A bare canvas sized only from JS, exactly as tests/canvas/rubik.html
+     does it. Its height must come from the width/height attributes, not
+     from the stylesheet: with align-items:center nothing stretches it, so
+     an unresolved auto height collapses the box to zero. -->
+<div class="row"><canvas id="c1"></canvas></div>
+<div class="col"><canvas id="c2"></canvas></div>
+<div class="row"><canvas id="c3" style="width:200px"></canvas></div>
+
+<div id="out">running...</div>
+
+<script>
+  /* Bitmap size via the DOM properties, before layout, like rubik.html. */
+  var c1 = document.getElementById('c1');
+  c1.width = 240; c1.height = 120;
+  var c2 = document.getElementById('c2');
+  c2.width = 160; c2.height = 80;
+  /* Definite CSS width, auto height: the height comes from the ratio. */
+  var c3 = document.getElementById('c3');
+  c3.width = 400; c3.height = 300;
+
+  window.onload = function () {
+    var lines = [], pass = 0, fail = 0;
+
+    function check(name, got, want) {
+      var ok = (got === want);
+      ok ? pass++ : fail++;
+      lines.push((ok ? 'PASS ' : 'FAIL ') + name +
+                 ' got=' + got + ' want=' + want);
+    }
+
+    check('row canvas width',   c1.offsetWidth,  240);
+    check('row canvas height',  c1.offsetHeight, 120);
+    check('col canvas width',   c2.offsetWidth,  160);
+    check('col canvas height',  c2.offsetHeight,  80);
+    check('css-width canvas w', c3.offsetWidth,  200);
+    check('css-width canvas h', c3.offsetHeight, 150);
+
+    lines.unshift(fail === 0 ? 'ALL PASS (' + pass + ')' :
+                               'FAILURES: ' + fail + '/' + (pass + fail));
+    document.getElementById('out').textContent = lines.join('\n');
+  };
+</script>
+</body>
+</html>

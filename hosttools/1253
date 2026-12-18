@@ -1,0 +1,2 @@
+.zz{display:flex}
+@media not all and (width>=640px){.zz{display:none}}

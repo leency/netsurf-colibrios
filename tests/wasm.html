@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WebAssembly MVP</title>
+<style>
+body { font: 14px sans-serif; margin: 16px; }
+li { list-style: none; padding: 2px 6px; }
+.pass { background: #cfc; }
+.fail { background: #fcc; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>WebAssembly (wasm3) checks</h1>
+<p>Needs JS on. Fixtures: wasm/test1..test4.wasm
+   (tools/make_wasm_fixtures.py). test3/test4 are the shape a wasm JIT
+   uses -- an imported table plus a second module over the same memory,
+   which is how copy.sh/v86 runs.</p>
+<ul id="out"></ul>
+<script>
+var failures = 0, total = 0;
+function check(cond, what) {
+	var li = document.createElement("li");
+	li.className = cond ? "pass" : "fail";
+	li.textContent = (cond ? "PASS " : "FAIL ") + what;
+	document.getElementById("out").appendChild(li);
+	console.log((cond ? "PASS " : "FAIL ") + "wasm: " + what);
+	total++;
+	if (!cond) failures++;
+}
+function done(err) {
+	var li = document.createElement("li");
+	if (err) {
+		li.className = "fail";
+		li.textContent = "ERROR " + err;
+		console.log("FAIL wasm: unexpected error " + err);
+	} else {
+		li.className = failures ? "fail" : "pass";
+		li.textContent = failures ?
+			("DONE, " + failures + "/" + total + " FAILED") :
+			("ALL " + total + " PASS");
+		console.log("wasm: " + li.textContent);
+	}
+	document.getElementById("out").appendChild(li);
+}
+
+window.onload = function () {
+	check(typeof WebAssembly === "object", "WebAssembly exists");
+	if (typeof WebAssembly !== "object") { done(); return; }
+
+	WebAssembly.instantiateStreaming(fetch("wasm/test1.wasm"), {
+		env: {
+			log: function (x) { window.__wl = x; },
+			mul: function (a, b) { return a * b; }
+		}
+	}).then(function (r) {
+		var ex = r.instance.exports;
+
+		check(ex.add(2, 3) === 5, "add(2,3) == 5");
+		check(ex.run() === 42 && window.__wl === 42,
+		      "imports round-trip (run/log/mul)");
+		check(ex.geti64() === 0x1122334455667788n, "i64 -> BigInt");
+
+		var heap = new Uint8Array(ex.memory.buffer);
+		var s = "";
+		for (var i = 16; heap[i]; i++) s += String.fromCharCode(heap[i]);
+		check(s === "wasm3 says hi", "data segment via memory.buffer");
+
+		ex.poke(100, 200);
+		check(heap[100] === 200, "wasm store seen from JS");
+
+		var old = ex.memory.buffer;
+		check(ex.grow(1) === 1 && old.byteLength === 0 &&
+		      ex.memory.buffer.byteLength === 131072,
+		      "memory.grow detaches and doubles");
+
+		check(ex.Vh.get(0)(20, 22) === 42,
+		      "table under its minified export name, get(0) callable");
+
+		check(WebAssembly.validate(new Uint8Array([1])) === false,
+		      "validate(garbage) false");
+
+		/* Imported memory: the Emscripten shape. Views are built
+		 * before instantiation and must survive it. */
+		return fetch("wasm/test2.wasm").then(function (r2) {
+			return r2.arrayBuffer();
+		}).then(function (b2) {
+			var mem = new WebAssembly.Memory({ initial: 1,
+							   maximum: 4 });
+			var H = new Uint8Array(mem.buffer);
+			H[5] = 123;
+
+			var i2 = new WebAssembly.Instance(
+				new WebAssembly.Module(b2), { a: { a: mem } });
+
+			check(mem.buffer === H.buffer,
+			      "imported buffer not replaced");
+			check(i2.exports.peek(5) === 123,
+			      "module reads what JS wrote pre-instantiation");
+			var s2 = "";
+			for (var k = 32; H[k]; k++)
+				s2 += String.fromCharCode(H[k]);
+			check(s2 === "imported!",
+			      "data segment landed in the JS buffer");
+			i2.exports.poke(7, 55);
+			check(H[7] === 55, "pre-built view sees a wasm store");
+
+			/* A second instance over the SAME memory shares the
+			 * region instead of being refused. */
+			var i2b = new WebAssembly.Instance(
+				new WebAssembly.Module(b2), { a: { a: mem } });
+			check(i2b.exports.peek(7) === 55,
+			      "a second instance shares the memory");
+
+			return tableChecks();
+		});
+	}).catch(function (e) {
+		done(e && e.message ? e.message : String(e));
+	});
+};
+
+/* wasm -> JS import -> back into the same instance, while that instance is
+ * still executing. deep(n) sums one live local per suspended frame. */
+function reentrancyCheck() {
+	var inst = null, depth = 0, reInner = -1;
+
+	return WebAssembly.instantiateStreaming(fetch("wasm/test6.wasm"), {
+		env: {
+			cb: function () {
+				if (depth++ === 0)
+					reInner = inst.exports.inner(21);
+				return 0;
+			}
+		}
+	}).then(function (r6) {
+		inst = r6.instance;
+		check(inst.exports.deep(6) === 147,
+		      "suspended frames survive re-entry");
+		check(reInner === 42, "the re-entrant call is correct");
+		return attachCheck();
+	});
+}
+
+/* v86's codegen_finalize shape: a JS import synchronously instantiates a
+ * module against the caller's memory while the caller is SUSPENDED, and
+ * the caller then resumes and re-enters through a second import. */
+function attachCheck() {
+	return Promise.all([
+		fetch("wasm/test6.wasm").then(function (r) {
+			return r.arrayBuffer();
+		}),
+		fetch("wasm/test5.wasm").then(function (r) {
+			return r.arrayBuffer();
+		})
+	]).then(function (bs) {
+		var phase = 0, r2 = -1, i7 = null;
+
+		i7 = new WebAssembly.Instance(
+			new WebAssembly.Module(bs[0]), { env: {
+				cb: function () {
+					if (phase === 1) {
+						phase = 2;
+						new WebAssembly.Instance(
+							new WebAssembly.Module(bs[1]),
+							{ e: { m: i7.exports.memory } });
+					} else if (phase === 2) {
+						phase = 3;
+						r2 = i7.exports.deep(30);
+					}
+					return 0;
+				}
+			} });
+		phase = 1;
+		check(i7.exports.deep(40) === 5740,
+		      "suspended frames survive a mid-import attach");
+		check(r2 === 3255, "the re-entry after the attach is correct");
+		return multiValueCheck();
+	});
+}
+
+/* Multi-value: two results out of an export, a block carrying two values
+ * through, and imports handing back two and three of them. */
+function multiValueCheck() {
+	return fetch("wasm/test7.wasm").then(function (r) {
+		return r.arrayBuffer();
+	}).then(function (b) {
+		var mod = new WebAssembly.Module(b);
+		var calls = 0;
+		var mk = function (pair) {
+			return new WebAssembly.Instance(mod, { env: {
+				pair: pair,
+				mix: function () { return [7, 8n, 1.5]; }
+			} });
+		};
+		var ex = mk(function () { calls++; return [3, 4]; });
+		var sw = ex.exports.swap(1, 2);
+
+		check(sw instanceof Array && sw.length === 2 &&
+		      sw[0] === 2 && sw[1] === 1,
+		      "a two-result export returns [b, a]");
+		check(ex.exports.diff(10, 3) === 7,
+		      "a block with two params and two results");
+		check(ex.exports.sumpair() === 7,
+		      "an import returning [3,4] fills both wasm slots");
+		check(calls === 1, "and it was called exactly once");
+		check(ex.exports.takemix() === 1.5,
+		      "a three-result import mixes i32/i64/f64");
+
+		try {
+			mk(function () { return 5; }).exports.sumpair();
+			check(false, "a scalar from a two-result import throws");
+		} catch (e) {
+			check(e instanceof TypeError,
+			      "a scalar from a two-result import throws");
+		}
+		try {
+			mk(function () { return [1, 2, 3]; }).exports.sumpair();
+			check(false, "a wrong-length result array throws");
+		} catch (e) {
+			check(e instanceof TypeError,
+			      "a wrong-length result array throws");
+		}
+		done();
+	});
+}
+
+/* The JIT shape: a JS-created table imported by one module, a second
+ * module over the first one's memory, and its export installed in the
+ * table and reached with call_indirect. */
+function tableChecks() {
+	var tab = new WebAssembly.Table({ element: "anyfunc", initial: 4 });
+
+	check(tab.length === 4, "new Table(initial: 4) has length 4");
+	check(tab.get(0) === null, "an untouched slot is null");
+
+	return WebAssembly.instantiateStreaming(fetch("wasm/test3.wasm"), {
+		env: { __indirect_function_table: tab }
+	}).then(function (r3) {
+		var ex3 = r3.instance.exports;
+
+		check(typeof tab.get(1) === "function",
+		      "element segment landed in the imported table");
+		check(ex3.callit(1, 21) === 42,
+		      "call_indirect reaches the element entry");
+
+		tab.set(2, ex3.dbl);
+		check(ex3.callit(2, 5) === 10,
+		      "call_indirect reaches a JS-written entry");
+		tab.set(2, null);
+		try {
+			ex3.callit(2, 5);
+			check(false, "a cleared slot traps");
+		} catch (e) {
+			check(e instanceof WebAssembly.RuntimeError,
+			      "a cleared slot is a RuntimeError");
+		}
+
+		check(tab.grow(2) === 4 && tab.length === 6, "table.grow");
+		tab.set(5, ex3.dbl);
+		check(ex3.callit(5, 8) === 16,
+		      "a slot added by grow dispatches");
+
+		return WebAssembly.instantiateStreaming(
+			fetch("wasm/test4.wasm"), { e: { m: ex3.memory } }
+		).then(function (r4) {
+			ex3.poke(100, 7);
+			check(r4.instance.exports.f(1) === 8,
+			      "the second module reads the shared memory");
+			tab.set(3, r4.instance.exports.f);
+			check(ex3.callit(3, 1) === 8,
+			      "call_indirect crosses into another instance");
+			ex3.memory.grow(1);
+			ex3.poke(100, 9);
+			check(ex3.callit(3, 0) === 9,
+			      "and still works after the owner grows memory");
+
+			/* the sharer grows the shared memory; the owner's
+			 * later writes must land in the LIVE region */
+			return WebAssembly.instantiateStreaming(
+				fetch("wasm/test5.wasm"),
+				{ e: { m: ex3.memory } }
+			).then(function (r5) {
+				var t5 = r5.instance.exports;
+				var old = t5.pagecount();
+
+				ex3.poke(50, 11);
+				t5.grow(2);
+				check(t5.pagecount() === old + 2,
+				      "sharer grew the shared memory");
+				ex3.poke(60, 22);
+				check(t5.peek(60) === 22 &&
+				      t5.peek(50) === 11,
+				      "owner's writes land in the live region");
+				return reentrancyCheck();
+			});
+		});
+	});
+}
+</script>
+</body>
+</html>

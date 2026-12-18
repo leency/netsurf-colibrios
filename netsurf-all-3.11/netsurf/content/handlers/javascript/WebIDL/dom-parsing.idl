@@ -27,6 +27,8 @@ partial interface Element {
   [TreatNullAs=EmptyString]
     attribute DOMString outerHTML;
   void insertAdjacentHTML (DOMString position, DOMString text);
+  Element insertAdjacentElement (DOMString position, Element element);
+  void insertAdjacentText (DOMString position, DOMString text);
 };
 
 partial interface Range {

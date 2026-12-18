@@ -20,9 +20,11 @@ extern "C"
 #include <libcss/functypes.h>
 #include <libcss/computed.h>
 #include <libcss/properties.h>
+#include <libcss/query.h>
 #include <libcss/select.h>
 #include <libcss/stylesheet.h>
 #include <libcss/font_face.h>
+#include <libcss/gradient.h>
 
 #ifdef __cplusplus
 }

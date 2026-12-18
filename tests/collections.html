@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Collections: item() and namedItem() on the array-backed lists</title>
+<!--
+  document.forms and its siblings are plain JS arrays in this port. They carry
+  the elements at their indices and, for the document-wide ones, under their
+  name and id -- but they had no item() and no namedItem(), so a caller
+  written against the real HTMLCollection interface took a TypeError.
+
+  Found on nike.com (2026-08-27): the global nav bundle died on
+  "TypeError: Array.namedItem is not a function", and #gen-nav-commerce-header-v2
+  came out 0px tall -- no header at all on the page.
+
+  Open it in Chrome first; everything should be green there.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 30em; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+#fixtures { position: absolute; left: -9999px; top: 0; }
+</style>
+
+<h1>Collections</h1>
+<p class=lede><code>item()</code> and <code>namedItem()</code> on the
+plain-array collections.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=fixtures>
+	<form name="login" id="loginform"><input name="user"></form>
+	<form name="search"><input name="q"></form>
+	<img name="logo" id="logoimg" alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+	<a name="top" href="#top">top</a>
+	<a href="#other">other</a>
+	<p id="kids"><b id="kb" name="bee">b</b><i id="ki" name="eye">i</i></p>
+	<embed name="emb" type="application/x-nothing">
+</div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+
+	function show(v) {
+		if (typeof v === 'string') return JSON.stringify(v);
+		if (v === undefined) return 'undefined';
+		if (v === null) return 'null';
+		if (typeof v === 'object') {
+			try {
+				if (v.nodeName) return '<' +
+					v.nodeName.toLowerCase() + '>';
+				return Object.prototype.toString.call(v);
+			} catch (e) { return '[object?]'; }
+		}
+		return String(v);
+	}
+
+	function check(name, want, fn) {
+		var got, ok, cls;
+		try {
+			var r = fn();
+			got = r[0];
+			ok = r[1];
+		} catch (e) {
+			got = 'threw: ' + e;
+			ok = false;
+		}
+		if (ok) { pass++; cls = 'ok'; }
+		else { fail++; cls = 'bad'; }
+
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = show(got);
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	/* ---- every list answers to the interface --------------------- */
+	group('the interface is there at all');
+
+	var named = ['forms', 'images', 'links', 'scripts', 'embeds',
+		     'plugins', 'anchors', 'applets', 'children'];
+
+	named.forEach(function (which) {
+		check('document.' + which + ' has item + namedItem',
+		      'function function', function () {
+			var c = document[which];
+			var a = typeof (c && c.item);
+			var b = typeof (c && c.namedItem);
+			return [a + ' ' + b,
+				a === 'function' && b === 'function'];
+		});
+	});
+
+	check('document.styleSheets has item (a StyleSheetList)', 'function',
+	      function () {
+		var t = typeof document.styleSheets.item;
+		return [t, t === 'function'];
+	});
+
+	check('element.children has item + namedItem', 'function function',
+	      function () {
+		var c = document.getElementById('kids').children;
+		var a = typeof c.item, b = typeof c.namedItem;
+		return [a + ' ' + b, a === 'function' && b === 'function'];
+	});
+
+	/* ---- and answers correctly ----------------------------------- */
+	group('item()');
+
+	check('document.forms.item(0) is the first form', '<form>', function () {
+		var f = document.forms.item(0);
+		return [f, f === document.forms[0] && f.nodeName === 'FORM'];
+	});
+
+	check('document.forms.item(out of range) is null', 'null', function () {
+		var f = document.forms.item(99);
+		return [f, f === null];
+	});
+
+	check('document.children.item(0) is <html>', '<html>', function () {
+		var e = document.children.item(0);
+		return [e, e === document.documentElement];
+	});
+
+	check('element.children.item(1) is the second child', '<i>',
+	      function () {
+		var c = document.getElementById('kids').children;
+		return [c.item(1), c.item(1) === document.getElementById('ki')];
+	});
+
+	check('document.applets is an empty collection', '0 null', function () {
+		var a = document.applets;
+		return [a.length + ' ' + show(a.item(0)),
+			a.length === 0 && a.item(0) === null];
+	});
+
+	check('document.styleSheets.item(0) is a sheet', 'true', function () {
+		var s = document.styleSheets.item(0);
+		return [!!s && s === document.styleSheets[0],
+			!!s && s === document.styleSheets[0]];
+	});
+
+	group('namedItem()');
+
+	check('document.forms.namedItem("login")', '<form>', function () {
+		var f = document.forms.namedItem('login');
+		return [f, f === document.getElementById('loginform')];
+	});
+
+	check('document.forms.namedItem by id', '<form>', function () {
+		var f = document.forms.namedItem('loginform');
+		return [f, f === document.getElementById('loginform')];
+	});
+
+	check('document.forms.namedItem("nope") is null', 'null', function () {
+		var f = document.forms.namedItem('nope');
+		return [f, f === null];
+	});
+
+	check('document.images.namedItem("logo")', '<img>', function () {
+		var m = document.images.namedItem('logo');
+		return [m, m === document.getElementById('logoimg')];
+	});
+
+	check('document.anchors.namedItem("top")', '<a>', function () {
+		var a = document.anchors.namedItem('top');
+		return [a, !!a && a.getAttribute('name') === 'top'];
+	});
+
+	check('document.embeds.namedItem("emb")', '<embed>', function () {
+		var e = document.embeds.namedItem('emb');
+		return [e, !!e && e.nodeName === 'EMBED'];
+	});
+
+	check('element.children.namedItem("bee")', '<b>', function () {
+		var c = document.getElementById('kids').children;
+		return [c.namedItem('bee'), c.namedItem('bee') ===
+			document.getElementById('kb')];
+	});
+
+	check('namedItem does not hand back its own method', 'null',
+	      function () {
+		var f = document.forms.namedItem('item');
+		return [f, f === null];
+	});
+
+	/* ---- and stays out of the way -------------------------------- */
+	group('the methods are not elements');
+
+	/* Own enumerable keys only. for-in is NOT the check: in a real browser
+	 * these are enumerable operations on HTMLCollection.prototype, so
+	 * for-in sees them there and would have to see them here too -- and
+	 * these lists have no prototype to hang them on. Object.keys is the
+	 * question that has the same answer in both. */
+	check('Object.keys skips item/namedItem', 'true', function () {
+		var ks = Object.keys(document.forms);
+		var bad = ks.indexOf('item') >= 0 ||
+			  ks.indexOf('namedItem') >= 0;
+		return [ks.join(','), !bad];
+	});
+
+
+	check('forEach still walks the elements', String(document.forms.length),
+	      function () {
+		var n = 0;
+		Array.prototype.forEach.call(document.forms, function () {
+			n++;
+		});
+		return [n, n === document.forms.length];
+	});
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}
+
+	summarise();
+	try {
+		console.log('COLLECTIONS pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}());
+</script>

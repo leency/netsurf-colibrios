@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="ns-sweep" content="visual">
+<title>A positioned box inside a float paints inside that float</title>
+<style>
+body { margin: 0; font: 14px/1.4 sans-serif; background: #fff; }
+.note { padding: 8px; background: #eee; }
+
+/* The hackaday.com header shape. The <nav> is a full-width float with a
+ * bottom rule, and every menu item inside it is a position:relative float
+ * of its own. The rule paints in flow, the items paint from the stacking
+ * pass -- so if the two disagree about where the float sits, the items
+ * leave the strip they belong to. */
+.spacer { height: 60px; background: #f6f6f6; }
+
+.bar {
+	float: left;
+	width: 100%;
+	box-sizing: border-box;
+	padding: 10px 0;
+	border-bottom: 5px solid #d00;
+	background: #cfe8cf;	/* the strip the items must stay inside */
+}
+.bar ul { margin: 0; padding: 0; list-style: none; }
+.bar li {
+	float: left;
+	position: relative;	/* this is what sends it to the stacking pass */
+	margin-right: 20px;
+	padding: 2px 6px;
+	background: #fff;
+	border: 1px solid #333;
+}
+
+/* Same trap one level down: a plain float holding a relative box. */
+.card {
+	float: left;
+	width: 240px;
+	margin: 20px;
+	padding: 10px;
+	background: #cfe8cf;
+	border: 2px solid #333;
+}
+.card .tag {
+	position: relative;
+	background: #fff;
+	border: 1px solid #333;
+	padding: 2px 6px;
+}
+.after { clear: both; padding: 8px; background: #eee; }
+</style>
+</head>
+<body>
+
+<div class="note">
+PASS: every white box below sits ON the green strip it belongs to, above
+the red rule. FAIL: the white boxes are pushed down and to the right,
+outside their green strip -- by exactly the offset of the float itself,
+counted twice.
+</div>
+
+<div class="spacer">a 60px block, so the float does not start at y=0</div>
+
+<div class="bar">
+	<ul>
+		<li>HOME</li>
+		<li>BLOG</li>
+		<li>CONTESTS</li>
+		<li>SUBMIT</li>
+		<li>ABOUT</li>
+	</ul>
+</div>
+
+<div class="after">after the bar</div>
+
+<div class="card"><span class="tag">tag inside a float</span></div>
+<div class="card"><span class="tag">tag inside a float</span></div>
+
+<div class="after">after the cards</div>
+
+</body>
+</html>

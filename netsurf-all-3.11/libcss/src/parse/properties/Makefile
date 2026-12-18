@@ -30,11 +30,21 @@ $(eval $(foreach PROP,$(AUTOGEN_PARSERS),$(call gen_prop_parser,$(PROP))))
 
 
 DIR_SOURCES :=				\
+	animation.c			\
+	aspect_ratio.c			\
+	box_shadow.c			\
+	border_image.c			\
 	azimuth.c			\
+	background_blend_mode.c		\
 	background.c			\
+	text_wrap.c			\
+	background_image.c		\
+	background_layers.c		\
 	background_position.c		\
+	background_size.c		\
 	border.c			\
 	border_color.c			\
+	border_radius.c			\
 	border_spacing.c		\
 	border_style.c			\
 	border_width.c			\
@@ -51,21 +61,46 @@ DIR_SOURCES :=				\
 	font.c				\
 	font_family.c			\
 	font_weight.c			\
+	gap.c				\
+	grid.c				\
+	inset.c				\
 	list_style.c			\
 	list_style_type.c		\
-	margin.c			\
+	logical.c				\
+	margin.c				mask.c				\
+	size.c				\
+	fonts.c				\
+	scroll.c				\
+	ui.c					\
+	timing.c				\
+	individual.c				\
+	background_repeat.c			\
+	display.c				\
+	flex_basis.c				\
+	textdecor.c				\
+	scheme.c				\
+	font_style.c				\
 	opacity.c			\
 	outline.c			\
 	overflow.c			\
 	padding.c			\
 	pause.c				\
+	align.c				\
+	place_content.c			\
+	place_items.c			\
+	place_self.c			\
 	play_during.c			\
 	properties.c			\
 	quotes.c			\
+	scroll_snap.c			\
 	stroke_opacity.c		\
+	svg_paint.c			\
 	text_decoration.c		\
+	transform.c			\
+	transition.c			\
 	utils.c				\
-	voice_family.c
+	voice_family.c			\
+	z_index.c
 
 DIR_SOURCES := $(DIR_SOURCES) $(AUTOGEN_SOURCES)
 

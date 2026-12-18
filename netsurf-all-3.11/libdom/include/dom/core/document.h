@@ -450,6 +450,10 @@ static inline dom_exception dom_document_rename_node(struct dom_document *doc,
 		(dom_document *) (d), (ns), \
 		(q), (dom_node **) (r))
 
+/* Generation of anything a live NodeList/HTMLCollection can answer; see
+ * the definition in src/core/document.c. */
+uint32_t dom_document_get_list_generation(struct dom_document *doc);
+
 static inline dom_exception dom_document_get_quirks_mode(
 	dom_document *doc, dom_document_quirks_mode *result)
 {

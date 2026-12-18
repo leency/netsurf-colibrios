@@ -314,14 +314,56 @@ void output_color(FILE *outputf, struct keyval *parseid, struct keyval_list *kvl
 void output_length_unit(FILE *outputf, struct keyval *parseid, struct keyval_list *kvlist)
 {
 	struct keyval *ckv = kvlist->item[0];
+	struct keyval *calcnum = NULL;
 	int ident_count;
 
+	/* CALCNUM:<value> -- this property also takes a bare number as a value
+	 * type of its own (line-height), so a calc() resolving to a unitless
+	 * number must be emitted as that value rather than as a length in the
+	 * default unit. */
+	for (ident_count = 1 ; ident_count < kvlist->count; ident_count++) {
+		if (strcmp(kvlist->item[ident_count]->key, "CALCNUM") == 0)
+			calcnum = kvlist->item[ident_count];
+	}
 
 	fprintf(outputf,
 		"{\n"
 		"\t\tcss_fixed length = 0;\n"
 		"\t\tuint32_t unit = 0;\n"
-		"\t\t*ctx = orig_ctx;\n\n"
+		"\t\t*ctx = orig_ctx;\n\n");
+
+	if (calcnum != NULL) {
+		fprintf(outputf,
+			"\t\tif (css__parse_calc_number(c, vector, ctx,\n"
+			"\t\t\t\t&length) == CSS_OK) {\n");
+
+		for (ident_count = 1 ; ident_count < kvlist->count;
+				ident_count++) {
+			struct keyval *ulkv = kvlist->item[ident_count];
+
+			if (strcmp(ulkv->key, "RANGE") == 0) {
+				fprintf(outputf,
+					"\t\t\tif (length %s) {\n"
+					"\t\t\t\t*ctx = orig_ctx;\n"
+					"\t\t\t\treturn CSS_INVALID;\n"
+					"\t\t\t}\n\n",
+					ulkv->val);
+			}
+		}
+
+		fprintf(outputf,
+			"\t\t\terror = css__stylesheet_style_appendOPV(result, %s, 0, %s);\n"
+			"\t\t\tif (error != CSS_OK) {\n"
+			"\t\t\t\t*ctx = orig_ctx;\n"
+			"\t\t\t\treturn error;\n"
+			"\t\t\t}\n\n"
+			"\t\t\treturn css__stylesheet_style_append(result, length);\n"
+			"\t\t}\n\n",
+			parseid->val,
+			calcnum->val);
+	}
+
+	fprintf(outputf,
 		"\t\terror = css__parse_unit_specifier(c, vector, ctx, %s, &length, &unit);\n"
 		"\t\tif (error != CSS_OK) {\n"
 		"\t\t\t*ctx = orig_ctx;\n"

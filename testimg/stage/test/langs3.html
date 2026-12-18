@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>gitea langs: which part of the width is lost</title>
+<style>
+/* langs2.html showed the item box comes out NARROWER than its own content:
+ * the trailing "%" is painted on the container's background, outside the item.
+ * Here the same item is repeated with one ingredient changed per row, so the
+ * row that stops overflowing names the cause.  No script needed: every strip
+ * is dark, every item is light, so the item's box edges are visible, and the
+ * strip is 600px wide so nothing wraps and nothing shrinks. */
+body{font:14px/20px sans-serif;margin:8px}
+h2{font-size:14px;margin:14px 0 4px}
+.lbl{font:12px/16px monospace;color:#036}
+
+/* the real thing, straight off git.kolibrios.org */
+.strip{display:flex;flex-wrap:wrap;width:600px;background:#333;margin-bottom:2px}
+.item{height:30px;display:flex;align-items:center;justify-content:center;
+	gap:.25em;padding:0 .5em;text-decoration:none;box-sizing:border-box;
+	background:#fff}
+.color-icon{display:block;width:14px;height:14px;border-radius:4px;flex:0 0 auto;
+	background:#555}
+
+/* one ingredient removed per case */
+.g0 .item{gap:0}
+.p0 .item{padding:0}
+.cb .item{box-sizing:content-box}
+.ha .item{height:auto}
+.ns .item{flex:0 0 auto}
+.blk{width:600px;background:#333;margin-bottom:2px}
+.blk .item{display:inline-block}
+</style></head>
+<body>
+
+<p>Every light box must fully contain its own text. Where the text (usually the
+final "%") is painted on the dark strip, that item was sized below its content.</p>
+
+<h2>baseline</h2>
+<div class="lbl">0. exactly as on the site</div>
+<div class="strip"><div class="item"><i class="color-icon"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<h2>one ingredient removed at a time</h2>
+<div class="lbl">1. gap:0 (was .25em -> 2 gaps of 3.5px)</div>
+<div class="strip g0"><div class="item"><i class="color-icon"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">2. padding:0 (was 0 .5em -> 7px each side)</div>
+<div class="strip p0"><div class="item"><i class="color-icon"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">3. box-sizing:content-box (was border-box)</div>
+<div class="strip cb"><div class="item"><i class="color-icon"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">4. height:auto (was 30px)</div>
+<div class="strip ha"><div class="item"><i class="color-icon"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">5. flex:0 0 auto (no shrink)</div>
+<div class="strip ns"><div class="item"><i class="color-icon"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<h2>same box, different content</h2>
+<div class="lbl">6. text only, no children</div>
+<div class="strip"><div class="item">Assembly 12.4%</div></div>
+
+<div class="lbl">7. no icon (block + text)</div>
+<div class="strip"><div class="item"><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">8. no strong (icon + text)</div>
+<div class="strip"><div class="item"><i class="color-icon"></i> 12.4%</div></div>
+
+<div class="lbl">9. every child an element, no bare text node</div>
+<div class="strip"><div class="item"><i class="color-icon"></i><strong>Assembly</strong><span>12.4%</span></div></div>
+
+<div class="lbl">10. bare text node, but no leading space before it</div>
+<div class="strip"><div class="item"><i class="color-icon"></i><strong>Assembly</strong>12.4%</div></div>
+
+<h2>control: same item outside a flex container</h2>
+<div class="lbl">11. inline-block in a plain block -- must hug its content</div>
+<div class="blk"><div class="item"><i class="color-icon"></i><strong>Assembly</strong> 12.4%</div></div>
+
+</body></html>

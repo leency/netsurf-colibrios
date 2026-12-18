@@ -18,6 +18,9 @@ struct dom_document;
 dom_exception _dom_namespace_validate_qname(dom_string *qname,
 		dom_string *namespace);
 
+/* Does a name match the QName production of Namespaces in XML? */
+bool _dom_namespace_is_qname(dom_string *qname);
+
 /* Split a QName into a namespace prefix and localname string */
 dom_exception _dom_namespace_split_qname(dom_string *qname,
 		dom_string **prefix, dom_string **localname);

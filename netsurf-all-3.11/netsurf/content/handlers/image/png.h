@@ -20,6 +20,25 @@
 #ifndef _NETSURF_RISCOS_PNG_H_
 #define _NETSURF_RISCOS_PNG_H_
 
+#include <stddef.h>
+#include <stdint.h>
+
+struct bitmap;
+
 nserror nspng_init(void);
+
+/**
+ * Decode a PNG held in memory straight into a bitmap.
+ *
+ * The content system is asynchronous, which is no use to a caller that has the
+ * bytes in hand and needs the pixels now -- an SVG that embeds a screenshot as
+ * a `data:` URI is decoded while the diagram is being painted.
+ *
+ * \param data  PNG bytes
+ * \param size  Number of bytes
+ * \return a bitmap the caller owns (destroy it with guit->bitmap->destroy),
+ *         or NULL if the data is not a PNG this build can read
+ */
+struct bitmap *nspng_decode_buffer(const uint8_t *data, size_t size);
 
 #endif

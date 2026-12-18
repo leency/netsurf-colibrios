@@ -15,6 +15,8 @@ uint32_t generic_destroy_uri(void *bytecode);
 uint32_t generic_destroy_length(void *bytecode);
 uint32_t generic_destroy_number(void *bytecode);
 
+void css__claim_background_position_pair(css_select_state *state);
+
 css_error css__cascade_bg_border_color(uint32_t opv, css_style *style,
 		css_select_state *state,
 		css_error (*fun)(css_computed_style *, uint8_t, css_color));
@@ -26,6 +28,10 @@ css_error css__cascade_border_style(uint32_t opv, css_style *style,
 		css_select_state *state,
 		css_error (*fun)(css_computed_style *, uint8_t));
 css_error css__cascade_border_width(uint32_t opv, css_style *style,
+		css_select_state *state,
+		css_error (*fun)(css_computed_style *, uint8_t, css_fixed,
+				css_unit));
+css_error css__cascade_length_intrinsic(uint32_t opv, css_style *style,
 		css_select_state *state,
 		css_error (*fun)(css_computed_style *, uint8_t, css_fixed,
 				css_unit));

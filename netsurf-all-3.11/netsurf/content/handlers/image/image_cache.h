@@ -67,6 +67,23 @@ struct image_cache_parameters {
 nserror image_cache_init(const struct image_cache_parameters *image_cache_parameters);
 nserror image_cache_fini(void);
 
+/**
+ * Drop every decoded bitmap the cache is holding.
+ *
+ * For the low-memory path: the entries and their source data stay, so an
+ * image that is still wanted is decoded again. Costs redraw time, buys back
+ * everything the decoded copies were using.
+ */
+void image_cache_purge(void);
+
+/**
+ * Halve the decoded-bitmap budget (down to a 1 MB floor).
+ *
+ * The companion to image_cache_purge() on the low-memory path: purging alone
+ * only empties a cache that then fills again to the same limit.
+ */
+void image_cache_shrink(void);
+
 /** adds an image content to be cached. 
  * 
  * @param content The content handle used as a key
@@ -80,6 +97,21 @@ nserror image_cache_add(struct content *content,
 
 nserror image_cache_remove(struct content *content);
 
+
+/**
+ * Largest longest-edge, in device px, that a content has been asked to draw
+ * at so far.
+ *
+ * Conversion routines that decode at reduced resolution to bound heap use
+ * call this to find out how big the image really needs to be. It is 0 until
+ * the content has been through image_cache_redraw() at least once, and 0
+ * again once the cache is over its size limit, both of which mean "no idea,
+ * use your own conservative cap".
+ *
+ * \param c The content to query.
+ * \return longest edge in px, or 0 if not known.
+ */
+int image_cache_target_dim(const struct content *c);
 
 /** Obtain a bitmap from a content converting from source if neccessary. */
 struct bitmap *image_cache_get_bitmap(const struct content *c);

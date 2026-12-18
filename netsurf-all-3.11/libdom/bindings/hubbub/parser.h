@@ -76,6 +76,36 @@ dom_hubbub_error dom_hubbub_fragment_parser_create(dom_hubbub_parser_params *par
 		dom_hubbub_parser **parser,
 		dom_document_fragment **fragment);
 
+/* Create a fragment parser that parses in a context element.
+ *
+ * innerHTML is defined in terms of a context element: it decides both the
+ * tokeniser's starting content model and the insertion mode, and without it
+ * `tbody.innerHTML = "<tr><td>x"` parses "in body" and keeps neither the row
+ * nor the cell. Pass the context element's local name; NULL is the same thing
+ * as dom_hubbub_fragment_parser_create().
+ *
+ * The fragment gets a single <html> child holding the parsed content -- the
+ * root the algorithm manufactures -- rather than the head/body pair a document
+ * parse produces.
+ */
+dom_hubbub_error dom_hubbub_fragment_parser_create_in_context(
+		dom_hubbub_parser_params *params,
+		dom_document *document,
+		dom_string *context_name,
+		dom_hubbub_parser **parser,
+		dom_document_fragment **fragment);
+
+/* The same, with the context element's namespace URI (NULL = HTML).
+ * `svg.innerHTML = '<path/><path/>'` needs it: parsed in an HTML context the
+ * slashes are ignored and the second path lands inside the first. */
+dom_hubbub_error dom_hubbub_fragment_parser_create_in_context_ns(
+		dom_hubbub_parser_params *params,
+		dom_document *document,
+		dom_string *context_name,
+		dom_string *context_ns,
+		dom_hubbub_parser **parser,
+		dom_document_fragment **fragment);
+
 /* Destroy a Hubbub parser instance */
 void dom_hubbub_parser_destroy(dom_hubbub_parser *parser);
 
@@ -103,5 +133,34 @@ const char *dom_hubbub_parser_get_encoding(dom_hubbub_parser *parser,
  *         DOM_HUBBUB_HUBBUB_ERR | <hubbub_error> on failure
  */
 dom_hubbub_error dom_hubbub_parser_pause(dom_hubbub_parser *parser, bool pause);
+
+/**
+ * The content DocumentFragment of a <template> element, created on demand.
+ *
+ * A template's children live in this fragment rather than under the element,
+ * which is what keeps them out of rendering, selector matching and the
+ * script and stylesheet collectors while leaving them reachable and
+ * clonable. The parser puts them there; this is how everything else gets at
+ * them.
+ *
+ * \param tmpl     an element; anything that is not a <template> yields NULL
+ *                 with DOM_NO_ERR
+ * \param content  receives a new reference to the fragment, or NULL
+ */
+dom_exception dom_html_template_get_content(struct dom_node *tmpl,
+		struct dom_node **content);
+
+/**
+ * The <template> element a content DocumentFragment belongs to.
+ *
+ * The inverse of dom_html_template_get_content(), for parent-chain climbers:
+ * a fragment has no parent, so a walk that lands on one continues from the
+ * template. Anything that is not such a fragment yields NULL with DOM_NO_ERR.
+ *
+ * \param frag  a node; only a template content fragment yields a result
+ * \param tmpl  receives a new reference to the template element, or NULL
+ */
+dom_exception dom_html_template_get_element(struct dom_node *frag,
+		struct dom_node **tmpl);
 
 #endif

@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>EventListener objects: addEventListener(type, {handleEvent})</title>
+<!--
+  The second argument to addEventListener is an EventListener, which DOM 2.7
+  defines as "a Function, or an object with a handleEvent method". Only the
+  function form was ever called here: an object listener registered without
+  complaint and then never ran.
+
+  Outlayer -- the base of masonry and isotope -- binds exactly that way,
+  `window.addEventListener('resize', this)` on an instance whose handleEvent
+  forwards to `onresize`. thegoodocs.com measures its card grid once, from
+  jQuery's ready handler, at a moment when this engine has no layout yet, so
+  masonry stored containerWidth 0 and cols NaN and left 18 cards piled at 0,0
+  in a container 0px tall. The engine had already noticed the premature
+  measurement and fired the `resize` that would have put it right -- the event
+  just had nowhere to land (2026-08-30). Window had its own dispatch loop, so
+  it needed the same fix separately, and it is the one masonry depends on.
+
+  The lookup is at DISPATCH time, and the receiver is the listener object, not
+  the target: both are checked below.
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 34em; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+#fixtures { position: absolute; left: -9999px; top: 0; }
+</style>
+
+<h1>EventListener objects</h1>
+<p class=lede><code>addEventListener(type, {handleEvent})</code> — the object
+form, resolved at dispatch.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=fixtures><div id=host><span id=kid></span></div></div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+	var host = document.getElementById('host');
+	var kid = document.getElementById('kid');
+
+	function show(v) {
+		if (typeof v === 'string') return JSON.stringify(v);
+		if (v === undefined) return 'undefined';
+		if (v === null) return 'null';
+		return String(v);
+	}
+
+	function check(name, want, fn) {
+		var got, ok, cls, tr;
+		try {
+			var r = fn();
+			got = r[0];
+			ok = r[1];
+		} catch (e) {
+			got = 'threw: ' + e;
+			ok = false;
+		}
+		if (ok) { pass++; cls = 'ok'; } else { fail++; cls = 'bad'; }
+
+		tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = show(got);
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	function ev(type, opts) {
+		return new Event(type, opts);
+	}
+
+	/* ---- it is called at all ------------------------------------ */
+	group('an object with handleEvent is a listener');
+
+	check('on an element', 'true', function () {
+		var hit = 0;
+		host.addEventListener('t-el',
+			{ handleEvent: function () { hit++; } }, false);
+		host.dispatchEvent(ev('t-el'));
+		return [hit, hit === 1];
+	});
+
+	check('on document', 'true', function () {
+		var hit = 0;
+		document.addEventListener('t-doc',
+			{ handleEvent: function () { hit++; } }, false);
+		document.dispatchEvent(ev('t-doc'));
+		return [hit, hit === 1];
+	});
+
+	check('on window', 'true', function () {
+		var hit = 0;
+		window.addEventListener('t-win',
+			{ handleEvent: function () { hit++; } }, false);
+		window.dispatchEvent(ev('t-win'));
+		return [hit, hit === 1];
+	});
+
+	check('alongside a plain function, both run', '2', function () {
+		var hit = 0;
+		host.addEventListener('t-both', function () { hit++; }, false);
+		host.addEventListener('t-both',
+			{ handleEvent: function () { hit++; } }, false);
+		host.dispatchEvent(ev('t-both'));
+		return [hit, hit === 2];
+	});
+
+	/* ---- the receiver ------------------------------------------- */
+	group('`this` is the listener object, not the target');
+
+	check('element listener sees itself as this', 'true', function () {
+		var seen = null;
+		var l = { tag: 'me', handleEvent: function () { seen = this; } };
+		host.addEventListener('t-this', l, false);
+		host.dispatchEvent(ev('t-this'));
+		return [seen === l ? 'the listener' : show(seen), seen === l];
+	});
+
+	check('window listener sees itself as this', 'true', function () {
+		var seen = null;
+		var l = { handleEvent: function () { seen = this; } };
+		window.addEventListener('t-this-w', l, false);
+		window.dispatchEvent(ev('t-this-w'));
+		return [seen === l ? 'the listener' : show(seen), seen === l];
+	});
+
+	check('the event is the first argument', 't-arg', function () {
+		var t = null;
+		host.addEventListener('t-arg',
+			{ handleEvent: function (e) { t = e.type; } }, false);
+		host.dispatchEvent(ev('t-arg'));
+		return [t, t === 't-arg'];
+	});
+
+	/* ---- the Outlayer shape ------------------------------------- */
+	group('the shape masonry actually uses');
+
+	check('handleEvent forwarding to on<type>', 'onresize ran',
+	      function () {
+		var got = '';
+		var inst = {
+			handleEvent: function (e) {
+				var m = 'on' + e.type;
+				if (this[m]) { this[m](e); }
+			},
+			onresize: function () { got = 'onresize ran'; }
+		};
+		window.addEventListener('resize', inst, false);
+		window.dispatchEvent(ev('resize'));
+		window.removeEventListener('resize', inst, false);
+		return [got || '(not called)', got === 'onresize ran'];
+	});
+
+	/* ---- resolved at dispatch, not at registration --------------- */
+	group('handleEvent is looked up when the event fires');
+
+	check('added after registration, still called', 'true', function () {
+		var hit = 0;
+		var l = {};
+		host.addEventListener('t-late', l, false);
+		l.handleEvent = function () { hit++; };
+		host.dispatchEvent(ev('t-late'));
+		return [hit, hit === 1];
+	});
+
+	check('an object with no handleEvent is simply skipped', 'true',
+	      function () {
+		var after = 0;
+		host.addEventListener('t-none', {}, false);
+		host.addEventListener('t-none', function () { after++; },
+				      false);
+		host.dispatchEvent(ev('t-none'));
+		return [after, after === 1];
+	});
+
+	/* ---- the rest of the interface still applies ----------------- */
+	group('flags, removal and propagation');
+
+	check('capture phase', 'true', function () {
+		var hit = 0;
+		host.addEventListener('t-cap',
+			{ handleEvent: function () { hit++; } }, true);
+		kid.dispatchEvent(ev('t-cap', { bubbles: false }));
+		return [hit, hit === 1];
+	});
+
+	check('bubbling from a child', 'true', function () {
+		var hit = 0;
+		host.addEventListener('t-bub',
+			{ handleEvent: function () { hit++; } }, false);
+		kid.dispatchEvent(ev('t-bub', { bubbles: true }));
+		return [hit, hit === 1];
+	});
+
+	check('removeEventListener takes it off', '1', function () {
+		var hit = 0;
+		var l = { handleEvent: function () { hit++; } };
+		host.addEventListener('t-rm', l, false);
+		host.dispatchEvent(ev('t-rm'));
+		host.removeEventListener('t-rm', l, false);
+		host.dispatchEvent(ev('t-rm'));
+		return [hit, hit === 1];
+	});
+
+	check('{once: true} runs it exactly once', '1', function () {
+		var hit = 0;
+		host.addEventListener('t-once',
+			{ handleEvent: function () { hit++; } },
+			{ once: true });
+		host.dispatchEvent(ev('t-once'));
+		host.dispatchEvent(ev('t-once'));
+		return [hit, hit === 1];
+	});
+
+	check('a throwing handleEvent does not stop the next listener',
+	      'true', function () {
+		var after = 0;
+		host.addEventListener('t-throw',
+			{ handleEvent: function () { throw new Error('x'); } },
+			false);
+		host.addEventListener('t-throw', function () { after++; },
+				      false);
+		host.dispatchEvent(ev('t-throw'));
+		return [after, after === 1];
+	});
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}
+
+	summarise();
+	try {
+		console.log('LISTENEROBJ pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}());
+</script>

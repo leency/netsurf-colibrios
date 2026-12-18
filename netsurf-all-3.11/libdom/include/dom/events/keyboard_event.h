@@ -27,6 +27,15 @@ dom_exception _dom_keyboard_event_create(dom_keyboard_event **evt);
 #define dom_keyboard_event_create(n) \
 		_dom_keyboard_event_create((dom_keyboard_event **) (n))
 
+struct dom_event;
+
+/* Whether this event really is a dom_keyboard_event: the type string is no
+ * basis for that, since dispatchEvent(new Event('keydown')) hands over a plain
+ * dom_event whose mouse/key fields do not exist. */
+bool _dom_event_is_keyboard_event(struct dom_event *evt);
+#define dom_event_is_keyboard_event(e) \
+		_dom_event_is_keyboard_event((struct dom_event *) (e))
+
 dom_exception _dom_keyboard_event_get_key(dom_keyboard_event *evt,
 		dom_string **key);
 #define dom_keyboard_event_get_key(e, i) \

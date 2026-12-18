@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>style sharing bench</title>
+<style>
+/* The four rule shapes that switch style sharing off on real sites. Each has
+   a subject keyed on nothing, so libcss considers it for every element in the
+   document:
+     - :lang() -- habr.com ships `:lang(en)` and `:lang(ru)` bare
+     - >:first-child -- habr.com's .article-formatted-body_version-2>:first-child
+     - :not() on a universal subject -- our own default.css, twice
+     - :root -- opens practically every stylesheet that declares a custom prop
+   With these present the profiler's `share` line should still report a large
+   `shared=`; before the pseudo-class ledger it reported none at all and every
+   one of the 400 rows below paid a full cascade. */
+:lang(en)                 { quotes: none; }
+.list > :first-child      { border-top-width: 3px; }
+:last-child               { margin-bottom: 0; }
+:not([data-nothing])      { -webkit-font-smoothing: antialiased; }
+:root                     { --row-pad: 4px; }
+
+body { font: 13px monospace; margin: 8px; }
+ul.list { list-style: none; margin: 0; padding: 0; }
+li.row  { padding: var(--row-pad); border: 1px solid #ccc; border-top-width: 1px; }
+li.row .k { color: #06c; }
+li.row .v { color: #333; }
+</style>
+</head>
+<body>
+<h1>400 identical rows</h1>
+<ul class="list" id="list"></ul>
+<pre id="out">running...</pre>
+<script>
+/* Built from script so the file stays small; the box tree is what matters. */
+(function () {
+  var ul = document.getElementById('list'), i, li, k, v;
+  for (i = 0; i < 400; i++) {
+    li = document.createElement('li');
+    li.className = 'row';
+    k = document.createElement('span'); k.className = 'k'; k.textContent = 'row ' + i;
+    v = document.createElement('span'); v.className = 'v'; v.textContent = ' value';
+    li.appendChild(k); li.appendChild(v);
+    ul.appendChild(li);
+  }
+})();
+
+window.onload = function () {
+  var rows = document.getElementById('list').children;
+  var first = rows[0].getBoundingClientRect();
+  var second = rows[1].getBoundingClientRect();
+  var last = rows[rows.length - 1];
+  var msg;
+
+  /* The one row that must NOT share: :first-child gives it a thicker top
+     border, so it is taller than its neighbours. If sharing ever hands row 0's
+     style to row 1 (or the reverse), these two heights become equal. */
+  if (first.height <= second.height) {
+    msg = 'FAIL sharebench: first row ' + first.height +
+          ' not taller than second ' + second.height;
+  } else if (getComputedStyle(last).marginBottom !== '0px') {
+    msg = 'FAIL sharebench: :last-child margin ' +
+          getComputedStyle(last).marginBottom;
+  } else {
+    msg = 'PASS sharebench rows=' + rows.length +
+          ' first=' + first.height + ' rest=' + second.height;
+  }
+  document.getElementById('out').textContent = msg;
+  console.log(msg);
+};
+</script>
+</body>
+</html>

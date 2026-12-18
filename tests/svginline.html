@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Inline SVG sizing</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+table { border-collapse: collapse; }
+td { padding: 2px 10px 2px 0; border-bottom: 1px solid #ddd; }
+.ok  { color: #060; }
+.bad { color: #c00; font-weight: bold; }
+#static svg { outline: 1px solid #09c; }
+</style>
+</head>
+<body>
+
+<h3>Parser-written</h3>
+<p id="static"><svg width="42" height="42" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="34" height="34" fill="#c33"/></svg>
+<svg width="42" height="42" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42"><circle cx="21" cy="21" r="18" fill="#39c"/></svg></p>
+
+<p><b>[before first layout]</b> rows measure from the inline script in the
+body, which finishes before this port has ever laid the document out --
+the log shows the whole script running before the first
+<code>REFORMAT done</code>, and there is no box tree to answer from yet.
+A browser forces a layout for such a read; this one defers and re-fires a
+resize afterwards (<code>PREMEASURE</code>). They are expected to be red
+here and are NOT what the html5test probe does -- that one runs after
+load, which is row 12.</p>
+<h3>Results</h3>
+<table id="out"></table>
+
+<script>
+var rows = [];
+function put(name, got, want) {
+    var ok = (want === undefined) ? !!got : (String(got) === String(want));
+    rows.push('<tr><td>' + name + '</td><td class="' + (ok ? 'ok' : 'bad') +
+              '">' + (ok ? 'PASS' : 'FAIL') + '</td><td>' + got +
+              '</td><td>want ' + want + '</td></tr>');
+}
+function wh(el) {
+    if (!el) { return 'no element'; }
+    var r = el.getBoundingClientRect();
+    return r.width + 'x' + r.height;
+}
+/* Where a wrong number comes from: the used width from layout, the offset*
+ * pair, and the cascaded width the presentational hint should have set. */
+function detail(el) {
+    var cs;
+    if (!el) { return 'no element'; }
+    try { cs = window.getComputedStyle(el); } catch (e) { cs = null; }
+    return 'gBCR ' + wh(el) +
+           ' | offset ' + el.offsetWidth + 'x' + el.offsetHeight +
+           ' | client ' + el.clientWidth + 'x' + el.clientHeight +
+           ' | computed ' + (cs ? cs.width + ' / ' + cs.height : '?');
+}
+function flush() {
+    /* Ask for a measurement that is not the one under test, so any
+     * reflow the port defers has to happen before the real read. */
+    return document.body.offsetHeight;
+}
+
+/* --- the exact html5test svg.inline probe ---------------------------- */
+var el = document.createElement('div');
+el.innerHTML = '<svg width="42" height="42" xmlns="http://www.w3.org/2000/svg"></svg>';
+document.body.appendChild(el);
+var kid = el.firstChild;
+
+put('1. firstChild is an element', kid && kid.nodeType, 1);
+put('2. firstChild.nodeName', kid && kid.nodeName, 'svg');
+put('3. firstChild.namespaceURI', kid && kid.namespaceURI,
+    'http://www.w3.org/2000/svg');
+put('4. width attribute survived', kid && kid.getAttribute('width'), '42');
+put('5. [before first layout] html5test probe: gBCR straight after append', wh(kid), '42x42');
+flush();
+put('6. [before first layout] same, after touching body.offsetHeight', wh(kid), '42x42');
+/* At least 42 once laid out: the svg is an inline replaced box, so the line
+ * it sits on carries leading and the wrapper is a few px taller (45 in
+ * Chrome). Information only, not a verdict: the wrapper's height is a
+ * layout result and this port does not lay out mid-parse by decision
+ * (2026-08-14) -- rows 5/6/9/10/11 are answerable from the svg's own
+ * explicit size, this one is not. */
+rows.push('<tr><td>7. [before first layout] the wrapper div measured too' +
+          ' (needs a layout; info only)</td><td>INFO</td><td>' + wh(el) +
+          '</td><td>&ge; 42 once laid out</td></tr>');
+document.body.removeChild(el);
+
+/* --- parser-written, already laid out -------------------------------- */
+var svgs = document.getElementById('static').getElementsByTagName('svg');
+put('8. parser-written svg element count', svgs.length, 2);
+put('9. [before first layout] parser-written, no viewBox', wh(svgs[0]), '42x42');
+put('10. [before first layout] parser-written, with viewBox', wh(svgs[1]), '42x42');
+
+/* --- deferred re-reads ------------------------------------------------ */
+function retry(label, n) {
+    var d = document.createElement('div');
+    d.innerHTML = '<svg width="42" height="42" xmlns="http://www.w3.org/2000/svg"></svg>';
+    document.body.appendChild(d);
+    var k = d.firstChild;
+    setTimeout(function () {
+        rows.splice(n, 0, '<tr><td>' + label + '</td><td>' +
+                    (wh(k) === '42x42' ? '<b class="ok">PASS</b>' :
+                     '<b class="bad">FAIL</b>') + '</td><td>' + wh(k) +
+                    '</td><td>want 42x42</td></tr>');
+        document.body.removeChild(d);
+        draw();
+    }, 0);
+}
+function draw() { document.getElementById('out').innerHTML = rows.join(''); }
+
+draw();
+retry('11. [before first layout] after a setTimeout(0) turn', rows.length);
+
+window.onload = function () {
+    var d = document.createElement('div');
+    d.innerHTML = '<svg width="42" height="42" xmlns="http://www.w3.org/2000/svg"></svg>';
+    document.body.appendChild(d);
+    rows.push('<tr><td>12. inserted and read in window.onload</td><td>' +
+              (wh(d.firstChild) === '42x42' ? '<b class="ok">PASS</b>' :
+               '<b class="bad">FAIL</b>') + '</td><td>' + wh(d.firstChild) +
+              '</td><td>want 42x42</td></tr>');
+
+    /* The breakdown, for both the script-made and the parser-made element:
+     * a computed width of 42px with a used width of 0 means layout, a
+     * computed width of auto means the presentational hint never ran. */
+    rows.push('<tr><td>13. script-made, detail</td><td colspan="3">' +
+              detail(d.firstChild) + '</td></tr>');
+    rows.push('<tr><td>14. parser-made, detail</td><td colspan="3">' +
+              detail(svgs[0]) + '</td></tr>');
+    document.body.removeChild(d);
+
+    /* --- what exactly is 0: the hint, the cascade, or layout? ---------
+     *
+     * The first run answered `gBCR 0x42 | computed 0px / 42px` here: the
+     * HEIGHT of a freshly inserted <svg> is right and its WIDTH is 0, and a
+     * second later the same construction measures 42x42. Height and width
+     * come from the same two lines of css_hint_svg_height_width(), so a
+     * broken hint cannot produce that -- but three other things could, and
+     * these three inserts separate them. All are inserted and measured
+     * exactly like the html5test probe.
+     *
+     *   17. explicit CSS instead of the attributes. Still 0 wide => the
+     *       presentational hint is innocent and the width is being lost
+     *       after the cascade.
+     *   18. an <img> with the same attributes: also a replaced inline box,
+     *       but not SVG. 0 wide too => this is the replaced-box path, and
+     *       nothing to do with inline SVG at all.
+     *   19. a plain <div> with a fixed size: the control. If THIS is 0
+     *       wide the sync re-box is not laying out fresh boxes at all.
+     */
+    function probe(label, html, n) {
+        var box = document.createElement('div');
+
+        box.innerHTML = html;
+        document.body.appendChild(box);
+        rows.push('<tr><td>' + n + '. ' + label + '</td><td colspan="3">' +
+                  detail(box.firstChild) + '</td></tr>');
+        document.body.removeChild(box);
+    }
+    probe('svg sized by CSS, not attributes',
+          '<svg style="width:42px;height:42px" ' +
+          'xmlns="http://www.w3.org/2000/svg"></svg>', 17);
+    probe('img with width/height attributes',
+          '<img width="42" height="42" alt="">', 18);
+    probe('plain div, fixed size',
+          '<div style="width:42px;height:42px"></div>', 19);
+
+    /* --- round two: cascade or layout? --------------------------------
+     *
+     * Round one said: width 0 whenever the SVG object has not loaded yet
+     * (17 and 18 are 0 wide too, 19 is fine), 42 once it has. Two things
+     * can produce that and they need different fixes, so:
+     *
+     *   20. THE SAME element read twice, a second apart. A cascaded value
+     *       cannot change on its own, so 0 -> 42 here means the number is
+     *       coming from layout and the width hint is fine.
+     *   21. the same svg inside a 200px-wide wrapper. 200 => the width
+     *       resolved as auto/100%; 0 => auto and shrink-to-fit; 42 => the
+     *       hint applied and something later threw it away.
+     *   22. an svg with a HEIGHT attribute and no width at all, so its
+     *       width is definitely un-hinted. Whatever this prints is what
+     *       "auto" looks like in the computed column -- if 13 prints the
+     *       same thing, 13's width hint never applied.
+     */
+    var same = document.createElement('div');
+    same.innerHTML = '<svg width="42" height="42" ' +
+                     'xmlns="http://www.w3.org/2000/svg">' +
+                     '<rect x="1" y="1" width="7" height="7" fill="#191"/>' +
+                     '</svg>';
+    document.body.appendChild(same);
+    var sameNow = detail(same.firstChild);
+
+    var wrap = document.createElement('div');
+    wrap.style.width = '200px';
+    wrap.innerHTML = '<svg width="42" height="42" ' +
+                     'xmlns="http://www.w3.org/2000/svg">' +
+                     '<rect x="2" y="2" width="9" height="9" fill="#916"/>' +
+                     '</svg>';
+    document.body.appendChild(wrap);
+    rows.push('<tr><td>21. svg inside a 200px wrapper</td><td colspan="3">' +
+              detail(wrap.firstChild) + '</td></tr>');
+    document.body.removeChild(wrap);
+
+    probe('svg with height only, width un-hinted',
+          '<svg height="42" xmlns="http://www.w3.org/2000/svg">' +
+          '<rect x="3" y="3" width="5" height="5" fill="#61a"/></svg>', 22);
+
+    /* Once more a second later, by which time every object fetch has
+     * certainly landed: if this one is right, the size was waiting on the
+     * SVG object rather than on the attributes. */
+    setTimeout(function () {
+        var e = document.createElement('div');
+        e.innerHTML = '<svg width="42" height="42" xmlns="http://www.w3.org/2000/svg"></svg>';
+        document.body.appendChild(e);
+        rows.push('<tr><td>15. one second later, script-made</td>' +
+                  '<td colspan="3">' + detail(e.firstChild) + '</td></tr>');
+        rows.push('<tr><td>16. one second later, parser-made</td>' +
+                  '<td colspan="3">' + detail(svgs[0]) + '</td></tr>');
+        document.body.removeChild(e);
+
+        /* The same element as row 20, read again without touching it. */
+        rows.push('<tr><td>20. ONE element, read twice</td><td colspan="3">' +
+                  'at insert: ' + sameNow + '<br>a second later: ' +
+                  detail(same.firstChild) + '</td></tr>');
+        document.body.removeChild(same);
+
+        draw();
+    }, 1000);
+
+    draw();
+};
+</script>
+</body>
+</html>

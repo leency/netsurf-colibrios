@@ -556,8 +556,41 @@ dom_exception _dom_attr_set_value(struct dom_attr *attr,
 	err = _dom_attr_get_name(attr, &name);
 	if (err != DOM_NO_ERR)
 		return err;
-	
-	err = dom_element_parse_attribute(a->parent, name, value, &parsed);
+
+	/* getElementById's index: a write through the Attr node itself
+	 * (attr.value = ...) is the one path the element setters do not
+	 * see. Same test as _dom_element_set_attr_unchecked(). */
+	{
+		struct dom_document *idoc = dom_node_get_owner(a);
+		struct dom_element *owner_el = (struct dom_element *) a->parent;
+
+		if (idoc != NULL &&
+		    ((owner_el != NULL && owner_el->id_name != NULL &&
+		      dom_string_isequal(name, owner_el->id_name)) ||
+		     (idoc->id_name != NULL &&
+		      dom_string_isequal(name, idoc->id_name))))
+			_dom_document_id_index_dirty(idoc);
+		else
+			/* Live lists select on any attribute, not just id. */
+			_dom_document_lists_dirty(idoc);
+	}
+
+	/* An Attr made by document.createAttribute() has no owner element
+	 * until it is set on one, so there is no element class to ask how the
+	 * value should be normalised -- and reaching through the NULL parent
+	 * for one took the browser down with it: the vtable read landed in the
+	 * zero page (the MENUET02 header), and the call through it jumped to
+	 * 0x34000000. The base implementation of the method only takes a
+	 * reference on the value, which is the right answer for an attribute
+	 * that has no element to have an opinion. tests/domgaps.html gets
+	 * there with `document.createAttribute("data-x").value = "1"`. */
+	if (a->parent != NULL) {
+		err = dom_element_parse_attribute(a->parent, name, value,
+				&parsed);
+	} else {
+		parsed = dom_string_ref(value);
+		err = DOM_NO_ERR;
+	}
 	dom_string_unref(name);
 	if (err != DOM_NO_ERR) {
 		return err;

@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>intlnum</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- reddit's <rpl-number> (the post score) renders its text with the same
+     formatter faceplate uses:
+
+       g = (() => { try { return new Intl.NumberFormat('en',
+             {style:'unit',unit:'bit',unitDisplay:'long',
+              notation:'scientific'}).format(1e4) === '1E4 bits' }
+            catch { return false } })()
+       format = n => g ? new Intl.NumberFormat(locale, opts).format(n)
+                       : ownCompactFormatter(n)
+
+     so if `g` comes out true and the Intl path then returns nothing useful,
+     the element renders empty -- which is exactly what an empty score looks
+     like. This checks the probe and both branches. -->
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('IN ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + JSON.stringify(got) +
+      (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+function t(fn) { try { return fn(); } catch (e) { return 'threw:' + e; } }
+
+say('typeof Intl = ' + typeof Intl);
+say('typeof Intl.NumberFormat = ' +
+    (typeof Intl === 'undefined' ? 'n/a' : typeof Intl.NumberFormat));
+
+var probe = t(function () {
+  return new Intl.NumberFormat('en', { style: 'unit', unit: 'bit',
+      unitDisplay: 'long', notation: 'scientific' }).format(1e4);
+});
+say("faceplate's probe formats 1e4 as " + JSON.stringify(probe) +
+    '  -> g = ' + (probe === '1E4 bits'));
+
+chk('plain format(6800)',
+    t(function () { return new Intl.NumberFormat('en').format(6800); }),
+    '6,800');
+chk('compact format(6800)',
+    t(function () { return new Intl.NumberFormat('en',
+        { notation: 'compact' }).format(6800); }), '6.8K');
+chk('compact format(1234567)',
+    t(function () { return new Intl.NumberFormat('en',
+        { notation: 'compact' }).format(1234567); }), '1.2M');
+chk('maximumFractionDigits',
+    t(function () { return new Intl.NumberFormat('en',
+        { maximumFractionDigits: 1, useGrouping: false }).format(6.85); }),
+    '6.9');
+
+var parts = t(function () {
+  return JSON.stringify(new Intl.NumberFormat('en', { notation: 'compact' })
+      .formatToParts(6800));
+});
+say('compact formatToParts(6800) = ' + parts);
+
+var dec = t(function () {
+  return new Intl.NumberFormat('en').formatToParts(1.1)
+      .find(function (p) { return p.type === 'decimal'; });
+});
+say('decimal separator part = ' + JSON.stringify(dec));
+
+say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+document.getElementById('out').textContent = lines.join('\n');
+</script>

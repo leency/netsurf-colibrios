@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>container query units: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+
+/* The nbcnews.com shape. A story item is the query container; inside it a
+   flex row wraps a fixed-width thumbnail and a headline sized
+   `calc(100cqw - 155px)`. While cqw meant vw the headline came out
+   viewport-wide, no longer fitted on the line, and wrapped underneath the
+   thumbnail instead of sitting beside it. */
+/* container-type is what makes #item the query container in a browser
+   that has @container; NetSurf ignores the property and stands the
+   containing block in for the container, which here is the same box,
+   so both engines should agree on every number below. */
+#item { width: 458px; border: 1px solid #999;
+        container-type: inline-size; }
+#row  { display: flex; flex-flow: row wrap; }
+#media { min-width: 147px; max-width: 147px; height: 40px;
+         background: #cde; }
+#head { margin-left: 8px; width: calc(100cqw - 155px);
+        background: #dec; }
+
+/* The same unit on its own, and on the block axis: cqw is a slice of the
+   container INLINE size wherever it appears, so a height in cqw measures
+   against the width. */
+#half { width: 50cqw; background: #edc; }
+#tall { width: 20px; height: 25cqw; background: #cec; }
+/* And through a comparison, which reaches layout whole (x.com's avatar). */
+#clamped { width: clamp(48px, 25cqw, 136px); background: #ecc; }
+</style>
+</head>
+<body>
+<h1>container query units</h1>
+<div id="verdict">script did not run</div>
+
+<div id="item">
+  <div id="row">
+    <div id="media"></div>
+    <div id="head">headline</div>
+  </div>
+  <div id="half">50cqw</div>
+  <div id="tall"></div>
+  <div id="clamped">clamp</div>
+</div>
+
+<div id="report"></div>
+
+<script>
+/* ---- harness ---------------------------------------------------------- *
+ * Same section/eq/probe vocabulary and the same classes as vhclamp.html and
+ * jscheck.html; everything here is measured in one load handler. */
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+/* The box tree is integer CSS px and a fraction of the viewport rarely is a
+ * whole number, so allow 1px of slop. Chrome answers in fractional px and
+ * rounds offsetWidth, which lands inside the same tolerance. */
+function near(a, b) { return Math.abs(a - b) <= 1; }
+
+function eq(name, got, want) {
+	var ok = near(got, want);
+	total++;
+	if (!ok) failed++;
+	if (current) {
+		current.total++;
+		if (ok) current.pass++;
+		renderCount(current);
+	}
+	row(ok ? "pass" : "fail", (ok ? "PASS  " : "FAIL  ") + name +
+		(ok ? "  =" + got : "  got [" + got + "] want [" + want + "]"));
+}
+
+/* Prints a value rather than judging it. */
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+function w(id) { return document.getElementById(id).offsetWidth; }
+function h(id) { return document.getElementById(id).offsetHeight; }
+
+/* Measured at load, never inline: NetSurf defers layout, so an offset* read
+ * during the parse returns 0 -- and a 0 quietly satisfies most comparisons.
+ * Chrome hides the mistake by laying out synchronously on an offset* read. */
+
+/* Measured at load, never inline: NetSurf defers layout, so an offset* read
+ * during the parse returns 0 -- and a 0 quietly satisfies most
+ * comparisons. */
+window.onload = function () {
+	var cw = 458;		/* the container's content width */
+
+	section("the container under test");
+	probe("#item offsetWidth", document.getElementById("item").offsetWidth);
+	eq("the page was laid out", w("media") > 0 ? 1 : 0, 1);
+	eq("thumbnail keeps its 147px", w("media"), 147);
+
+	section("cqw on the inline axis");
+	eq("calc(100cqw - 155px) fits the row", w("head"), cw - 155);
+	eq("headline sits beside the thumbnail",
+			h("row"), h("media"));
+	eq("50cqw is half the container", w("half"), cw / 2);
+	eq("clamp(48px,25cqw,136px)", w("clamped"),
+			Math.min(136, Math.max(48, cw / 4)));
+
+	section("cqw on the block axis");
+	/* 25cqw as a HEIGHT is still 25% of the container WIDTH. This is what
+	 * a plain percentage cannot express: it would resolve against an
+	 * indefinite containing block height and collapse to nothing. */
+	eq("height:25cqw measures the width", h("tall"), cw / 4);
+
+	var v = document.getElementById("verdict");
+	v.textContent = (failed ? "FAIL " + failed + "/" : "PASS ") + total +
+			" checks";
+	v.style.background = failed ? "#fdd" : "#dfd";
+	document.title = (failed ? "FAIL " + failed : "PASS") +
+			" - container query units";
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>photopea icon row: script did not run</title>
+<style>
+:root { --gs-invert: 0.78; }
+body { font: 14px sans-serif; margin: 1em; background: #474747; color: #d5d5d5; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #6f6; }
+.fail { color: #f66; font-weight: bold; }
+
+/* 1. The shared-SVG sizing bug. Both images are the SAME data: URI -- one
+      content, two boxes -- and the 490x490 document is asked for at two
+      different widths. `height:auto` must follow the width down the 1:1
+      ratio; taking the content's intrinsic height instead made the sidebar
+      one 22 x 490. */
+.sidebar { width: 50px; background: #252525; }
+.sidebar img { width: 22px; height: auto; display: block; margin: 8px 13px; }
+.btnicon { width: 20px; height: 20px; }
+
+/* 2. overflow-x on a button. CSS Overflow 3 computes the other axis to
+      `auto`, which is right -- but that is the BUTTON's overflow, and the
+      text box inside it is not an element. A glyph descender is one pixel
+      taller than the line box, so a scrollbar used to be painted over every
+      label here. */
+.menu button { overflow-x: hidden; background: none; border: 0; color: #d5d5d5;
+               font: 13px sans-serif; padding: 2px 5px; }
+
+/* 3. filter: invert() behind a var(), with a comment after it the way
+      photopea writes it. The icons are black paths; at 0.78 they must come
+      out light grey. */
+.gsicon { filter: invert(  var(--gs-invert)  )  /*drop-shadow(0 1px 0 #000)*/; }
+</style>
+</head>
+<body>
+
+<h1>photopea.com's icon row</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<p><b>1.</b> Eight icons down the strip, evenly spaced, each 22x22. A single
+490-tall icon with everything below it pushed off the page is the bug.</p>
+<div class="sidebar">
+  <img class="gsicon" id="s0" alt="">
+  <img class="gsicon" id="s1" alt="">
+  <img class="gsicon" id="s2" alt="">
+  <img class="gsicon" id="s3" alt="">
+  <img class="gsicon" id="s4" alt="">
+  <img class="gsicon" id="s5" alt="">
+  <img class="gsicon" id="s6" alt="">
+  <img class="gsicon" id="s7" alt="">
+</div>
+
+<p><b>2.</b> Nine plain menu labels. No grey plate and no black triangle
+anywhere on them.</p>
+<div class="menu">
+  <button>File</button><button>Edit</button><button>Image</button
+  ><button>Layer</button><button>Select</button><button>Filter</button
+  ><button>View</button><button>Window</button><button>More</button>
+</div>
+
+<p><b>3.</b> The same icon at 20x20 inside a button -- the second use of the
+one content, which is what made the strip above go wrong. Left is filtered
+(light grey on the dark page), right is not (black).</p>
+<p>
+  <button><img class="gsicon btnicon" id="b0" alt=""> filtered</button>
+  <button><img class="btnicon" id="b1" alt=""> plain</button>
+</p>
+
+<script>
+/* A 490x490 monitor glyph, exactly the shape and the size photopea's is:
+   one black path, width/height attributes and a matching viewBox. Built
+   here so the fixture carries no binary. */
+var SVG = "data:image/svg+xml;base64," + btoa(
+  '<svg version="1.2" xmlns="http://www.w3.org/2000/svg" ' +
+  'viewBox="0 0 490 490" width="490" height="490">' +
+  '<path fill-rule="evenodd" d="m0 337.9v-277.1c0-21.8 17.7-39.5 39.5-39.5' +
+  'h410.2c21.8 0 39.5 17.7 39.5 39.5v277.1c0 21.8-17.7 39.5-39.5 39.5h-160.9' +
+  'v44.1h31.4c5.3 0 9.5 4.3 9.5 9.5v27.5c0 5.3-4.3 9.5-9.5 9.5h-151.2' +
+  'c-5.3 0-9.5-4.3-9.5-9.5v-27.5c0-5.3 4.3-9.5 9.5-9.5h31.4v-44.1h-160.9' +
+  'c-21.8 0-39.5-17.8-39.5-39.5zm53.9-14.8l381.4 0.1v-248h-381.4z"/></svg>');
+
+var imgs = document.querySelectorAll("img");
+for (var i = 0; i < imgs.length; i++)
+	imgs[i].src = SVG;
+
+window.addEventListener("load", function () {
+	var total = 0, failed = 0, report = document.getElementById("report");
+
+	function check(name, got, want) {
+		var ok = (got === want);
+		var d = document.createElement("div");
+
+		total++;
+		if (!ok)
+			failed++;
+		d.className = "row " + (ok ? "pass" : "fail");
+		d.textContent = (ok ? "PASS " : "FAIL ") + name +
+				": got " + got + ", want " + want;
+		report.appendChild(d);
+	}
+
+	for (var i = 0; i < 8; i++) {
+		var el = document.getElementById("s" + i);
+		check("sidebar icon " + i + " height",
+				el.offsetHeight, 22);
+		check("sidebar icon " + i + " width",
+				el.offsetWidth, 22);
+	}
+	check("button icon height", document.getElementById("b0").offsetHeight, 20);
+
+	var v = document.getElementById("verdict");
+	v.textContent = failed === 0 ?
+			("ALL PASS (" + total + ")") :
+			(failed + " of " + total + " FAILED");
+	v.style.background = failed === 0 ? "#060" : "#b00";
+	v.style.color = "#fff";
+	document.title = failed === 0 ?
+			"photopea icon row: PASS" :
+			"photopea icon row: " + failed + " FAIL";
+});
+</script>
+</body>
+</html>

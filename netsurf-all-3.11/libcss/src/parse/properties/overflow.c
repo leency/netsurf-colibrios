@@ -14,6 +14,41 @@
 #include "parse/properties/utils.h"
 
 /**
+ * Map an overflow keyword token onto its bytecode value
+ *
+ * \param c	  Parsing context
+ * \param token	  Token to map (must be an IDENT)
+ * \param value	  Pointer to location to receive the value
+ * \return true if the token named an overflow keyword
+ */
+static bool overflow_keyword(css_language *c, const css_token *token,
+		uint16_t *value)
+{
+	bool match;
+
+	if (lwc_string_caseless_isequal(token->idata,
+			c->strings[VISIBLE], &match) == lwc_error_ok && match) {
+		*value = OVERFLOW_VISIBLE;
+	} else if (lwc_string_caseless_isequal(token->idata,
+			c->strings[HIDDEN], &match) == lwc_error_ok && match) {
+		*value = OVERFLOW_HIDDEN;
+	} else if (lwc_string_caseless_isequal(token->idata,
+			c->strings[SCROLL], &match) == lwc_error_ok && match) {
+		*value = OVERFLOW_SCROLL;
+	} else if (lwc_string_caseless_isequal(token->idata,
+			c->strings[AUTO], &match) == lwc_error_ok && match) {
+		*value = OVERFLOW_AUTO;
+	} else if (lwc_string_caseless_isequal(token->idata,
+			c->strings[CLIP], &match) == lwc_error_ok && match) {
+		*value = OVERFLOW_CLIP;
+	} else {
+		return false;
+	}
+
+	return true;
+}
+
+/**
  * Parse overflow shorthand
  *
  * \param c	  Parsing context
@@ -35,7 +70,7 @@ css_error css__parse_overflow(css_language *c,
 	css_error error1, error2 = CSS_OK;
 	const css_token *token;
 	enum flag_value flag_value;
-	bool match;
+	uint16_t value_x, value_y;
 
 	token = parserutils_vector_iterate(vector, ctx);
 	if ((token == NULL) || ((token->type != CSS_TOKEN_IDENT))) {
@@ -51,37 +86,22 @@ css_error css__parse_overflow(css_language *c,
 		error2 = css_stylesheet_style_flag_value(result, flag_value,
 				CSS_PROP_OVERFLOW_Y);
 
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[VISIBLE], &match) == lwc_error_ok &&
-			match)) {
-		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_VISIBLE);
-		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_VISIBLE);
+	} else if (overflow_keyword(c, token, &value_x)) {
+		/* Two-value syntax: the second keyword sets overflow-y. */
+		value_y = value_x;
 
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[HIDDEN], &match) == lwc_error_ok &&
-			match)) {
-		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_HIDDEN);
-		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_HIDDEN);
+		consumeWhitespace(vector, ctx);
 
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[SCROLL], &match) == lwc_error_ok &&
-			match)) {
-		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_SCROLL);
-		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_SCROLL);
+		token = parserutils_vector_peek(vector, *ctx);
+		if ((token != NULL) && (token->type == CSS_TOKEN_IDENT) &&
+				overflow_keyword(c, token, &value_y)) {
+			parserutils_vector_iterate(vector, ctx);
+		}
 
-	} else if ((lwc_string_caseless_isequal(token->idata,
-			c->strings[AUTO], &match) == lwc_error_ok &&
-			match)) {
 		error1 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_X, 0, OVERFLOW_AUTO);
+				CSS_PROP_OVERFLOW_X, 0, value_x);
 		error2 = css__stylesheet_style_appendOPV(result,
-				CSS_PROP_OVERFLOW_Y, 0, OVERFLOW_AUTO);
+				CSS_PROP_OVERFLOW_Y, 0, value_y);
 
 	} else {
 		error1 = CSS_INVALID;

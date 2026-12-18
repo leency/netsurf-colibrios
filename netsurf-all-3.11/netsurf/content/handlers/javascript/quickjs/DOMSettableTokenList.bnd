@@ -1,0 +1,36 @@
+/* DOMTokenList binding for browser using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class DOMSettableTokenList {
+};
+
+init DOMSettableTokenList(struct dom_tokenlist *tokens::tokens);
+
+getter DOMSettableTokenList::value()
+%{
+	dom_string *value = NULL;
+
+	/* An element with no attribute yields NULL with NO_ERR; the value
+	 * is "" then (DOM 7.1). */
+	if (dom_tokenlist_get_value(priv->parent.tokens, &value) != DOM_NO_ERR)
+		return JS_UNDEFINED;
+	return nsq_dom_string_take(ctx, value, false);
+%}
+
+setter DOMSettableTokenList::value()
+%{
+	dom_string *value;
+
+	if (nsq_to_dom_string_interned(ctx, val, &value) != 0)
+		return JS_EXCEPTION;
+	dom_tokenlist_set_value(priv->parent.tokens, value);
+	dom_string_unref(value);
+	return JS_UNDEFINED;
+%}

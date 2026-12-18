@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html><head><title>perfmath</title>
+<meta name="ns-sweep" content="measure"></head><body>
+<div id="out">running...</div>
+<script>
+window.onload = function () {
+	var N = 200000;
+	var s = 0;
+	function bench(f) { var t0 = Date.now(); f(); return Date.now() - t0; }
+
+	var r_int = bench(function () {
+		for (var i = 0; i < N; i++) s += (i * 3 + (s & 7)) | 0;
+	});
+	var r_fp = bench(function () {
+		for (var i = 0; i < N; i++) s += i * 0.5 + 1.25;
+	});
+	var r_sin = bench(function () {
+		for (var i = 0; i < N; i++) s += Math.sin(i * 0.001);
+	});
+	var r_sqrt = bench(function () {
+		for (var i = 0; i < N; i++) s += Math.sqrt(i + 1.5);
+	});
+	var r_pow = bench(function () {
+		for (var i = 0; i < N; i++) s += Math.pow(1.0001, (i & 15) + 0.5);
+	});
+	var r_floor = bench(function () {
+		for (var i = 0; i < N; i++) s += Math.floor(i * 0.37);
+	});
+	var a = new Uint8ClampedArray(65536);
+	var r_tarr = bench(function () {
+		for (var i = 0; i < N; i++) a[i & 65535] = i;
+	});
+	var o = { r: 1, g: 2, b: 3 };
+	var r_obj = bench(function () {
+		for (var i = 0; i < N; i++) s += o.r + o.g + o.b;
+	});
+
+	/* One background-plasma frame of the 3D-lens demo, verbatim math,
+	 * fixed time/lens so runs compare. */
+	var r_frame = bench(function () {
+		var W = 320, H = 240, time = 1.0;
+		var lensX = 160, lensY = 120, lensRadius = 60, shadowOffset = 11;
+		var scaleX = 18.0, scaleY = 13.0, scaleW = 22.0;
+		var palette = [];
+		for (var i = 0; i < 256; i++) {
+			var t = i / 255;
+			var inten = Math.pow(t, t);
+			palette[i] = {
+				r: Math.floor(Math.sin(t * 3) * inten * 255),
+				g: Math.floor(Math.sin(t * 4) * inten * 255),
+				b: Math.floor(Math.sin(t * 5) * inten * 255)
+			};
+		}
+		var data = new Uint8ClampedArray(W * H * 4);
+		for (var y = 0; y < H; y++) {
+			for (var x = 0; x < W; x++) {
+				var pixelIdx = (y * W + x) * 4;
+				var sDx = x - (lensX + shadowOffset);
+				var sDy = y - (lensY + shadowOffset);
+				var sDist = Math.sqrt(sDx * sDx + sDy * sDy);
+				var shadowFactor = (sDist < lensRadius) ? 0.2 + 0.8 * Math.pow(sDist / lensRadius, 2) : 1.0;
+				var v1 = Math.sin(x / scaleX + time * 2.0);
+				var v2 = Math.sin(y / scaleY - time * 1.5);
+				var v3 = Math.sin((x + y) / scaleW + time);
+				var v4 = Math.sin(Math.sqrt(x * x + y * y) / 12.0 - time * 0.5);
+				var bgIdx = Math.floor(((v1 + v2 + v3 + v4 + 4.0) / 8.0) * 255);
+				var finalColor = {
+					r: Math.floor(palette[bgIdx].r * shadowFactor),
+					g: Math.floor(palette[bgIdx].g * shadowFactor),
+					b: Math.floor(palette[bgIdx].b * shadowFactor)
+				};
+				var dx = x - lensX;
+				var dy = y - lensY;
+				var distance = Math.sqrt(dx * dx + dy * dy);
+				if (distance < lensRadius) {
+					var nx = dx / lensRadius, ny = dy / lensRadius;
+					var nz = Math.sqrt(1.0 - nx * nx - ny * ny);
+					var fresnel = Math.pow(1.0 - nz, 2.5);
+					var evalX = Math.min(W - 1, Math.max(0, Math.floor(lensX + dx * (1.0 - nz * 0.45))));
+					var evalY = Math.min(H - 1, Math.max(0, Math.floor(lensY + dy * (1.0 - nz * 0.45))));
+					var l1 = Math.sin(evalX / scaleX + time * 2.0);
+					var l2 = Math.sin(evalY / scaleY - time * 1.5);
+					var l3 = Math.sin((evalX + evalY) / scaleW + time);
+					var l4 = Math.sin(Math.sqrt(evalX * evalX + evalY * evalY) / 12.0 - time * 0.5);
+					var lensIdx = Math.floor(((l1 + l2 + l3 + l4 + 4.0) / 8.0) * 255);
+					var lensColor = palette[lensIdx];
+					var dotLight = nx * -0.4 + ny * -0.4 + nz * 0.8;
+					var spec = (dotLight > 0) ? Math.pow(dotLight, 16) * 210 : 0;
+					var edgeGlow = fresnel * 150;
+					finalColor.r = Math.min(255, Math.floor(lensColor.r + spec + edgeGlow));
+					finalColor.g = Math.min(255, Math.floor(lensColor.g + spec + edgeGlow));
+					finalColor.b = Math.min(255, Math.floor(lensColor.b + spec + edgeGlow * 0.7));
+				}
+				data[pixelIdx] = finalColor.r;
+				data[pixelIdx + 1] = finalColor.g;
+				data[pixelIdx + 2] = finalColor.b;
+				data[pixelIdx + 3] = 255;
+			}
+		}
+		s += data[12345];
+	});
+
+	var msg = "PERFB N=" + N + " frame=" + r_frame +
+		" int=" + r_int + " fp=" + r_fp + " sin=" + r_sin +
+		" sqrt=" + r_sqrt + " pow=" + r_pow + " floor=" + r_floor +
+		" tarr=" + r_tarr + " obj=" + r_obj + " chk=" + (s | 0);
+	console.log(msg);
+	document.getElementById("out").textContent = msg;
+	document.title = "perfdone";
+};
+</script>
+</body></html>

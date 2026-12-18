@@ -1,0 +1,125 @@
+/* HTML canvas ImageData objects
+ *
+ * Copyright 2020 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class ImageData {
+      private int width;
+      private int height;
+      private JSValue data;	/* the Uint8ClampedArray; owns the pixels */
+};
+
+prologue ImageData()
+%{
+#include <string.h>
+
+/* Size and allocate: a Uint8ClampedArray of width*height*4 zero bytes,
+ * optionally a copy of src. QuickJS owns the bytes, so a page holding on to
+ * `img.data` after the ImageData is gone keeps them alive; C code reaches
+ * them through nsq_bytes(priv->data), which also sees a detached buffer. */
+static JSValue image_data_alloc(JSContext *ctx, image_data_private_t *priv,
+				int width, int height, const uint8_t *src)
+{
+	JSValue len, arr;
+	size_t need = (size_t)width * (size_t)height * 4u, got = 0;
+	uint8_t *dst;
+
+	len = JS_NewFloat64(ctx, (double)need);
+	arr = JS_NewTypedArray(ctx, 1, &len, JS_TYPED_ARRAY_UINT8C);
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	if (src != NULL) {
+		dst = nsq_bytes(ctx, arr, &got);
+		if (dst != NULL && got == need) {
+			memcpy(dst, src, need);
+		}
+	}
+	JS_FreeValue(ctx, priv->data);
+	priv->data = arr;
+	priv->width = width;
+	priv->height = height;
+	return JS_UNDEFINED;
+}
+%}
+
+/* The canvas makes these at a size it knows; `new ImageData(...)` comes in
+ * through the constructor below with 0x0 and sizes itself from its arguments. */
+init ImageData(int width, int height)
+%{
+	if (width > 0 && height > 0) {
+		JSValue r = image_data_alloc(ctx, priv, width, height, NULL);
+
+		if (JS_IsException(r)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		}
+	}
+%}
+
+/* new ImageData(sw, sh) and new ImageData(data, sw [, sh]).
+ *
+ * Both forms are in the IDL. Without them `new ImageData()` threw "Illegal
+ * constructor" -- which is how web.telegram.org/k lost its login screen:
+ * rlottie's initLegacySurfaces() builds one per animation surface. */
+constructor ImageData()
+%{
+	const uint8_t *src = NULL;
+	size_t src_len = 0;
+	int32_t width = 0, height = 0;
+
+	if (JS_IsObject(argv[0])) {
+		src = nsq_bytes(ctx, argv[0], &src_len);
+		if (src == NULL) {
+			return JS_ThrowTypeError(ctx, "ImageData: first argument "
+						 "is neither a size nor pixel data");
+		}
+		if (argc < 2 || JS_ToInt32(ctx, &width, argv[1]) < 0) {
+			return JS_ThrowTypeError(ctx, "ImageData: width missing");
+		}
+		/* sh is optional: with pixel data and a width, the height is
+		 * however many whole rows the data holds. */
+		if (argc > 2 && !JS_IsUndefined(argv[2])) {
+			if (JS_ToInt32(ctx, &height, argv[2]) < 0) {
+				return JS_EXCEPTION;
+			}
+		} else if (width > 0) {
+			height = (int32_t)(src_len / ((size_t)width * 4u));
+		}
+	} else {
+		if (JS_ToInt32(ctx, &width, argv[0]) < 0 ||
+		    (argc > 1 && JS_ToInt32(ctx, &height, argv[1]) < 0)) {
+			return JS_EXCEPTION;
+		}
+	}
+	if (width <= 0 || height <= 0) {
+		return nsq_throw_dom_named(ctx, "IndexSizeError",
+			"ImageData: width and height must both be greater "
+			"than zero");
+	}
+	if (src != NULL && src_len != (size_t)width * (size_t)height * 4u) {
+		return nsq_throw_dom_named(ctx, "IndexSizeError",
+			"ImageData: pixel data does not match the given "
+			"dimensions");
+	}
+	return image_data_alloc(ctx, priv, width, height, src);
+%}
+
+getter ImageData::width()
+%{
+	return JS_NewInt32(ctx, priv->width);
+%}
+
+getter ImageData::height()
+%{
+	return JS_NewInt32(ctx, priv->height);
+%}
+
+getter ImageData::data()
+%{
+	return JS_DupValue(ctx, priv->data);
+%}

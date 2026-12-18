@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>gitea langs repro</title>
+<style>
+body{font-family:sans-serif;overflow-wrap:break-word}
+.language-stats{display:flex;gap:2px;padding:0;height:10px;white-space:nowrap;border-radius:5px;overflow:hidden;width:100%;margin:5px 0}
+.language-stats .bar{height:10px}
+.language-stats-details{display:flex;flex-wrap:wrap}
+.language-stats-details .item{height:30px;display:flex;align-items:center;justify-content:center;gap:.25em;padding:0 .5em;text-decoration:none;outline:1px dotted #c00}
+.color-icon{display:inline-block;width:16px;height:16px;border-radius:4px}
+.wrap1000{width:1000px;border:1px solid #00c}
+.wrap300{width:300px;border:1px solid #0a0}
+</style></head>
+<body>
+<p>G1: wide (1000px)</p>
+<div class="wrap1000">
+<div class="language-stats">
+<div class="bar" style="width:71.7%;background-color:#555"></div>
+<div class="bar" style="width:12.3%;background-color:#6E4C13"></div>
+<div class="bar" style="width:10.1%;background-color:#f34b7d"></div>
+<div class="bar" style="width:2.4%;background-color:#ccc"></div>
+</div>
+<div class="language-stats-details">
+<div class="item"><i class="color-icon" style="background-color:#555"></i><strong>C</strong> 71.7%</div>
+<div class="item"><i class="color-icon" style="background-color:#6E4C13"></i><strong>Assembly</strong> 12.3%</div>
+<div class="item"><i class="color-icon" style="background-color:#f34b7d"></i><strong>C++</strong> 10.1%</div>
+<div class="item"><i class="color-icon" style="background-color:#ccc"></i><strong>Разное</strong> 2.4%</div>
+</div>
+</div>
+<p>G2: narrow (300px) - items must WRAP, not squeeze</p>
+<div class="wrap300">
+<div class="language-stats-details">
+<div class="item"><i class="color-icon" style="background-color:#555"></i><strong>C</strong> 71.7%</div>
+<div class="item"><i class="color-icon" style="background-color:#6E4C13"></i><strong>Assembly</strong> 12.3%</div>
+<div class="item"><i class="color-icon" style="background-color:#f34b7d"></i><strong>C++</strong> 10.1%</div>
+<div class="item"><i class="color-icon" style="background-color:#ccc"></i><strong>Разное</strong> 2.4%</div>
+</div>
+</div>
+<p>G3: same as G1 but whitespace text nodes between items removed and no overflow-wrap</p>
+<div class="wrap1000" style="overflow-wrap:normal"><div class="language-stats-details"><div class="item"><i class="color-icon" style="background-color:#f34b7d"></i><strong>C++</strong> 10.1%</div><div class="item"><i class="color-icon" style="background-color:#555"></i><strong>C</strong> 71.7%</div></div></div>
+
+<p>G4: real sidebar context - grid(auto 280px) + explicit placement + column flex</p>
+<style>
+.repo-grid{display:grid;grid-template-columns:auto 280px;grid-template-rows:auto auto 1fr;gap:16px}
+.repo-main{grid-column:1;grid-row:1/span 3;border:1px solid #999;min-height:120px}
+.repo-side{grid-column:2;grid-row:2}
+.flex-relaxed-list{display:flex;flex-direction:column;gap:8px}
+.flex-relaxed-list>.divider{margin:0;border-top:1px solid #ddd}
+.side-hdr{font-weight:bold}
+</style>
+<div class="repo-grid">
+<div class="repo-main">MAIN FILE LIST AREA</div>
+<div class="repo-side flex-relaxed-list">
+<div class="divider"></div>
+<div class="side-hdr">Languages</div>
+<div>
+<div class="language-stats">
+<div class="bar" style="width:71.7%;background-color:#555"></div>
+<div class="bar" style="width:12.3%;background-color:#6E4C13"></div>
+<div class="bar" style="width:10.1%;background-color:#f34b7d"></div>
+<div class="bar" style="width:2.4%;background-color:#ccc"></div>
+</div>
+<div class="language-stats-details">
+<div class="item"><i class="color-icon" style="background-color:#555"></i><strong>C</strong> 71.7%</div>
+<div class="item"><i class="color-icon" style="background-color:#6E4C13"></i><strong>Assembly</strong> 12.3%</div>
+<div class="item"><i class="color-icon" style="background-color:#f34b7d"></i><strong>C++</strong> 10.1%</div>
+<div class="item"><i class="color-icon" style="background-color:#ccc"></i><strong>Разное</strong> 2.4%</div>
+</div>
+</div>
+</div>
+</div>
+</body></html>

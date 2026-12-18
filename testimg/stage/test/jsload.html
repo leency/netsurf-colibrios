@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>JS: load/geometry -- script did not run</title>
+<style>
+body { font: 16px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+li { margin: 2px 0; }
+.ok { color: #060; }
+.no { color: #a00; font-weight: bold; }
+#probe { width: 300px; height: 40px; background: #cde; }
+/* border box: 2 + 5 + 100 + 5 + 2 = 114 wide, 2 + 5 + 20 + 5 + 2 = 34 tall */
+#boxed { width: 100px; height: 20px; padding: 5px; border: 2px solid #048;
+	 background: #dce; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+#mutated { padding: 6px; margin: 8px 0; background: #eee; }
+</style>
+</head>
+<body>
+
+<h1>load event vs. layout</h1>
+
+<!-- The "load" event used to be fired from html_finish_conversion(), before
+     the DOM was even converted to a box tree, so every geometry API a load
+     handler touched returned zero. It is now armed once the first layout has
+     run. This page shows both readings side by side:
+
+       inline  -- read while parsing: no boxes yet, zeros are CORRECT
+       load    -- read from the load handler: must be the real 300x40
+
+     It then exercises the CSSOM-view trio the offsets were useless without:
+     window.innerWidth/innerHeight, window.scrollX/scrollY (and the
+     pageXOffset/pageYOffset aliases), and getBoundingClientRect().
+
+     The last check mutates the DOM from the load handler. Since the box tree
+     now exists by then, the change only shows up if the post-mutation re-box
+     (html_kos_schedule_reconvert) picks it up -- which is the regression the
+     move could have caused. If the grey box below still says "not mutated",
+     load handlers can no longer change the page. -->
+
+<div id="verdict">script did not run</div>
+<div id="probe"></div>
+<div id="boxed"></div>
+<div id="mutated">not mutated</div>
+<ul id="out"></ul>
+
+<script>
+var inlineW = -1, inlineH = -1;
+var results = [];
+
+function byId(id) { return document.getElementById(id); }
+
+function record(name, ok, detail) {
+	results.push({ name: name, ok: !!ok, detail: detail || "" });
+}
+
+function render() {
+	var out = byId("out");
+	var bad = 0, i, r, li;
+
+	for (i = 0; i < results.length; i++) {
+		r = results[i];
+		if (!r.ok) bad++;
+		li = document.createElement("li");
+		li.className = r.ok ? "ok" : "no";
+		li.appendChild(document.createTextNode(
+			(r.ok ? "OK   " : "FAIL ") + r.name + " " + r.detail));
+		out.appendChild(li);
+	}
+
+	byId("verdict").firstChild.nodeValue =
+		bad === 0 ? ("all " + results.length + " checks passed")
+			  : (bad + " of " + results.length + " checks FAILED");
+	document.title = bad === 0 ? "JS: load/geometry OK"
+				   : ("JS: load/geometry " + bad + " FAILED");
+}
+
+/* Read #1: during parse. Nothing is laid out yet, so zero is the expected
+   answer here -- this is only recorded so the two readings can be compared. */
+try {
+	inlineW = byId("probe").offsetWidth;
+	inlineH = byId("probe").offsetHeight;
+} catch (e) {
+	inlineW = inlineH = -2;
+}
+
+window.onload = function () {
+	var probe, boxed, w, h, x, y, r, br, m;
+
+	try {
+		probe = byId("probe");
+		w = probe.offsetWidth;
+		h = probe.offsetHeight;
+		x = probe.offsetLeft;
+		y = probe.offsetTop;
+	} catch (e) {
+		record("load handler ran", false, "(" + e + ")");
+		render();
+		return;
+	}
+
+	record("load handler ran", true, "");
+	record("inline read is pre-layout", inlineW === 0 && inlineH === 0,
+		"(inline saw " + inlineW + "x" + inlineH + ")");
+	record("offsetWidth at load", w === 300, "(saw " + w + ", want 300)");
+	record("offsetHeight at load", h === 40, "(saw " + h + ", want 40)");
+	record("offsetTop at load is nonzero", y > 0, "(saw " + y + ")");
+	record("offsetLeft at load is nonzero", x > 0, "(saw " + x + ")");
+
+	/* Viewport metrics. */
+	record("innerWidth is a positive number",
+		typeof window.innerWidth === "number" && window.innerWidth > 0,
+		"(saw " + window.innerWidth + ")");
+	record("innerHeight is a positive number",
+		typeof window.innerHeight === "number" && window.innerHeight > 0,
+		"(saw " + window.innerHeight + ")");
+	record("scrollY is 0 on an unscrolled page",
+		window.scrollY === 0, "(saw " + window.scrollY + ")");
+	record("pageYOffset aliases scrollY",
+		window.pageYOffset === window.scrollY,
+		"(saw " + window.pageYOffset + ")");
+	record("pageXOffset aliases scrollX",
+		window.pageXOffset === window.scrollX,
+		"(saw " + window.pageXOffset + ")");
+
+	/* getBoundingClientRect: no padding or border on #probe, so its rect
+	   matches the offsets exactly (minus the scroll, which is 0 here). */
+	r = probe.getBoundingClientRect();
+	record("gBCR returns an object", typeof r === "object" && r !== null,
+		"(" + typeof r + ")");
+	record("gBCR width", r.width === 300, "(saw " + r.width + ", want 300)");
+	record("gBCR height", r.height === 40, "(saw " + r.height + ", want 40)");
+	record("gBCR top tracks offsetTop - scrollY",
+		r.top === y - window.scrollY,
+		"(rect " + r.top + " vs offset " + y + ")");
+	record("gBCR left tracks offsetLeft - scrollX",
+		r.left === x - window.scrollX,
+		"(rect " + r.left + " vs offset " + x + ")");
+	record("gBCR right = left + width",
+		r.right === r.left + r.width, "(saw " + r.right + ")");
+	record("gBCR bottom = top + height",
+		r.bottom === r.top + r.height, "(saw " + r.bottom + ")");
+	record("gBCR x/y alias left/top",
+		r.x === r.left && r.y === r.top,
+		"(saw " + r.x + "," + r.y + ")");
+
+	/* The whole point of the trio: the standard on-screen test. */
+	record("probe reads as on screen",
+		r.top < window.innerHeight && r.bottom > 0,
+		"(top " + r.top + " < innerHeight " + window.innerHeight + ")");
+
+	/* #boxed has 5px padding and a 2px border, which is the only case where
+	   content box, padding box and border box are all different. Both APIs
+	   must report the border box, 114x34, and must agree with each other --
+	   offsetWidth used to answer 100 here (the content box) and offsetTop
+	   used to point at the padding edge, 2px below the rect. */
+	boxed = byId("boxed");
+	br = boxed.getBoundingClientRect();
+	record("gBCR is the border box (width)", br.width === 114,
+		"(saw " + br.width + ", want 100+2*5+2*2)");
+	record("gBCR is the border box (height)", br.height === 34,
+		"(saw " + br.height + ", want 20+2*5+2*2)");
+	record("offsetWidth is the border box", boxed.offsetWidth === 114,
+		"(saw " + boxed.offsetWidth + ", want 100+2*5+2*2)");
+	record("offsetHeight is the border box", boxed.offsetHeight === 34,
+		"(saw " + boxed.offsetHeight + ", want 20+2*5+2*2)");
+	record("offsets and rect agree on size",
+		boxed.offsetWidth === br.width && boxed.offsetHeight === br.height,
+		"(offset " + boxed.offsetWidth + "x" + boxed.offsetHeight +
+			" vs rect " + br.width + "x" + br.height + ")");
+	record("offsets and rect agree on position",
+		br.top === boxed.offsetTop - window.scrollY &&
+			br.left === boxed.offsetLeft - window.scrollX,
+		"(rect " + br.left + "," + br.top + " vs offset " +
+			boxed.offsetLeft + "," + boxed.offsetTop + ")");
+
+	/* Mutate from the load handler: the box tree already exists, so this
+	   only becomes visible if the re-box fires. */
+	m = byId("mutated");
+	m.firstChild.nodeValue = "mutated from the load handler";
+	m.style.background = "#cfc";
+
+	render();
+};
+</script>
+
+</body>
+</html>

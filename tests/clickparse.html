@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>click() during parse</title></head>
+<body>
+<h1 id="h">FAIL: script click() did not navigate</h1>
+<a id="go" href="clickparse.html?ok">go</a>
+<script>
+if (location.search === '?ok') {
+	document.getElementById('h').textContent =
+		'PASS: click() from an inline script navigated';
+	document.getElementById('go').remove();
+} else {
+	/* Runs while the document is still loading -- htmlc->bw is NULL. */
+	document.getElementById('go').click();
+}
+</script>
+</body>
+</html>

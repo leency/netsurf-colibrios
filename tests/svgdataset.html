@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<title>dataset on SVG elements</title>
+<body style="font:13px monospace">
+<svg id="s" width="10" height="10" data-foo="bar" data-long-name="x"
+     xmlns="http://www.w3.org/2000/svg"><rect id="r" data-n="1"/></svg>
+<pre id="out">running...</pre>
+<script>
+/* `dataset` is the HTMLOrSVGElement mixin, so an SVG element has one in every
+ * browser. This port gives SVG nodes the plain Element prototype and had the
+ * accessor only on HTMLElement, so `svg.dataset` was undefined -- and so was
+ * getOwnPropertyDescriptor(SVGElement.prototype, 'dataset'), which is what
+ * transcend-cdn's airgap.js reads on vimeo.com before dispatching on
+ * `e instanceof HTMLElement ? htmlGetter : e instanceof SVGElement ? svgGetter`.
+ */
+var out = [], fails = 0;
+
+function log(t) {
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+function ok(name, cond, got) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '   got: ' + got));
+}
+
+var svg = document.getElementById('s');
+var rect = document.getElementById('r');
+var div = document.createElement('div');
+
+ok('the fixture really is an SVG element',
+   svg.namespaceURI === 'http://www.w3.org/2000/svg' &&
+   svg instanceof SVGElement && !(svg instanceof HTMLElement),
+   svg.namespaceURI);
+
+/* ---- the interface's own accessor, which is what airgap reads -------- */
+var hd = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset');
+var sd = Object.getOwnPropertyDescriptor(SVGElement.prototype, 'dataset');
+
+ok('HTMLElement.prototype.dataset is an accessor',
+   !!hd && typeof hd.get === 'function', String(hd));
+ok('SVGElement.prototype.dataset is an accessor',
+   !!sd && typeof sd.get === 'function', String(sd));
+ok('the getter works with an SVG element as receiver',
+   sd.get.call(svg).foo === 'bar', String(sd.get.call(svg).foo));
+
+/* airgap's dispatch, in shape. */
+function dataOf(el) {
+  return (el instanceof HTMLElement ? hd.get
+          : el instanceof SVGElement ? sd.get : null).call(el);
+}
+div.setAttribute('data-foo', 'html');
+ok('the dispatch reaches both branches',
+   dataOf(div).foo === 'html' && dataOf(svg).foo === 'bar',
+   dataOf(div).foo + ',' + dataOf(svg).foo);
+
+/* ---- and plain property access on the element ----------------------- */
+ok('svg.dataset reads a data-* attribute', svg.dataset.foo === 'bar',
+   String(svg.dataset.foo));
+ok('dashed names camel-case', svg.dataset.longName === 'x',
+   String(svg.dataset.longName));
+ok('a missing name is undefined, not a throw',
+   svg.dataset.nope === undefined, String(svg.dataset.nope));
+ok('a child SVG element has its own', rect.dataset.n === '1',
+   String(rect.dataset.n));
+ok('it is the same object every read', svg.dataset === svg.dataset, 'differs');
+
+svg.dataset.added = 'yes';
+ok('writing sets the attribute',
+   svg.getAttribute('data-added') === 'yes',
+   String(svg.getAttribute('data-added')));
+svg.setAttribute('data-foo', 'changed');
+ok('it is a live view', svg.dataset.foo === 'changed',
+   String(svg.dataset.foo));
+
+ok('HTML elements still use their own accessor',
+   Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset') !==
+   undefined && div.dataset.foo === 'html', String(div.dataset.foo));
+
+log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+document.title = fails ? (fails + ' FAILED') : 'all passed';
+</script>
+</body>

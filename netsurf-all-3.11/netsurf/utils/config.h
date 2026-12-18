@@ -66,6 +66,12 @@ char *strcasestr(const char *haystack, const char *needle);
      defined(__MINT__))
 #undef HAVE_STRPTIME
 #undef HAVE_STRFTIME
+#elif defined(_KOLIBRIOS)
+/* ColibriOS newlib declares strptime() in <time.h> but ships no
+ * implementation, so a link against it fails; utils/time.c supplies a fallback
+ * when HAVE_STRPTIME is undefined. strftime() is implemented, so keep it. */
+#undef HAVE_STRPTIME
+#define HAVE_STRFTIME
 #else
 #define HAVE_STRPTIME
 #define HAVE_STRFTIME
@@ -197,6 +203,24 @@ char *realpath(const char *path, char *resolved_path);
      defined(nsatari) ||			\
      defined(__serenity__))
 	#define NO_IPV6
+#endif
+
+/* ColibriOS: no BSD/winsock networking headers, no scandir/regex/uname in the
+ * newlib in use. Networking goes through http.obj, not sockets. Force the
+ * "provide it ourselves / use the netsurf fallback" paths. Keep this LAST so it
+ * overrides the generic #define's above. */
+#if defined(_KOLIBRIOS)
+    #undef HAVE_POSIX_INET_HEADERS  /* no <sys/socket.h> etc; see utils/inet.h */
+    #undef HAVE_INETATON            /* declared by inet.h, defined in kolibri_stubs.c */
+    #undef HAVE_INETPTON            /* ditto */
+    #undef HAVE_SCANDIR             /* utils/utils.c provides a fallback scandir */
+    #undef HAVE_REGEX               /* utils/utils.c provides no-op regex stubs */
+    #undef HAVE_UTSNAME             /* no <sys/utsname.h>; static UA string */
+    #undef HAVE_MMAP                /* no <sys/mman.h>; file fetcher uses read() */
+    #undef WITH_MMAP
+    #undef HAVE_DIRFD               /* no dirfd/fstatat/unlinkat in this newlib */
+    #undef HAVE_FSTATAT
+    #define NO_IPV6
 #endif
 
 #endif

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "/c/ports/leency/netsurf-3.11X/hosttools/wfb/win_bison.exe" "$@"

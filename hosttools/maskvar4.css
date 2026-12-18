@@ -1,0 +1,2 @@
+.icon { mask-image: var(--mask-small); }
+.icon::before { content:""; display:block; mask-image: var(--mask-small); }

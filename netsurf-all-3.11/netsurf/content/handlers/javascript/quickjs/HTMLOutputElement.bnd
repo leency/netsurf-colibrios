@@ -1,0 +1,98 @@
+/* HTMLOutputElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* <output> holds a calculated result.  htmlFor names the inputs it was
+ * calculated from, and the whole interface was stubs. */
+
+prologue HTMLOutputElement()
+%{
+#include "utils/corestrings.h"
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+/* A DOMSettableTokenList over the `for` attribute, the same object
+ * classList is. */
+getter HTMLOutputElement::htmlFor()
+%{
+	return nsk_token_list(ctx, this_val, ((node_private_t *)priv)->node, corestring_dom_for);
+%}
+
+/* defaultValue's getter was generated and its setter was not, so the value
+ * a form reset would restore could be read but never set. */
+setter HTMLOutputElement::defaultValue()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "value", val);
+%}
+
+getter HTMLOutputElement::name()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "name");
+%}
+
+setter HTMLOutputElement::name()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "name", val);
+%}
+
+/* labels: see nsk_element_labels() in netsurf.bnd. */
+getter HTMLOutputElement::labels()
+%{
+	return nsk_element_labels(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* The form this element belongs to: the one named by a form="" attribute,
+ * or the nearest <form> ancestor. */
+getter HTMLOutputElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* ---- constraint validation ----------------------------------------------
+ *
+ * A output is barred from constraint validation -- it submits nothing a
+ * constraint could describe -- so this whole family answers "no constraints,
+ * always valid".  That is not the same as answering undefined, which is what
+ * it did: a form library that walks every element and calls checkValidity()
+ * got a TypeError on the first one of these it met, and stopped validating
+ * the rest of the form.
+ *
+ * The shared helpers already know these tags are barred; see
+ * nsk_will_validate(). */
+getter HTMLOutputElement::willValidate()
+%{
+	return JS_NewBool(ctx, nsk_will_validate(((node_private_t *)priv)->node));
+%}
+
+getter HTMLOutputElement::validity()
+%{
+	return nsk_push_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLOutputElement::validationMessage()
+%{
+	return nsk_push_validation_message(ctx,
+					   ((node_private_t *)priv)->node);
+%}
+
+method HTMLOutputElement::checkValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLOutputElement::reportValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLOutputElement::setCustomValidity()
+%{
+	return nsk_set_custom_validity(ctx, ((node_private_t *)priv)->node, argv[0]);
+%}

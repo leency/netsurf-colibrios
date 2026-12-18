@@ -31,6 +31,9 @@ struct dom_event {
 	dom_event_flow_phase phase;		/**< The event phase */
 	bool bubble;	/**< Whether this event is a bubbling event */
 	bool cancelable;	/**< Whether this event is cancelable */
+	bool composed;	/**< Whether this event crosses a shadow boundary
+			 * whose root is the target's own (DOM: the composed
+			 * flag). The embedder's event-parent hook reads it. */
 	unsigned int timestamp;
 			/**< The timestamp this event is created */
 
@@ -57,6 +60,11 @@ void _dom_event_destroy(dom_event *evt);
 
 /* Initialise function */
 dom_exception _dom_event_initialise(dom_event *evt);
+
+/* Target accessors which own what they are given; dispatch must use these
+ * rather than assigning the fields, or the event outlives its pointers. */
+void _dom_event_set_target(dom_event *evt, dom_event_target *et);
+void _dom_event_set_current(dom_event *evt, dom_event_target *et);
 
 /* Finalise function */
 void _dom_event_finalise(dom_event *evt);

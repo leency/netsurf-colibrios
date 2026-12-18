@@ -68,7 +68,18 @@ enum input_key {
 	NS_KEY_DELETE_LINE_START,
 
 	NS_KEY_UNDO,
-	NS_KEY_REDO
+	NS_KEY_REDO,
+
+	/* Caret movements that extend the selection instead of dropping it
+	 * (Shift held). Each is the selecting form of the plain movement of
+	 * the same name; a text field anchors the selection at the caret the
+	 * first time one arrives and moves the other end thereafter. */
+	NS_KEY_SHIFT_LEFT,
+	NS_KEY_SHIFT_RIGHT,
+	NS_KEY_SHIFT_WORD_LEFT,
+	NS_KEY_SHIFT_WORD_RIGHT,
+	NS_KEY_SHIFT_LINE_START,
+	NS_KEY_SHIFT_LINE_END
 };
 
 
@@ -80,6 +91,20 @@ enum input_key {
  * \return true if key handled, false otherwise
  */
 bool browser_window_key_press(struct browser_window *bw, uint32_t key);
+
+/**
+ * Handle key releases in a browser window.
+ *
+ * Only fires the DOM "keyup" event at the content's document; there is no
+ * editing default action for a release. Front ends that can observe key
+ * releases (ColibriOS scancode mode) call this so pages tracking held keys
+ * (games: keydown sets a flag, keyup clears it) work.
+ *
+ * \param bw The root browser window
+ * \param key The UCS4 character codepoint
+ * \return true if key handled, false otherwise
+ */
+bool browser_window_key_release(struct browser_window *bw, uint32_t key);
 
 
 #endif

@@ -42,4 +42,35 @@ struct gui_layout_table;
  */
 bool layout_document(struct html_content *content, int width, int height);
 
+/**
+ * The pixel offset a box's `transform: translate()` gives it under a style.
+ *
+ * A translation is not a separate paint step here: layout bakes it into
+ * box->x/y (layout_apply_transforms()). So the in-place restyle path, which
+ * swaps a box's computed style without laying anything out again, has to
+ * shift the box by the DIFFERENCE between the old offset and the new one --
+ * otherwise the box stays where the old transform put it, which is exactly
+ * the thing a script writing `el.style.transform` is asking to change.
+ *
+ * \param unit_len_ctx  Length conversion context
+ * \param box           Box to measure (its geometry resolves percentages)
+ * \param style         Style to read the transform from
+ * \param tx            Receives the horizontal offset in pixels
+ * \param ty            Receives the vertical offset in pixels
+ * \return true if the box is translated under that style
+ */
+bool layout_box_translate_for(const css_unit_ctx *unit_len_ctx,
+		struct box *box, const css_computed_style *style,
+		int *tx, int *ty);
+
+/**
+ * Recompute a box's SCALED_HIT and FIXED_HIT flags from its current style.
+ *
+ * The other thing layout_apply_transforms() maintains, and the hit test
+ * reads them straight off the box.
+ *
+ * \param box  Box whose style has just been replaced
+ */
+void layout_box_refresh_scaled_hit(struct box *box);
+
 #endif

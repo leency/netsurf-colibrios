@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head><title>el.style = "string" (PutForwards=cssText)</title></head>
+<body>
+<div id="out">running...</div>
+<div id="probe">probe</div>
+<script>
+window.onload = function () {
+	var r = [];
+	function t(name, ok) { r.push((ok ? "PASS " : "FAIL ") + name); }
+
+	var d = document.getElementById("probe");
+
+	/* 1: string assignment forwards to cssText */
+	d.style = "position:absolute;height:1px;margin-top:-1px";
+	t("attr present after el.style=str",
+	  (d.getAttribute("style") || "").indexOf("absolute") >= 0);
+	t("computed position absolute",
+	  window.getComputedStyle(d).position === "absolute");
+
+	/* 2: getter still works after assignment */
+	t("style.cssText readable", (d.style.cssText || "").length > 0);
+	t("style object still live", (d.style.position === "absolute"));
+
+	/* 3: assigning garbage does not throw and drops only bad decls */
+	var threw = false;
+	try { d.style = "height:2px;bogus:???;"; } catch (e) { threw = true; }
+	t("no throw on bad decl", !threw);
+	t("good decl survives bad neighbour", d.style.height === "2px");
+
+	document.getElementById("out").textContent = r.join(" | ");
+	console.log("STYLESTR " + r.join(" | "));
+
+	/* introspection: where does the assignment actually land? */
+	function desc(o, label) {
+		try {
+			var dd = Object.getOwnPropertyDescriptor(o, "style");
+			if (!dd) return label + ": (no own 'style')";
+			return label + ": get=" + typeof dd.get + " set=" + typeof dd.set +
+			       " value=" + (("value" in dd) ? typeof dd.value : "-") +
+			       " enum=" + dd.enumerable;
+		} catch (e) { return label + " threw: " + e; }
+	}
+	var lines = [];
+	lines.push(desc(d, "own"));
+	var p = Object.getPrototypeOf(d), depth = 0, found = null;
+	while (p && depth < 10) {
+		var pd = Object.getOwnPropertyDescriptor(p, "style");
+		var nm = (p.constructor && p.constructor.name) || ("proto@" + depth);
+		if (pd) { lines.push(desc(p, nm)); if (!found && pd.set) found = pd.set; }
+		p = Object.getPrototypeOf(p); depth++;
+	}
+	if (!lines.length) lines.push("style found NOWHERE in chain");
+	/* call the registered setter directly, bypassing assignment */
+	if (found) {
+		try {
+			found.call(d, "position:absolute;height:3px");
+			lines.push("direct set.call -> attr=[" + d.getAttribute("style") + "]");
+		} catch (e) { lines.push("direct set.call threw: " + e); }
+	} else {
+		lines.push("no setter anywhere in chain");
+	}
+	console.log("STYLESTR2 " + lines.join(" || "));
+	var out2 = document.createElement("div");
+	out2.textContent = lines.join(" || ");
+	document.body.appendChild(out2);
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<title>Request IDL attributes live on the prototype</title>
+<body style="font:13px monospace">
+<pre id="out">running...</pre>
+<script>
+/* Request's IDL attributes were own properties of the instance instead of
+ * readonly accessors on Request.prototype, so
+ * `Object.getOwnPropertyDescriptor(Request.prototype, "url")` was undefined --
+ * and transcend-cdn's airgap.js (the consent bundle on vimeo.com) takes that
+ * descriptor's .get at load time and dereferences it immediately.
+ *
+ * The second half of this fixture is the part that matters more: fetch()
+ * builds every request through this constructor, so the relocation has to
+ * leave a real round-trip working.
+ */
+var out = [], fails = 0, pending = 1;
+
+function log(t) {
+  try { console.log(t); } catch (e) { }
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+function ok(name, cond, got) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '   got: ' + got));
+}
+
+function finish() {
+  if (--pending) { return; }
+  log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+  document.title = fails ? (fails + ' FAILED') : 'all passed';
+}
+
+/* ---- the shape airgap reads ----------------------------------------- */
+var d = Object.getOwnPropertyDescriptor(Request.prototype, 'url');
+
+ok('Request.prototype.url is an accessor',
+   !!d && typeof d.get === 'function', String(d));
+
+var req = new Request('/x');
+
+ok('the instance has no enumerable own properties',
+   Object.keys(req).length === 0, JSON.stringify(Object.keys(req)));
+ok('the interface getter reads the instance', d.get.call(req) === '/x',
+   String(d.get.call(req)));
+ok('plain access still works', req.url === '/x' && req.method === 'GET',
+   req.url + ',' + req.method);
+ok('the rest of the IDL is on the prototype too',
+   'cache' in Request.prototype && 'redirect' in Request.prototype &&
+   'keepalive' in Request.prototype && req.cache === 'default',
+   req.cache);
+
+var posted = new Request('/y', { method: 'POST', body: 'hi',
+                                 credentials: 'include' });
+ok('init reaches the accessors',
+   posted.method === 'POST' && posted.body === 'hi' &&
+   posted.credentials === 'include',
+   posted.method + ',' + posted.body + ',' + posted.credentials);
+ok('clone() carries it across',
+   posted.clone().url === '/y' && posted.clone().body === 'hi',
+   posted.clone().url);
+
+/* A URL first argument is stringified, not mistaken for a Request whose
+ * .url is undefined -- seznam.cz's consent config went to /undefined. */
+ok('a URL first argument is stringified',
+   new Request(new URL('https://a.test/b')).url === 'https://a.test/b',
+   new Request(new URL('https://a.test/b')).url);
+
+var threw = null;
+try { d.get.call({}); } catch (e) { threw = e; }
+ok('the getter refuses a foreign receiver',
+   !!threw && threw.name === 'TypeError', String(threw));
+
+/* ---- and fetch() still fetches -------------------------------------- */
+try {
+  fetch(new Request('xhrdata.json')).then(function (r) {
+    ok('fetch(Request) resolves', !!r && typeof r.text === 'function',
+       String(r));
+    return r.text();
+  }).then(function (body) {
+    var parsed = null;
+    try { parsed = JSON.parse(body); } catch (e) { }
+    ok('and delivers a parseable body',
+       parsed !== null && typeof parsed === 'object',
+       JSON.stringify(String(body).slice(0, 60)));
+    finish();
+  }, function (e) {
+    ok('fetch(Request) resolves', false, String(e));
+    finish();
+  });
+} catch (e) {
+  ok('fetch(Request) does not throw', false, String(e));
+  finish();
+}
+</script>
+</body>

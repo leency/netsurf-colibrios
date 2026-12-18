@@ -1,0 +1,201 @@
+/* CSS Rule binding for NetSurf using duktape and libcss/libdom
+ *
+ * Copyright 2022 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * The interface used to be a placeholder -- one `bool unused` and nothing
+ * else -- and no code ever constructed one, so `sheet.cssRules[0]` was
+ * undefined and every property on it threw.  That is the shape of gap this
+ * port keeps finding: the interface is declared, so feature detection passes,
+ * and the failure lands a line later on the first property read.
+ *
+ * A rule is identified by its <style> element and its index in that element's
+ * text, not by a parsed libcss object.  That keeps it LIVE for free: each
+ * accessor re-scans the text, so a rule handle taken before an insertRule()
+ * still answers correctly afterwards, and an edit through cssText goes back
+ * into the same text the sheet is parsed from -- which fires
+ * DOMSubtreeModified and so repaints, with no separate write-back path.
+ */
+
+class CSSRule {
+	/* The <style> element whose text this rule lives in. */
+	private struct dom_node *node;
+	/* Index of the rule within that text. */
+	private unsigned int index;
+};
+
+prologue CSSRule()
+%{
+#include <string.h>
+#include <stdlib.h>
+
+#include "utils/corestrings.h"
+#include "javascript/quickjs/nsk_cssrules.h"
+
+/* ---- live rule handles ---------------------------------------------
+ *
+ * A handle is (element, index), and the index is only stable while nothing
+ * is inserted or deleted BEFORE it at the sheet level. Everything a script
+ * does through the handle after that lands on the wrong rule -- and
+ * stitches does exactly that: it creates its seven groups by
+ * `insertRule('@media{}', i)` from the BACK, keeping the CSSMediaRule of
+ * each, so every group handle it kept ended up pointing at the first
+ * group. All 300-odd rules of washingtonpost.com's runtime CSS went into
+ * one group, followed by six empty ones, and the `-css` overrides that
+ * belong in the LAST group landed in source order instead: the top-nav
+ * links kept the outline their variant sets and their override removes.
+ *
+ * So the sheet tells the handles when it shifts rules (nsk_cssrule_shift),
+ * and this is the list of handles it tells. A plain array: a page holds a
+ * few thousand at most, and a shifting edit is rare (the CSS-in-JS burst
+ * pattern is `insertRule(rule, cssRules.length)`, which shifts nothing). */
+static void **kos_rules_live;
+static unsigned int kos_rules_n, kos_rules_cap;
+
+static void kos_rules_add(void *priv)
+{
+	if (kos_rules_n == kos_rules_cap) {
+		unsigned int ncap = kos_rules_cap ? kos_rules_cap * 2 : 256;
+		void **nb = realloc(kos_rules_live, ncap * sizeof(void *));
+
+		if (nb == NULL)
+			return;	/* untracked: it goes stale as it used to */
+		kos_rules_live = nb;
+		kos_rules_cap = ncap;
+	}
+	kos_rules_live[kos_rules_n++] = priv;
+}
+
+static void kos_rules_del(void *priv)
+{
+	unsigned int i;
+
+	for (i = kos_rules_n; i > 0; i--) {
+		if (kos_rules_live[i - 1] == priv) {
+			kos_rules_live[i - 1] = kos_rules_live[--kos_rules_n];
+			return;
+		}
+	}
+}
+%}
+
+init CSSRule(struct dom_node *node, unsigned int index)
+%{
+	priv->node = node;
+	priv->index = index;
+	if (node != NULL) {
+		dom_node_ref(node);
+		kos_rules_add(priv);
+	}
+%}
+
+fini CSSRule()
+%{
+	if (priv->node != NULL) {
+		kos_rules_del(priv);
+		dom_node_unref(priv->node);
+	}
+%}
+
+epilogue CSSRule()
+%{
+/* Documented in nsk_cssrules.h. */
+void nsk_cssrule_shift(struct dom_node *node, unsigned int at, int delta)
+{
+	unsigned int i;
+
+	for (i = 0; i < kos_rules_n; i++) {
+		css_rule_private_t *priv = kos_rules_live[i];
+
+		if (priv->node != node)
+			continue;
+		if (delta > 0) {
+			if (priv->index >= at)
+				priv->index += (unsigned int) delta;
+		} else if (priv->index > at) {
+			priv->index -= (unsigned int) -delta;
+		} else if (priv->index == at) {
+			/* The rule this handle named is gone: retire it,
+			 * rather than let it answer for whatever moved into
+			 * its slot. No rule has this index. */
+			priv->index = (unsigned int) -1;
+		}
+	}
+}
+%}
+
+getter CSSRule::type()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0;
+	unsigned short type = 0;
+
+	if (kos_css_rule_range(priv->node, priv->index, &txt, &rs, &re)) {
+		type = kos_css_rule_type(dom_string_data(txt) + rs, re - rs);
+		dom_string_unref(txt);
+	}
+
+	return JS_NewUint32(ctx, kos_css_rule_type_public(type));
+%}
+
+getter CSSRule::cssText()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, nlen = 0;
+	char *norm;
+	JSValue ret;
+
+	if (!kos_css_rule_range(priv->node, priv->index, &txt, &rs, &re)) {
+		return JS_NewString(ctx, "");
+	}
+
+	/* Serialised the way every other engine does it -- see
+	 * kos_css_rule_csstext() for who depends on the exact spacing. */
+	norm = kos_css_rule_csstext(dom_string_data(txt) + rs, re - rs, &nlen);
+	if (norm != NULL) {
+		ret = JS_NewStringLen(ctx, norm, nlen);
+		free(norm);
+	} else {
+		ret = JS_NewStringLen(ctx, dom_string_data(txt) + rs, re - rs);
+	}
+	dom_string_unref(txt);
+	return ret;
+%}
+
+/* CSSOM says assigning cssText on a rule is a no-op in most engines; this
+ * port honours it instead, because it is the cheapest way for a script to
+ * edit a sheet it already has a handle on and the write-back costs nothing
+ * extra -- replacing the range is what deleteRule does anyway. */
+setter CSSRule::cssText()
+%{
+	size_t len = 0;
+	const char *s = JS_ToCStringLen(ctx, &len, val);
+
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	kos_css_rule_set(priv->node, priv->index, s, len);
+	JS_FreeCString(ctx, s);
+	return JS_UNDEFINED;
+%}
+
+/* Only top-level rules are handed out, so nothing has a parent rule yet.
+ * When CSSGroupingRule starts vending its children this has to answer with
+ * the group. */
+getter CSSRule::parentRule()
+%{
+	return JS_NULL;
+%}
+
+getter CSSRule::parentStyleSheet()
+%{
+	if (priv->node == NULL) {
+		return JS_NULL;
+	}
+	return nsq_stylesheet(ctx, priv->node);
+%}

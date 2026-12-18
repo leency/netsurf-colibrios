@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Large percentage lengths must not overflow int32</title>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+#log { padding: 8px; }
+.row { padding: 2px 0; }
+.pass { color: #060; }
+.fail { color: #c00; font-weight: bold; }
+
+/* The nike.com skip-link idiom: park the box far off to the left.
+ * -10000% of a 200px border box is -20000px. Computed as a css_fixed
+ * (percentage << 10) times the basis, that product leaves int32 and used
+ * to wrap to a large POSITIVE offset, which pushed the document canvas
+ * thousands of pixels wide and gave the page a horizontal scrollbar. */
+#skip {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 180px;
+	padding: 0 10px;
+	height: 26px;
+	transform: translateX(-10000%);
+}
+
+/* Same overflow on the vertical axis. */
+#skipy {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100px;
+	height: 200px;
+	transform: translateY(-5000%);
+}
+
+/* A percentage that stays well inside int32 must be unchanged. */
+#ok {
+	position: absolute;
+	left: 0;
+	top: 300px;
+	width: 200px;
+	height: 20px;
+	transform: translateX(50%);
+}
+</style>
+</head>
+<body>
+<a id="skip" href="#main">Skip to content</a>
+<div id="skipy"></div>
+<div id="ok"></div>
+<div id="log">running...</div>
+
+<script>
+function check(name, got, want, tol) {
+	var ok = Math.abs(got - want) <= tol;
+	return { name: name, got: got, want: want, ok: ok };
+}
+
+window.onload = function () {
+	var results = [];
+
+	/* getBoundingClientRect(), not offsetLeft: Chrome applies a transform
+	 * at paint time, so offsetLeft there reports the untransformed layout
+	 * position while this port bakes the translate into the box. The rect
+	 * includes the transform in both, so the same numbers assert in a real
+	 * browser and here. */
+	var skip = document.getElementById('skip').getBoundingClientRect();
+	var skipy = document.getElementById('skipy').getBoundingClientRect();
+	var ok = document.getElementById('ok').getBoundingClientRect();
+
+	/* -10000% of the 200px border box = -20000px. */
+	results.push(check('translateX(-10000%) rect.left',
+			Math.round(skip.left), -20000, 2));
+
+	/* -5000% of the 200px border box height = -10000px. */
+	results.push(check('translateY(-5000%) rect.top',
+			Math.round(skipy.top), -10000, 2));
+
+	/* 50% of 200px = 100px, from left:0. */
+	results.push(check('translateX(50%) rect.left',
+			Math.round(ok.left), 100, 2));
+
+	/* The whole point: a box parked off to the LEFT is not scrollable
+	 * overflow, so the canvas must stay near viewport width rather than
+	 * growing to the tens of thousands the wrapped offset produced. The
+	 * only rightward overflow here is #ok, which reaches x=300. */
+	var docw = document.documentElement.scrollWidth;
+	results.push({
+		name: 'documentElement.scrollWidth stays sane',
+		got: docw,
+		want: '< 2000',
+		ok: docw < 2000
+	});
+
+	var html = '';
+	var failed = 0;
+	for (var i = 0; i < results.length; i++) {
+		var r = results[i];
+		if (!r.ok) failed++;
+		html += '<div class="row ' + (r.ok ? 'pass' : 'fail') + '">' +
+			(r.ok ? 'PASS ' : 'FAIL ') + r.name +
+			' got=' + r.got + ' want=' + r.want + '</div>';
+	}
+	html = '<div class="row ' + (failed ? 'fail' : 'pass') + '">' +
+		(failed ? failed + ' FAILED' : 'ALL ' + results.length + ' PASS') +
+		'</div>' + html;
+	document.getElementById('log').innerHTML = html;
+	console.log('PCTOVERFLOW ' + (failed ? 'FAIL ' + failed : 'PASS'));
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>gitea langs repro 2 (faithful)</title>
+<style>
+/* Values below are the COMPUTED styles read off the live
+ * git.kolibrios.org sidebar, not a guess:
+ *   container 280px, font 14px/20px, .item border-box h=30 pad 0 7px gap 3.5px,
+ *   .color-icon display:block 14x14 flex-shrink:0, <strong> display:block.
+ * langs.html got these wrong (16px font, inline-block icon, wide container),
+ * which is why it wraps correctly there and not on the real page. */
+body{font:14px/20px sans-serif;overflow-wrap:break-word;margin:8px}
+h2{font-size:14px;margin:16px 0 4px}
+
+.language-stats{display:flex;gap:2px;padding:0;height:10px;white-space:nowrap;
+	border-radius:5px;overflow:hidden;width:100%;margin:5px 0}
+.language-stats-details{display:flex;flex-wrap:wrap}
+.language-stats-details .item{height:30px;display:flex;align-items:center;
+	justify-content:center;gap:.25em;padding:0 .5em;text-decoration:none;
+	box-sizing:border-box}
+.color-icon{display:block;width:14px;height:14px;border-radius:4px;flex:0 0 auto}
+
+/* Reveal each item's box WITHOUT changing layout: no border, no outline
+ * (outline is not painted at all in this build), just alternating fills over a
+ * dark container.  A correct render shows a 10px dark stripe above and below
+ * every 20px text line, and rows exactly 30px apart. */
+.probe .language-stats-details{background:#333}
+.probe .item{background:#fff}
+.probe .item:nth-child(2n){background:#ffe0e0}
+
+.side{width:280px;border:1px solid #00c;flex:0 0 280px}
+.wide{width:1000px;border:1px solid #00c}
+
+/* 30px ruler to compare row pitch against */
+.ruler{width:20px;background:repeating-linear-gradient(#000 0 30px,#bbb 30px 60px)}
+.row{display:flex;gap:8px;align-items:flex-start}
+
+/* Plain-inline-block ruler: no flex, no gradients (neither is trusted here).
+ * 28 ticks of 10px = 280px, every 5th one red = 50px marks.  Lets box edges be
+ * read straight off a screenshot without any script. */
+.ticks{font-size:0;line-height:0;white-space:nowrap;width:280px}
+.ticks span{display:inline-block;width:10px;height:7px;background:#000;
+	vertical-align:top}
+.ticks span.b{background:#ccc}
+.ticks span.m{background:#e00;height:11px}
+</style></head>
+<body>
+
+<h2>A: real sidebar width (280px), real metrics -- the failing case</h2>
+<div class="row">
+<div class="ruler" style="height:120px"></div>
+<div class="side probe">
+<div class="ticks"><span class="m"></span><span class="b"></span><span class=""></span><span class="b"></span><span class=""></span><span class="m"></span><span class=""></span><span class="b"></span><span class=""></span><span class="b"></span><span class="m"></span><span class="b"></span><span class=""></span><span class="b"></span><span class=""></span><span class="m"></span><span class=""></span><span class="b"></span><span class=""></span><span class="b"></span><span class="m"></span><span class="b"></span><span class=""></span><span class="b"></span><span class=""></span><span class="m"></span><span class=""></span><span class="b"></span></div>
+<div class="language-stats">
+<div class="bar" style="width:71.7%;background-color:#555"></div>
+<div class="bar" style="width:12.4%;background-color:#6E4C13"></div>
+<div class="bar" style="width:10.2%;background-color:#f34b7d"></div>
+<div class="bar" style="width:1.7%;background-color:#427819"></div>
+<div class="bar" style="width:1.2%;background-color:#e34c26"></div>
+<div class="bar" style="width:2.2%;background-color:#ccc"></div>
+</div>
+<div class="language-stats-details">
+
+	<div class="item">
+		<i class="color-icon" style="background-color: #555555"></i>
+		<strong>
+			C
+		</strong>
+		71.7%
+	</div>
+
+	<div class="item">
+		<i class="color-icon" style="background-color: #6E4C13"></i>
+		<strong>
+			Assembly
+		</strong>
+		12.4%
+	</div>
+
+	<div class="item">
+		<i class="color-icon" style="background-color: #f34b7d"></i>
+		<strong>
+			C++
+		</strong>
+		10.2%
+	</div>
+
+	<div class="item">
+		<i class="color-icon" style="background-color: #427819"></i>
+		<strong>
+			Makefile
+		</strong>
+		1.7%
+	</div>
+
+	<div class="item">
+		<i class="color-icon" style="background-color: #e34c26"></i>
+		<strong>
+			HTML
+		</strong>
+		1.2%
+	</div>
+
+	<div class="item">
+		<i class="color-icon" style="background-color: #cccccc"></i>
+		<strong>
+			Разное
+		</strong>
+		2.2%
+	</div>
+
+</div>
+<div class="ticks"><span class="m"></span><span class="b"></span><span class=""></span><span class="b"></span><span class=""></span><span class="m"></span><span class=""></span><span class="b"></span><span class=""></span><span class="b"></span><span class="m"></span><span class="b"></span><span class=""></span><span class="b"></span><span class=""></span><span class="m"></span><span class=""></span><span class="b"></span><span class=""></span><span class="b"></span><span class="m"></span><span class="b"></span><span class=""></span><span class="b"></span><span class=""></span><span class="m"></span><span class=""></span><span class="b"></span></div>
+</div>
+</div>
+<p>Chrome here: 3 rows, tops at +0/+30/+60, two items per row.
+Ruler above/below the legend: red tick every 50px, ticks 10px wide, 280px total.
+Chrome item edges, from the container's left: 0-85, 85-226 | 0-101, 101-223 | 0-106, 106-222.</p>
+
+<h2>B: same items, but the container is wide -- must be ONE row of 30px</h2>
+<div class="wide probe">
+<div class="language-stats-details">
+<div class="item"><i class="color-icon" style="background-color:#555"></i><strong>C</strong> 71.7%</div>
+<div class="item"><i class="color-icon" style="background-color:#6E4C13"></i><strong>Assembly</strong> 12.4%</div>
+<div class="item"><i class="color-icon" style="background-color:#f34b7d"></i><strong>C++</strong> 10.2%</div>
+<div class="item"><i class="color-icon" style="background-color:#ccc"></i><strong>Разное</strong> 2.2%</div>
+</div>
+</div>
+
+<h2>C: is it the height or the wrapping? same as A with height:auto</h2>
+<div class="side probe" style="--x:0">
+<div class="language-stats-details" style="background:#333">
+<div class="item" style="height:auto"><i class="color-icon" style="background-color:#555"></i><strong>C</strong> 71.7%</div>
+<div class="item" style="height:auto"><i class="color-icon" style="background-color:#6E4C13"></i><strong>Assembly</strong> 12.4%</div>
+<div class="item" style="height:auto"><i class="color-icon" style="background-color:#f34b7d"></i><strong>C++</strong> 10.2%</div>
+<div class="item" style="height:auto"><i class="color-icon" style="background-color:#ccc"></i><strong>Разное</strong> 2.2%</div>
+</div>
+</div>
+
+<h2>D: two paint checks (independent of the layout question)</h2>
+<p>empty inline-block 16x16 with a background:
+<span style="display:inline-block;width:16px;height:16px;background:#0a0"></span>
+&lt;- green square must be visible (it is NOT drawn in langs.html)</p>
+<p style="outline:2px solid #c00">this paragraph has outline:2px solid red &lt;- red frame must be visible</p>
+
+<h2>E: measurements (the numbers, not the pixels)</h2>
+<pre id="out" style="font:12px/14px monospace;white-space:pre">no script</pre>
+<script>
+/* Staged probe: each stage overwrites the output, so whatever survives on the
+ * screen names the last thing that worked.  "no script" on screen means the
+ * script never ran at all (JS off for file:// URLs?), not that it threw. */
+try {
+	document.getElementById('out').textContent = 'stage1: script runs';
+} catch (e) { }
+</script>
+<script>
+/* Print each item's used geometry so the screenshot carries exact numbers.
+ * Chrome, block A: box=83x30 for "C 71.7%" and content never exceeds the box.
+ * If NetSurf reports a width smaller than that item's scrollWidth, the item is
+ * being sized below its content -- which is what the paint suggests. */
+(function () {
+	var out, lines = [], stage = 'stage2: entered';
+
+	function show(t) {
+		try { out.textContent = t; } catch (e) { }
+	}
+	function num(v) {
+		if (v === undefined || v === null) return '?';
+		return Math.round(v);
+	}
+	/* offset* first (cheap, no coordinate mapping), rect as a cross-check. */
+	function geom(el) {
+		var s = '';
+		try {
+			s += num(el.offsetLeft) + ',' + num(el.offsetTop) + ' ' +
+				num(el.offsetWidth) + 'x' + num(el.offsetHeight);
+		} catch (e) { s += 'off:ERR'; }
+		try { s += ' scrollW=' + num(el.scrollWidth); } catch (e) { s += ' scrollW:ERR'; }
+		try {
+			var r = el.getBoundingClientRect();
+			s += ' rect=' + num(r.left) + ',' + num(r.top) + ' ' +
+				num(r.width !== undefined ? r.width : r.right - r.left) + 'x' +
+				num(r.height !== undefined ? r.height : r.bottom - r.top);
+		} catch (e) { s += ' rect:ERR'; }
+		return s;
+	}
+	/* element children without relying on .children */
+	function kids(el) {
+		var a = [], n = el.firstChild;
+		while (n) {
+			if (n.nodeType === 1) a.push(n);
+			n = n.nextSibling;
+		}
+		return a;
+	}
+
+	try {
+		out = document.getElementById('out');
+		stage = 'stage3: got #out';
+		show(stage);
+
+		var dets = document.querySelectorAll('.language-stats-details');
+		stage = 'stage4: querySelectorAll -> ' + dets.length;
+		show(stage);
+
+		for (var i = 0; i < dets.length; i++) {
+			var d = dets[i], items = kids(d);
+			lines.push('--- container ' + i + ' --- ' + geom(d));
+			for (var j = 0; j < items.length; j++) {
+				var it = items[j], t = '';
+				try {
+					t = (it.textContent || '').replace(/\s+/g, ' ');
+					t = t.substring(0, 18);
+				} catch (e) { t = '?'; }
+				lines.push(' i' + j + ' ' + geom(it) + ' "' + t + '"');
+			}
+			show(lines.join('\n'));
+		}
+	} catch (e) {
+		show(stage + '\nTHREW: ' + (e && e.message ? e.message : e) +
+				'\n' + lines.join('\n'));
+	}
+})();
+</script>
+
+</body></html>

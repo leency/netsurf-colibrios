@@ -10,7 +10,10 @@
 
 #include <parserutils/utils/stack.h>
 
+#include <libcss/fpmath.h>
+
 #include "stylesheet.h"
+#include "customprop.h"
 #include "lex/lex.h"
 #include "parse/font_face.h"
 #include "parse/important.h"
@@ -18,6 +21,7 @@
 #include "parse/mq.h"
 #include "parse/parse.h"
 #include "parse/propstrings.h"
+#include "parse/supports.h"
 #include "parse/properties/properties.h"
 #include "parse/properties/utils.h"
 
@@ -97,6 +101,9 @@ static css_error parseSelector(css_language *c,
 		css_selector **result);
 static css_error parseSelectorList(css_language *c,
 		const parserutils_vector *vector, css_rule *rule);
+static css_error parseSelectorFnArg(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		bool forgiving, bool relative, css_selector_list **result);
 
 /* Declaration parsing */
 static css_error parseProperty(css_language *c,
@@ -146,6 +153,9 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
 
 	c->sheet = sheet;
 	c->state = CHARSET_PERMITTED;
+	c->selector_test = false;
+	c->sel_fn_depth = 0;
+	c->sel_has_depth = 0;
 	c->default_namespace = NULL;
 	c->namespaces = NULL;
 	c->num_namespaces = 0;
@@ -326,6 +336,133 @@ css_error handleStartRuleset(css_language *c, const parserutils_vector *vector)
 	return CSS_OK;
 }
 
+/**
+ * Start one keyframe block inside an @keyframes rule.
+ *
+ * The block's "selector" is a keyframe-selector list --
+ * `from | to | <percentage>`, comma separated -- so this stands in for
+ * handleStartRuleset when the enclosing rule is @keyframes. Offsets are
+ * normalised to a fraction so `from`, `0%` and `0` all compare equal.
+ *
+ * An unparseable selector drops the block and nothing else: per spec an
+ * invalid keyframe selector invalidates its own block, not the @keyframes
+ * rule around it.
+ */
+static css_error handleStartKeyframe(css_language *c,
+		const parserutils_vector *vector, css_rule *parent_rule)
+{
+	parserutils_error perror;
+	context_entry entry = { CSS_PARSER_START_RULESET, NULL };
+	css_fixed *offsets = NULL;
+	uint32_t n_offsets = 0;
+	css_rule *rule = NULL;
+	css_error error;
+	int32_t ctx = 0;
+
+	if (vector == NULL)
+		return CSS_INVALID;
+
+	do {
+		const css_token *token;
+		css_fixed offset;
+		css_fixed *temp;
+		bool match = false;
+
+		consumeWhitespace(vector, &ctx);
+
+		token = parserutils_vector_iterate(vector, &ctx);
+		if (token == NULL) {
+			free(offsets);
+			return CSS_INVALID;
+		}
+
+		if (token->type == CSS_TOKEN_IDENT &&
+				lwc_string_caseless_isequal(token->idata,
+					c->strings[FROM_KW], &match) ==
+					lwc_error_ok && match) {
+			offset = 0;
+		} else if (token->type == CSS_TOKEN_IDENT &&
+				lwc_string_caseless_isequal(token->idata,
+					c->strings[TO_KW], &match) ==
+					lwc_error_ok && match) {
+			offset = INTTOFIX(1);
+		} else if (token->type == CSS_TOKEN_PERCENTAGE) {
+			size_t consumed = 0;
+			css_fixed pct;
+
+			pct = css__number_from_lwc_string(token->idata, false,
+					&consumed);
+			if (consumed != lwc_string_length(token->idata)) {
+				free(offsets);
+				return CSS_INVALID;
+			}
+
+			/* Outside 0%..100% the block is invalid, not clamped. */
+			if (pct < 0 || pct > INTTOFIX(100)) {
+				free(offsets);
+				return CSS_INVALID;
+			}
+
+			offset = FDIV(pct, INTTOFIX(100));
+		} else {
+			free(offsets);
+			return CSS_INVALID;
+		}
+
+		temp = realloc(offsets, (n_offsets + 1) * sizeof(*offsets));
+		if (temp == NULL) {
+			free(offsets);
+			return CSS_NOMEM;
+		}
+		offsets = temp;
+		offsets[n_offsets++] = offset;
+
+		consumeWhitespace(vector, &ctx);
+
+		token = parserutils_vector_peek(vector, ctx);
+		if (token == NULL)
+			break;
+
+		if (!tokenIsChar(token, ',')) {
+			free(offsets);
+			return CSS_INVALID;
+		}
+
+		parserutils_vector_iterate(vector, &ctx);
+	} while (true);
+
+	error = css__stylesheet_rule_create(c->sheet, CSS_RULE_KEYFRAME, &rule);
+	if (error != CSS_OK) {
+		free(offsets);
+		return error;
+	}
+
+	error = css__stylesheet_rule_set_keyframe_offsets(c->sheet, rule,
+			offsets, n_offsets);
+	if (error != CSS_OK) {
+		css__stylesheet_rule_destroy(c->sheet, rule);
+		free(offsets);
+		return error;
+	}
+
+	entry.data = rule;
+
+	perror = parserutils_stack_push(c->context, (void *) &entry);
+	if (perror != PARSERUTILS_OK) {
+		css__stylesheet_rule_destroy(c->sheet, rule);
+		return css_error_from_parserutils_error(perror);
+	}
+
+	error = css__stylesheet_add_rule(c->sheet, rule, parent_rule);
+	if (error != CSS_OK) {
+		parserutils_stack_pop(c->context, NULL);
+		css__stylesheet_rule_destroy(c->sheet, rule);
+		return error;
+	}
+
+	return CSS_OK;
+}
+
 css_error handleEndRuleset(css_language *c, const parserutils_vector *vector)
 {
 	parserutils_error perror;
@@ -351,8 +488,10 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 {
 	parserutils_error perror;
 	context_entry entry = { CSS_PARSER_START_ATRULE, NULL };
+	context_entry *cur;
 	const css_token *token = NULL;
 	const css_token *atkeyword = NULL;
+	css_rule *parent_rule = NULL;
 	int32_t ctx = 0;
 	bool match = false;
 	css_rule *rule;
@@ -361,6 +500,22 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 	/* vector contains: ATKEYWORD ws any0 */
 
 	assert(c != NULL);
+
+	/* Retrieve parent rule from stack, if any: an at-rule nested inside a
+	 * conditional group rule belongs to that rule, not to the sheet. */
+	cur = parserutils_stack_get_current(c->context);
+	if (cur != NULL && cur->type != CSS_PARSER_START_STYLESHEET)
+		parent_rule = cur->data;
+
+	if (parent_rule != NULL && parent_rule->type != CSS_RULE_MEDIA &&
+			parent_rule->type != CSS_RULE_SUPPORTS)
+		return CSS_INVALID;
+
+	/* Inside an @supports whose condition failed there is nothing to
+	 * build: let the core parser skip the rule, block and all. */
+	if (parent_rule != NULL && parent_rule->type == CSS_RULE_SUPPORTS &&
+			((css_rule_supports *) parent_rule)->matched == false)
+		return CSS_INVALID;
 
 	atkeyword = parserutils_vector_iterate(vector, &ctx);
 
@@ -372,7 +527,7 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 
 	if (lwc_string_caseless_isequal(atkeyword->idata, c->strings[CHARSET],
 			&match) == lwc_error_ok && match) {
-		if (c->state == CHARSET_PERMITTED) {
+		if (parent_rule == NULL && c->state == CHARSET_PERMITTED) {
 			const css_token *charset;
 
 			/* any0 = STRING */
@@ -416,7 +571,7 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 	} else if (lwc_string_caseless_isequal(atkeyword->idata,
 			c->strings[LIBCSS_IMPORT], &match) == lwc_error_ok &&
 			match) {
-		if (c->state <= IMPORT_PERMITTED) {
+		if (parent_rule == NULL && c->state <= IMPORT_PERMITTED) {
 			lwc_string *url;
 			css_mq_query *media = NULL;
 
@@ -503,7 +658,7 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 	} else if (lwc_string_caseless_isequal(atkeyword->idata,
 			c->strings[NAMESPACE], &match) == lwc_error_ok &&
 			match) {
-		if (c->state <= NAMESPACE_PERMITTED) {
+		if (parent_rule == NULL && c->state <= NAMESPACE_PERMITTED) {
 			lwc_string *prefix = NULL;
 
 			/* any0 = (IDENT ws)? (STRING | URI) ws */
@@ -563,7 +718,44 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 			return error;
 		}
 
-		error = css__stylesheet_add_rule(c->sheet, rule, NULL);
+		error = css__stylesheet_add_rule(c->sheet, rule, parent_rule);
+		if (error != CSS_OK) {
+			css__stylesheet_rule_destroy(c->sheet, rule);
+			return error;
+		}
+
+		/* Rule is now owned by the sheet,
+		 * so no need to destroy it */
+
+		c->state = HAD_RULE;
+	} else if (lwc_string_caseless_isequal(atkeyword->idata,
+			c->strings[SUPPORTS], &match) == lwc_error_ok &&
+			match) {
+		bool matched = false;
+
+		/* any0 = supports condition
+		 *
+		 * What the engine supports cannot change while the sheet is
+		 * live, so the condition is evaluated here, once, and the
+		 * answer stored on the rule.  Selection never re-tests it. */
+		error = css__parse_supports_condition(c, vector, &ctx,
+				&matched);
+		if (error != CSS_OK)
+			return error;
+
+		error = css__stylesheet_rule_create(c->sheet,
+				CSS_RULE_SUPPORTS, &rule);
+		if (error != CSS_OK)
+			return error;
+
+		error = css__stylesheet_rule_set_supports(c->sheet, rule,
+				matched);
+		if (error != CSS_OK) {
+			css__stylesheet_rule_destroy(c->sheet, rule);
+			return error;
+		}
+
+		error = css__stylesheet_add_rule(c->sheet, rule, parent_rule);
 		if (error != CSS_OK) {
 			css__stylesheet_rule_destroy(c->sheet, rule);
 			return error;
@@ -583,7 +775,7 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 
 		consumeWhitespace(vector, &ctx);
 
-		error = css__stylesheet_add_rule(c->sheet, rule, NULL);
+		error = css__stylesheet_add_rule(c->sheet, rule, parent_rule);
 		if (error != CSS_OK) {
 			css__stylesheet_rule_destroy(c->sheet, rule);
 			return error;
@@ -625,7 +817,183 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
 			}
 		}
 
-		error = css__stylesheet_add_rule(c->sheet, rule, NULL);
+		error = css__stylesheet_add_rule(c->sheet, rule, parent_rule);
+		if (error != CSS_OK) {
+			css__stylesheet_rule_destroy(c->sheet, rule);
+			return error;
+		}
+
+		/* Rule is now owned by the sheet,
+		 * so no need to destroy it */
+
+		c->state = HAD_RULE;
+	} else if (lwc_string_caseless_isequal(atkeyword->idata,
+			c->strings[LAYER], &match) == lwc_error_ok && match) {
+		css_mq_query *all;
+
+		/* @layer, as a grouping rule whose media is `all`: the block's
+		 * rules cascade in source order relative to each other, so
+		 * inter-layer order is source order (which is what Tailwind
+		 * emits: theme/base/components/utilities). The one piece of
+		 * layer priority that IS implemented is the important one --
+		 * every rule inside a layer loses to every unlayered rule of
+		 * the same origin, whatever the specificities (CSS Cascade 5
+		 * 6.1) -- via the `is_layer` flag below; see
+		 * css__selector_rank().
+		 *
+		 * Dropping the block instead -- the behaviour every unknown
+		 * at-rule gets -- is what a Tailwind v4 site cannot survive:
+		 * it emits `@layer utilities { ... }` around essentially its
+		 * whole stylesheet (99% of olx.ua's 124 KiB main.css), so the
+		 * page arrives with content and no layout at all.
+		 *
+		 * The statement form (`@layer a, b;`, which only declares an
+		 * order) yields an empty rule, which is inert. */
+		all = calloc(1, sizeof(*all));
+		if (all == NULL)
+			return CSS_NOMEM;
+		all->type = CSS_MEDIA_ALL;
+
+		error = css__stylesheet_rule_create(c->sheet,
+				CSS_RULE_MEDIA, &rule);
+		if (error != CSS_OK) {
+			css__mq_query_destroy(all);
+			return error;
+		}
+
+		error = css__stylesheet_rule_set_media(c->sheet, rule, all);
+		if (error != CSS_OK) {
+			css__stylesheet_rule_destroy(c->sheet, rule);
+			css__mq_query_destroy(all);
+			return error;
+		}
+
+		((css_rule_media *) rule)->is_layer = true;
+
+		/* The prelude names the layer, and the name is what orders it.
+		 *
+		 *   @layer components { ... }   one name, this block's layer
+		 *   @layer { ... }              anonymous: its own layer, here
+		 *   @layer a, b, c;             an ORDER declaration and nothing
+		 *                               else -- the block is empty, but
+		 *                               registering the names in order is
+		 *                               the whole point of the statement
+		 *
+		 * A dotted `@layer a.b` names a sub-layer; it sorts inside a's
+		 * band, so the leading segment is the one that matters and the
+		 * rest is skipped. css__layer_ordinal() keeps the registry.
+		 *
+		 * A prelude we cannot read leaves layer_ord at 0, which is
+		 * CSS_LAYER_UNLAYERED -- and an unlayered stamp is not applied at
+		 * all, so the rules inside behave exactly as they did before
+		 * layers were ordered. */
+		{
+			uint32_t ord = CSS_LAYER_UNLAYERED;
+			bool first = true;
+
+			consumeWhitespace(vector, &ctx);
+
+			for (;;) {
+				const css_token *nm;
+				uint32_t this_ord;
+
+				nm = parserutils_vector_iterate(vector, &ctx);
+				if (nm == NULL || nm->type != CSS_TOKEN_IDENT)
+					break;
+
+				this_ord = css__layer_ordinal(nm->idata);
+				if (first) {
+					ord = this_ord;
+					first = false;
+				}
+
+				/* Skip `.sub` segments of this name, then look
+				 * for the comma that starts the next one. */
+				for (;;) {
+					consumeWhitespace(vector, &ctx);
+					nm = parserutils_vector_peek(vector, ctx);
+					if (nm == NULL || !tokenIsChar(nm, '.'))
+						break;
+					parserutils_vector_iterate(vector, &ctx);
+					consumeWhitespace(vector, &ctx);
+					nm = parserutils_vector_iterate(vector, &ctx);
+					if (nm == NULL ||
+							nm->type != CSS_TOKEN_IDENT)
+						break;
+				}
+
+				nm = parserutils_vector_peek(vector, ctx);
+				if (nm == NULL || !tokenIsChar(nm, ','))
+					break;
+				parserutils_vector_iterate(vector, &ctx);
+				consumeWhitespace(vector, &ctx);
+			}
+
+			if (first) {
+				/* `@layer { ... }` -- anonymous, its own layer. */
+				ord = css__layer_ordinal(NULL);
+			}
+
+			((css_rule_media *) rule)->layer_ord = ord;
+		}
+
+		error = css__stylesheet_add_rule(c->sheet, rule, parent_rule);
+		if (error != CSS_OK) {
+			css__stylesheet_rule_destroy(c->sheet, rule);
+			return error;
+		}
+
+		/* Rule is now owned by the sheet,
+		 * so no need to destroy it */
+
+		c->state = HAD_RULE;
+	} else if ((lwc_string_caseless_isequal(atkeyword->idata,
+			c->strings[KEYFRAMES], &match) == lwc_error_ok &&
+			match) ||
+		   (lwc_string_caseless_isequal(atkeyword->idata,
+			c->strings[WEBKIT_KEYFRAMES], &match) ==
+			lwc_error_ok && match) ||
+		   (lwc_string_caseless_isequal(atkeyword->idata,
+			c->strings[MOZ_KEYFRAMES], &match) ==
+			lwc_error_ok && match)) {
+		/* any0 = <keyframes-name> = <custom-ident> | <string> */
+		const css_token *name;
+
+		consumeWhitespace(vector, &ctx);
+
+		name = parserutils_vector_iterate(vector, &ctx);
+		if (name == NULL || (name->type != CSS_TOKEN_IDENT &&
+				name->type != CSS_TOKEN_STRING))
+			return CSS_INVALID;
+
+		/* A <custom-ident> excludes the CSS-wide keywords, and a
+		 * rule named `none` could never be referenced. */
+		if (name->type == CSS_TOKEN_IDENT &&
+				(get_css_flag_value(c, name) !=
+					FLAG_VALUE__NONE ||
+				 (lwc_string_caseless_isequal(name->idata,
+					c->strings[NONE], &match) ==
+					lwc_error_ok && match)))
+			return CSS_INVALID;
+
+		consumeWhitespace(vector, &ctx);
+
+		if (parserutils_vector_peek(vector, ctx) != NULL)
+			return CSS_INVALID;
+
+		error = css__stylesheet_rule_create(c->sheet,
+				CSS_RULE_KEYFRAMES, &rule);
+		if (error != CSS_OK)
+			return error;
+
+		error = css__stylesheet_rule_set_keyframes_name(c->sheet, rule,
+				lwc_string_ref(name->idata));
+		if (error != CSS_OK) {
+			css__stylesheet_rule_destroy(c->sheet, rule);
+			return error;
+		}
+
+		error = css__stylesheet_add_rule(c->sheet, rule, parent_rule);
 		if (error != CSS_OK) {
 			css__stylesheet_rule_destroy(c->sheet, rule);
 			return error;
@@ -714,7 +1082,8 @@ css_error handleEndBlock(css_language *c, const parserutils_vector *vector)
 	 * non-block stack entry, and that entry is not a top-level statement,
 	 * then report the end of that entry, too. */
 	if (rule != NULL && rule->ptype != CSS_RULE_PARENT_STYLESHEET) {
-		if (rule->type == CSS_RULE_SELECTOR)
+		if (rule->type == CSS_RULE_SELECTOR ||
+				rule->type == CSS_RULE_KEYFRAME)
 			return handleEndRuleset(c, vector);
 	}
 
@@ -738,12 +1107,27 @@ css_error handleBlockContent(css_language *c, const parserutils_vector *vector)
 	if (rule == NULL || (rule->type != CSS_RULE_SELECTOR &&
 			rule->type != CSS_RULE_PAGE &&
 			rule->type != CSS_RULE_MEDIA &&
-			rule->type != CSS_RULE_FONT_FACE))
+			rule->type != CSS_RULE_SUPPORTS &&
+			rule->type != CSS_RULE_FONT_FACE &&
+			rule->type != CSS_RULE_KEYFRAMES &&
+			rule->type != CSS_RULE_KEYFRAME))
 		return CSS_INVALID;
 
-	if (rule->type == CSS_RULE_MEDIA) {
+	if (rule->type == CSS_RULE_SUPPORTS &&
+			((css_rule_supports *) rule)->matched == false) {
+		/* The condition came out false: everything the block holds is
+		 * dropped as it arrives, so no selector, style or rule is
+		 * ever built for it. */
+		return CSS_OK;
+	}
+
+	if (rule->type == CSS_RULE_MEDIA || rule->type == CSS_RULE_SUPPORTS) {
 		/* Expect rulesets */
 		return handleStartRuleset(c, vector);
+	} else if (rule->type == CSS_RULE_KEYFRAMES) {
+		/* Expect keyframe blocks, whose selector is an offset list
+		 * rather than anything the selector parser would recognise. */
+		return handleStartKeyframe(c, vector, rule);
 	} else {
 		/* Expect declarations */
 		return handleDeclaration(c, vector);
@@ -807,7 +1191,8 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
 	rule = entry->data;
 	if (rule == NULL || (rule->type != CSS_RULE_SELECTOR &&
 				rule->type != CSS_RULE_PAGE &&
-				rule->type != CSS_RULE_FONT_FACE))
+				rule->type != CSS_RULE_FONT_FACE &&
+				rule->type != CSS_RULE_KEYFRAME))
 		return CSS_INVALID;
 
 	/* Strip any leading whitespace (can happen if in nested block) */
@@ -838,6 +1223,208 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
 	}
 	if (error != CSS_OK)
 		return error;
+
+	return CSS_OK;
+}
+
+/* ASCII case-insensitive compare of an lwc string against a literal. */
+static bool lwc_is(lwc_string *s, const char *lit, size_t n)
+{
+	const char *d;
+	size_t i;
+
+	if (s == NULL || lwc_string_length(s) != n)
+		return false;
+
+	d = lwc_string_data(s);
+	for (i = 0; i < n; i++) {
+		char a = d[i], b = lit[i];
+
+		if (a >= 'A' && a <= 'Z')
+			a += 'a' - 'A';
+		if (a != b)
+			return false;
+	}
+
+	return true;
+}
+
+/* Documented in language.h */
+css_error css__language_test_declaration(css_language *c,
+		const css_token *property, const parserutils_vector *value,
+		bool *result)
+{
+	css_rule *rule = NULL;
+	int32_t ctx = 0;
+	css_error error;
+
+	assert(c != NULL && property != NULL && value != NULL);
+
+	if (property->idata == NULL)
+		return CSS_INVALID;
+
+	/* A custom property has no grammar, so any value it can be given is
+	 * one this engine supports. */
+	if (lwc_string_length(property->idata) > 2 &&
+			strncmp(lwc_string_data(property->idata), "--", 2) ==
+			0) {
+		*result = true;
+		return CSS_OK;
+	}
+
+	/* `all` is the shorthand that resets every property, and libcss has no
+	 * parser for it -- so the generic path below answers "unsupported" for
+	 * every value, including the CSS-wide keywords that are the only thing
+	 * it accepts.
+	 *
+	 * That wrong answer is not academic. `@supports not (all: revert-layer)`
+	 * is THE cascade-layer feature test, and www.firefox.com wraps its whole
+	 * pre-layer fallback in one: 15 KB of UNLAYERED rules, `body{width:700px}`
+	 * among them, which outrank every @layer in the sheet that is meant to
+	 * win. Claiming we had no layers laid the entire page out as a 700px
+	 * column centred in the window. We do implement @layer, so yes is the
+	 * honest answer, and `revert-layer` is accepted here for that reason
+	 * alongside the level 3 keywords.
+	 *
+	 * A value that is not a single CSS-wide keyword is still a no: `all`
+	 * accepts nothing else. */
+	if (lwc_is(property->idata, "all", 3)) {
+		const css_token *v;
+		int32_t vctx = 0;
+
+		*result = false;
+
+		consumeWhitespace(value, &vctx);
+		v = parserutils_vector_iterate(value, &vctx);
+		consumeWhitespace(value, &vctx);
+
+		if (v != NULL && v->type == CSS_TOKEN_IDENT &&
+				parserutils_vector_peek(value, vctx) == NULL) {
+			*result = lwc_is(v->idata, "initial", 7) ||
+				  lwc_is(v->idata, "inherit", 7) ||
+				  lwc_is(v->idata, "unset", 5) ||
+				  lwc_is(v->idata, "revert", 6) ||
+				  lwc_is(v->idata, "revert-layer", 12);
+		}
+
+		return CSS_OK;
+	}
+
+	/* `container-type` has no libcss parser either: container queries are
+	 * answered by the sheet rewriter (customprops.c unwraps `@container`
+	 * blocks against the layout), never by the cascade. So the generic
+	 * path says "unsupported" for a feature we do implement.
+	 *
+	 * chatgpt.com puts its whole single-row composer -- the textarea on the
+	 * same line as "+" and the send button -- inside
+	 * `@supports (field-sizing:content) and (container-type:inline-size)
+	 * and (width:1cqi)`. With that false the form fell back to its grid
+	 * layout, which the site's own script keeps flipping into the two-row
+	 * `data-expanded` shape, and the taller composer covered the "ChatGPT
+	 * is AI and can make mistakes." line under it.
+	 *
+	 * Yes for the keywords the property accepts (a list of them, as in
+	 * `inline-size scroll-state`) and for a lone CSS-wide keyword; no
+	 * otherwise.
+	 *
+	 * Except `size`. What a page guards with it is the BLOCK-axis units,
+	 * and those are not implemented: cqh/cqb are the viewport's height
+	 * (css__parse_unit_keyword()). OverlayScrollbars moves its handle with
+	 * `translateY(calc(p * 100cqh + p * -100%))` inside
+	 * `@supports (container-type:size)`, and 100cqh read as 637px instead
+	 * of the 475px track put open.spotify.com's handle 160px below the end
+	 * of its track at the bottom of the page. Its fallback outside the
+	 * block, `top: calc(p * 100%)`, is exact here. */
+	if (lwc_is(property->idata, "container-type", 14)) {
+		const css_token *v;
+		int32_t vctx = 0;
+		int n = 0;
+
+		*result = false;
+
+		consumeWhitespace(value, &vctx);
+		while ((v = parserutils_vector_iterate(value, &vctx)) != NULL) {
+			if (v->type != CSS_TOKEN_IDENT)
+				return CSS_OK;
+			if (lwc_is(v->idata, "normal", 6) ||
+					lwc_is(v->idata, "inline-size", 11) ||
+					lwc_is(v->idata, "scroll-state", 12)) {
+				n++;
+			} else if (n == 0 && (lwc_is(v->idata, "initial", 7) ||
+					lwc_is(v->idata, "inherit", 7) ||
+					lwc_is(v->idata, "unset", 5) ||
+					lwc_is(v->idata, "revert", 6) ||
+					lwc_is(v->idata, "revert-layer", 12))) {
+				consumeWhitespace(value, &vctx);
+				*result = parserutils_vector_peek(value,
+						vctx) == NULL;
+				return CSS_OK;
+			} else {
+				return CSS_OK;
+			}
+			consumeWhitespace(value, &vctx);
+		}
+
+		*result = n > 0;
+		return CSS_OK;
+	}
+
+	/* var() is substituted per element, long after this point: whether
+	 * the result parses cannot be known here.  The declaration's syntax
+	 * is valid, which is what the test asks about. */
+	if (css__custom_value_has_var(value, ctx)) {
+		*result = true;
+		return CSS_OK;
+	}
+
+	/* Otherwise parse it for real, into a rule that is then thrown away.
+	 * "Supported" means precisely "this engine can parse it", so running
+	 * the property's own parser is both the cheapest test and the only
+	 * one that cannot drift out of step with what the engine accepts. */
+	error = css__stylesheet_rule_create(c->sheet, CSS_RULE_SELECTOR, &rule);
+	if (error != CSS_OK)
+		return error;
+
+	error = parseProperty(c, property, value, &ctx, rule);
+
+	css__stylesheet_rule_destroy(c->sheet, rule);
+
+	if (error != CSS_OK && error != CSS_INVALID)
+		return error;
+
+	*result = (error == CSS_OK);
+
+	return CSS_OK;
+}
+
+/* Documented in language.h */
+css_error css__language_test_selector(css_language *c,
+		const parserutils_vector *vector, bool *result)
+{
+	css_selector *selector = NULL;
+	int32_t ctx = 0;
+	css_error error;
+
+	assert(c != NULL && vector != NULL);
+
+	c->selector_test = true;
+	error = parseSelector(c, vector, &ctx, &selector);
+	c->selector_test = false;
+
+	if (error == CSS_OK) {
+		/* The whole thing must be a selector, and only a selector */
+		consumeWhitespace(vector, &ctx);
+		if (parserutils_vector_peek(vector, ctx) != NULL)
+			error = CSS_INVALID;
+	}
+
+	if (selector != NULL)
+		css__stylesheet_selector_destroy(c->sheet, selector);
+
+	if (error != CSS_OK && error != CSS_INVALID)
+		return error;
+
+	*result = (error == CSS_OK);
 
 	return CSS_OK;
 }
@@ -1278,6 +1865,63 @@ css_error parseNth(css_language *c,
 	return CSS_OK;
 }
 
+/**
+ * Is this pseudo name one the web platform defines but this engine can never
+ * match?  Selectors from CSS Scoping (`:host`, `:host()`, `:host-context()`,
+ * `::slotted()`, `::part()`) are VALID everywhere -- a browser parses them and
+ * simply never matches them outside a shadow tree, which for an engine with no
+ * shadow DOM means never.  Selectors 4 additionally requires that unknown
+ * `-webkit-` prefixed pseudo-elements be treated as valid-but-matching-nothing
+ * (the carve-out exists because dropping the whole rule broke the web); the
+ * other vendor prefixes get the same treatment here for the same reason.
+ * A short list of standardised UI states the engine has no notion of rounds it
+ * out.
+ *
+ * Rejecting these at parse time discarded the ENTIRE rule, selector list and
+ * all: Tailwind v4 declares a site's design tokens as one `:host,:root{...}`
+ * rule, so olx.ua lost its whole palette and the masthead rendered unstyled.
+ * The selection side needs no changes -- match_detail() already resolves an
+ * unrecognised pseudo name to "no match".
+ *
+ * Truly unknown pseudos still invalidate the rule, as Selectors requires.
+ */
+static bool pseudoNeverMatches(lwc_string *name)
+{
+	static const char *never[] = {
+		/* CSS Scoping: `::part()` is real (see parsePart), the
+		 * rest of the shadow selectors are still textual rewrites
+		 * done by the client before the sheet reaches us. */
+		"host", "host-context", "slotted",
+		/* `:defined` used to sit here on the theory that custom
+		 * elements never upgrade. They do now, and ibm.com hides its
+		 * masthead behind `c4d-masthead-container:not(:defined)`, so
+		 * it is a real pseudo-class answered by the client
+		 * (CSS_NODE_STATE_DEFINED). */
+		/* UI states the engine does not have */
+		"fullscreen", "modal", "picture-in-picture",
+		"autofill",
+		/* Pseudo-elements the engine cannot style */
+		"selection", "marker", "backdrop",
+		"file-selector-button", "target-text",
+		"spelling-error", "grammar-error", "cue",
+	};
+	const char *data = lwc_string_data(name);
+	size_t len = lwc_string_length(name);
+	size_t i;
+
+	/* Vendor-prefixed pseudo: `::-webkit-scrollbar` and kin */
+	if (len > 1 && data[0] == '-')
+		return true;
+
+	for (i = 0; i < N_ELEMENTS(never); i++) {
+		if (len == strlen(never[i]) &&
+				strncasecmp(data, never[i], len) == 0)
+			return true;
+	}
+
+	return false;
+}
+
 css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		int32_t *ctx, bool in_not, css_selector_detail *specific)
 {
@@ -1312,11 +1956,39 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 		{ DISABLED, CSS_SELECTOR_PSEUDO_CLASS },
 		{ CHECKED, CSS_SELECTOR_PSEUDO_CLASS },
 		{ NOT, CSS_SELECTOR_PSEUDO_CLASS },
+		{ IS, CSS_SELECTOR_PSEUDO_CLASS },
+		{ WHERE, CSS_SELECTOR_PSEUDO_CLASS },
+		{ MATCHES, CSS_SELECTOR_PSEUDO_CLASS },
+		{ ANY, CSS_SELECTOR_PSEUDO_CLASS },
+		{ HAS, CSS_SELECTOR_PSEUDO_CLASS },
+
+		{ ANY_LINK, CSS_SELECTOR_PSEUDO_CLASS },
+		{ SCOPE, CSS_SELECTOR_PSEUDO_CLASS },
+		{ DEFAULT, CSS_SELECTOR_PSEUDO_CLASS },
+		{ INDETERMINATE, CSS_SELECTOR_PSEUDO_CLASS },
+		{ PLACEHOLDER_SHOWN, CSS_SELECTOR_PSEUDO_CLASS },
+		{ REQUIRED, CSS_SELECTOR_PSEUDO_CLASS },
+		{ OPTIONAL, CSS_SELECTOR_PSEUDO_CLASS },
+		{ READ_ONLY, CSS_SELECTOR_PSEUDO_CLASS },
+		{ READ_WRITE, CSS_SELECTOR_PSEUDO_CLASS },
+		{ VALID, CSS_SELECTOR_PSEUDO_CLASS },
+		{ INVALID, CSS_SELECTOR_PSEUDO_CLASS },
+		{ IN_RANGE, CSS_SELECTOR_PSEUDO_CLASS },
+		{ OUT_OF_RANGE, CSS_SELECTOR_PSEUDO_CLASS },
+		{ USER_VALID, CSS_SELECTOR_PSEUDO_CLASS },
+		{ USER_INVALID, CSS_SELECTOR_PSEUDO_CLASS },
+		{ OPEN, CSS_SELECTOR_PSEUDO_CLASS },
+		{ FOCUS_WITHIN, CSS_SELECTOR_PSEUDO_CLASS },
+		{ FOCUS_VISIBLE, CSS_SELECTOR_PSEUDO_CLASS },
+		{ DIR, CSS_SELECTOR_PSEUDO_CLASS },
+		{ DEFINED, CSS_SELECTOR_PSEUDO_CLASS },
+		{ POPOVER_OPEN, CSS_SELECTOR_PSEUDO_CLASS },
 
 		{ FIRST_LINE, CSS_SELECTOR_PSEUDO_ELEMENT },
 		{ FIRST_LETTER, CSS_SELECTOR_PSEUDO_ELEMENT },
 		{ BEFORE, CSS_SELECTOR_PSEUDO_ELEMENT },
-		{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT }
+		{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT },
+		{ PLACEHOLDER, CSS_SELECTOR_PSEUDO_ELEMENT }
 	};
 	css_selector_detail_value detail_value;
 	css_selector_detail_value_type value_type =
@@ -1360,21 +2032,72 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 				c->strings[pseudo_lut[lut_idx].index],
 				&match) == lwc_error_ok) && match) {
 			type = pseudo_lut[lut_idx].type;
+
+			/* Pseudo names are ASCII case-insensitive, but
+			 * selection compares the interned name by POINTER,
+			 * so the detail has to carry the canonical string
+			 * rather than whatever case the author wrote.
+			 * `:HOVER` used to reach match_detail() as a name
+			 * equal to none of the ones it tests, and so matched
+			 * nothing at all. */
+			qname.name = c->strings[pseudo_lut[lut_idx].index];
 			break;
 		}
 	}
 
-	/* Not found: invalid */
-	if (lut_idx == N_ELEMENTS(pseudo_lut))
-		return CSS_INVALID;
+	/* Not found: valid-but-never-matching, or invalid */
+	if (lut_idx == N_ELEMENTS(pseudo_lut)) {
+		if (pseudoNeverMatches(qname.name) == false)
+			return CSS_INVALID;
+
+		/* Answering an @supports selector() test: a pseudo the engine
+		 * keeps only to swallow the selector is not support. */
+		if (c->selector_test)
+			return CSS_INVALID;
+
+		/* Skip any functional arguments: `:host(.foo)`,
+		 * `::part(label)`.  The name alone identifies the detail; the
+		 * argument cannot make an unmatchable selector match. */
+		if (token->type == CSS_TOKEN_FUNCTION) {
+			int depth = 1;
+
+			while (depth > 0) {
+				token = parserutils_vector_iterate(vector,
+						ctx);
+				if (token == NULL)
+					return CSS_INVALID;
+
+				if (token->type == CSS_TOKEN_FUNCTION ||
+						tokenIsChar(token, '('))
+					depth++;
+				else if (tokenIsChar(token, ')'))
+					depth--;
+			}
+		}
+
+		return css__stylesheet_selector_detail_init(c->sheet,
+				require_element ?
+					CSS_SELECTOR_PSEUDO_ELEMENT :
+					CSS_SELECTOR_PSEUDO_CLASS,
+				&qname, detail_value,
+				CSS_SELECTOR_DETAIL_VALUE_STRING,
+				negate, specific);
+	}
 
 	/* Required a pseudo element, but didn't find one: invalid */
 	if (require_element && type != CSS_SELECTOR_PSEUDO_ELEMENT)
 		return CSS_INVALID;
 
-	/* :not() and pseudo elements are not permitted in :not() */
+	/* :not() and pseudo elements are not permitted in :not(). Neither is
+	 * a selector list, whose ownership is tied to the detail reaching a
+	 * selector -- which the :not() path does not do. */
 	if (in_not && (type == CSS_SELECTOR_PSEUDO_ELEMENT ||
-			pseudo_lut[lut_idx].index == NOT))
+			pseudo_lut[lut_idx].index == NOT ||
+			pseudo_lut[lut_idx].index == IS ||
+			pseudo_lut[lut_idx].index == WHERE ||
+			pseudo_lut[lut_idx].index == MATCHES ||
+			pseudo_lut[lut_idx].index == ANY ||
+			pseudo_lut[lut_idx].index == HAS))
 		return CSS_INVALID;
 
 	if (token->type == CSS_TOKEN_FUNCTION) {
@@ -1382,7 +2105,7 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 
 		consumeWhitespace(vector, ctx);
 
-		if (fun_type == LANG) {
+		if (fun_type == LANG || fun_type == DIR) {
 			/* IDENT */
 			token = parserutils_vector_iterate(vector, ctx);
 			if (token == NULL || token->type != CSS_TOKEN_IDENT)
@@ -1392,6 +2115,61 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 			value_type = CSS_SELECTOR_DETAIL_VALUE_STRING;
 
 			consumeWhitespace(vector, ctx);
+		} else if (fun_type == IS || fun_type == WHERE ||
+				fun_type == MATCHES || fun_type == ANY) {
+			/* selector_list */
+			css_selector_list *list = NULL;
+
+			error = parseSelectorFnArg(c, vector, ctx, true,
+					false, &list);
+			if (error != CSS_OK)
+				return error;
+
+			/* `:where()` is `:is()` with its specificity
+			 * forgotten (Selectors 4 17.2). */
+			if (fun_type == WHERE)
+				list->specificity = 0;
+
+			detail_value.selectors = list;
+			value_type = CSS_SELECTOR_DETAIL_VALUE_SELECTORS;
+		} else if (fun_type == HAS) {
+			/* relative_selector_list
+			 *
+			 * Each alternative may open with a combinator, which
+			 * relates it to the element under test rather than to
+			 * a preceding compound: `:has(> .a)`, `:has(+ .b)`.
+			 * With none, the relation is "descendant".
+			 *
+			 * `:has()` inside `:has()` is invalid (Selectors 4
+			 * 4.5); so is `:has()` inside a pseudo the engine
+			 * cannot resolve, but that is already the case for
+			 * everything the `never matches` list swallows. */
+			css_selector_list *list = NULL;
+
+			if (c->sel_has_depth > 0)
+				return CSS_INVALID;
+
+			c->sel_has_depth++;
+			error = parseSelectorFnArg(c, vector, ctx, true,
+					true, &list);
+			c->sel_has_depth--;
+			if (error != CSS_OK)
+				return error;
+
+			/* An argument list that came out empty -- every
+			 * alternative used something unimplemented -- can
+			 * never match, and `:has()` is not forgiving about
+			 * that: keeping it as "matches nothing" is right,
+			 * and match_has() gives exactly that. */
+
+			/* Name it from the propstrings rather than from the
+			 * token, so that `:HAS()` is still the pointer the
+			 * matcher compares against. */
+			qname.ns = NULL;
+			qname.name = c->strings[HAS];
+
+			detail_value.selectors = list;
+			value_type = CSS_SELECTOR_DETAIL_VALUE_SELECTORS;
 		} else if (fun_type == NTH_CHILD ||
 				fun_type == NTH_LAST_CHILD ||
 				fun_type == NTH_OF_TYPE ||
@@ -1403,7 +2181,18 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 
 			value_type = CSS_SELECTOR_DETAIL_VALUE_NTH;
 		} else if (fun_type == NOT) {
-			/* type_selector | specific */
+			/* type_selector | specific | selector_list
+			 *
+			 * A single simple selector keeps the original
+			 * representation -- a negated detail of its own type,
+			 * which the matcher and the selector hash both have
+			 * paths for. Anything longer becomes a selector list:
+			 * `body:not(.a.b):not(.c.d)` guards are in front of
+			 * most of cnn.com's layout rules, and dropping those
+			 * rules loses the whole page. */
+			int32_t not_start = *ctx;
+			bool simple = false;
+
 			token = parserutils_vector_peek(vector, *ctx);
 			if (token == NULL)
 				return CSS_INVALID;
@@ -1414,38 +2203,105 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
 				/* Have type selector */
 				error = parseTypeSelector(c, vector, ctx,
 						&qname);
-				if (error != CSS_OK)
-					return error;
+				if (error == CSS_OK) {
+					type = CSS_SELECTOR_ELEMENT;
 
-				type = CSS_SELECTOR_ELEMENT;
+					/* Ensure lwc insensitive string is
+					 * available for element names */
+					if (qname.name->insensitive == NULL &&
+							lwc__intern_caseless_string(
+							qname.name) != lwc_error_ok)
+						return CSS_NOMEM;
 
-				/* Ensure lwc insensitive string is available
-				 * for element names */
-				if (qname.name->insensitive == NULL &&
-						lwc__intern_caseless_string(
-						qname.name) != lwc_error_ok)
-					return CSS_NOMEM;
-
-				detail_value.string = NULL;
-				value_type = CSS_SELECTOR_DETAIL_VALUE_STRING;
+					detail_value.string = NULL;
+					value_type =
+						CSS_SELECTOR_DETAIL_VALUE_STRING;
+					simple = true;
+				}
 			} else {
 				/* specific */
 				css_selector_detail det;
 
 				error = parseSpecific(c, vector, ctx, true,
 						&det);
-				if (error != CSS_OK)
-					return error;
-
-				qname = det.qname;
-				type = det.type;
-				detail_value = det.value;
-				value_type = det.value_type;
+				if (error == CSS_OK) {
+					qname = det.qname;
+					type = det.type;
+					detail_value = det.value;
+					value_type = det.value_type;
+					simple = true;
+				}
 			}
+
+			if (error != CSS_OK && error != CSS_INVALID)
+				return error;
 
 			negate = true;
 
-			consumeWhitespace(vector, ctx);
+			if (simple) {
+				consumeWhitespace(vector, ctx);
+				token = parserutils_vector_peek(vector, *ctx);
+				simple = token != NULL &&
+						tokenIsChar(token, ')');
+			}
+
+			if (simple == false) {
+				/* Not one simple selector after all */
+				css_selector_list *list = NULL;
+
+				*ctx = not_start;
+
+				/* Unlike `:is()`, `:not()` is not forgiving:
+				 * an argument the engine cannot parse must
+				 * invalidate the selector rather than be
+				 * quietly ignored, which would turn the guard
+				 * inside out and apply the rule everywhere. */
+				error = parseSelectorFnArg(c, vector, ctx,
+						false, false, &list);
+				if (error != CSS_OK)
+					return error;
+
+				/* `:not()` takes a complex-selector-list, and
+				 * a pseudo-ELEMENT is not one -- Chrome drops
+				 * `E:not(:first-line)` and `E:not(::before)`
+				 * whole. parsePseudo() enforces that for the
+				 * single-selector path through its in_not
+				 * flag, but this fallback (which exists so a
+				 * COMPOUND argument like `:not(.a.b)` parses)
+				 * goes through the general selector parser,
+				 * which has no idea it is inside a :not().
+				 * Without this the rule survived and applied
+				 * where the author excluded it. */
+				if (list != NULL) {
+					uint32_t si;
+
+					for (si = 0; si < list->n_selectors;
+							si++) {
+						const css_selector *sel =
+							list->selectors[si];
+
+						for (; sel != NULL;
+								sel = sel->combinator) {
+							const css_selector_detail *d =
+								&sel->data;
+
+							for (;; d++) {
+								if (d->type == CSS_SELECTOR_PSEUDO_ELEMENT)
+									return CSS_INVALID;
+								if (d->next == 0)
+									break;
+							}
+						}
+					}
+				}
+
+				type = CSS_SELECTOR_PSEUDO_CLASS;
+				qname.ns = NULL;
+				qname.name = c->strings[NOT];
+				detail_value.selectors = list;
+				value_type =
+					CSS_SELECTOR_DETAIL_VALUE_SELECTORS;
+			}
 		}
 
 		token = parserutils_vector_iterate(vector, ctx);
@@ -1528,6 +2384,136 @@ css_error parseAppendSpecific(css_language *c,
 			&specific);
 }
 
+/**
+ * Do the tokens at \a ctx open a `::part(` step?
+ *
+ * `::part()` reads like a specific -- no whitespace separates it from the
+ * compound to its left -- but it is a combinator: what follows it is matched
+ * against an element in another tree. Both parseSelectorSpecifics(), which
+ * would otherwise swallow it, and parseSelector(), which has to act on it,
+ * need to recognise it without consuming anything.
+ */
+static bool isPart(css_language *c, const parserutils_vector *vector,
+		int32_t ctx)
+{
+	const css_token *token;
+	bool match = false;
+
+	token = parserutils_vector_peek(vector, ctx);
+	if (token == NULL || tokenIsChar(token, ':') == false)
+		return false;
+
+	token = parserutils_vector_peek(vector, ctx + 1);
+	if (token == NULL || tokenIsChar(token, ':') == false)
+		return false;
+
+	token = parserutils_vector_peek(vector, ctx + 2);
+	if (token == NULL || token->type != CSS_TOKEN_FUNCTION)
+		return false;
+
+	return lwc_string_caseless_isequal(token->idata, c->strings[PART],
+			&match) == lwc_error_ok && match;
+}
+
+/**
+ * Parse a `::part( <ident>+ )` step and the specifics that follow it.
+ *
+ * The result is a fresh compound whose subject is an element of a shadow
+ * tree: universal, plus one PSEUDO_PART detail per name in the argument
+ * (`part` is a token list, so `::part(a b)` requires both). Trailing
+ * pseudo-classes -- `::part(x):hover` -- belong to that element and so are
+ * parsed straight onto it.
+ *
+ * The caller joins it to the preceding compound with CSS_COMBINATOR_PART,
+ * which is what makes the left-hand side match the shadow host.
+ */
+static css_error parsePart(css_language *c, const parserutils_vector *vector,
+		int32_t *ctx, css_selector **result)
+{
+	int32_t orig_ctx = *ctx;
+	const css_token *token;
+	css_selector *selector = NULL;
+	css_qname qname;
+	unsigned int names = 0;
+	css_error error;
+
+	/* ':' ':' FUNCTION -- isPart() has already vouched for all three */
+	parserutils_vector_iterate(vector, ctx);
+	parserutils_vector_iterate(vector, ctx);
+	parserutils_vector_iterate(vector, ctx);
+
+	qname.ns = (c->default_namespace == NULL) ?
+			c->strings[UNIVERSAL] : c->default_namespace;
+	qname.name = c->strings[UNIVERSAL];
+
+	error = css__stylesheet_selector_create(c->sheet, &qname, &selector);
+	if (error != CSS_OK) {
+		*ctx = orig_ctx;
+		return error;
+	}
+
+	for (;;) {
+		css_selector_detail detail;
+		css_selector_detail_value nothing;
+		css_qname part;
+
+		nothing.string = NULL;
+
+		consumeWhitespace(vector, ctx);
+
+		token = parserutils_vector_iterate(vector, ctx);
+		if (token == NULL) {
+			error = CSS_INVALID;
+			goto fail;
+		}
+
+		if (tokenIsChar(token, ')')) {
+			/* `::part()` with no name matches nothing, which is
+			 * not the same as matching everything: reject it. */
+			if (names == 0) {
+				error = CSS_INVALID;
+				goto fail;
+			}
+			break;
+		}
+
+		if (token->type != CSS_TOKEN_IDENT) {
+			error = CSS_INVALID;
+			goto fail;
+		}
+
+		part.ns = NULL;
+		part.name = token->idata;
+
+		error = css__stylesheet_selector_detail_init(c->sheet,
+				CSS_SELECTOR_PSEUDO_PART, &part, nothing,
+				CSS_SELECTOR_DETAIL_VALUE_STRING,
+				false, &detail);
+		if (error != CSS_OK)
+			goto fail;
+
+		error = css__stylesheet_selector_append_specific(c->sheet,
+				&selector, &detail);
+		if (error != CSS_OK)
+			goto fail;
+
+		names++;
+	}
+
+	error = parseSelectorSpecifics(c, vector, ctx, &selector);
+	if (error != CSS_OK)
+		goto fail;
+
+	*result = selector;
+
+	return CSS_OK;
+
+fail:
+	css__stylesheet_selector_destroy(c->sheet, selector);
+	*ctx = orig_ctx;
+	return error;
+}
+
 css_error parseSelectorSpecifics(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_selector **parent)
@@ -1541,7 +2527,9 @@ css_error parseSelectorSpecifics(css_language *c,
 			tokenIsChar(token, '+') == false &&
 			tokenIsChar(token, '>') == false &&
 			tokenIsChar(token, '~') == false &&
-			tokenIsChar(token, ',') == false) {
+			tokenIsChar(token, ',') == false &&
+			isPart(c, vector, *ctx) == false &&
+			!(c->sel_fn_depth > 0 && tokenIsChar(token, ')'))) {
 		error = parseAppendSpecific(c, vector, ctx, parent);
 		if (error != CSS_OK)
 			return error;
@@ -1628,6 +2616,29 @@ css_error parseSimpleSelector(css_language *c,
 	token = parserutils_vector_peek(vector, *ctx);
 	if (token == NULL)
 		return CSS_INVALID;
+
+	if (isPart(c, vector, *ctx)) {
+		/* A selector may open with `::part()`, in which case the host
+		 * it reaches through is unconstrained. Return the implied
+		 * universal compound and let parseSelector() take the step:
+		 * going through the specific path instead would hand the
+		 * `::part(` to parsePseudo, which cannot make a combinator. */
+		if (c->default_namespace == NULL)
+			qname.ns = c->strings[UNIVERSAL];
+		else
+			qname.ns = c->default_namespace;
+
+		qname.name = c->strings[UNIVERSAL];
+
+		error = css__stylesheet_selector_create(c->sheet,
+				&qname, &selector);
+		if (error != CSS_OK)
+			return error;
+
+		*result = selector;
+
+		return CSS_OK;
+	}
 
 	if (token->type == CSS_TOKEN_IDENT || tokenIsChar(token, '*') ||
 			tokenIsChar(token, '|')) {
@@ -1740,9 +2751,32 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 	*result = selector;
 
 	while ((token = parserutils_vector_peek(vector, *ctx)) != NULL &&
-			tokenIsChar(token, ',') == false) {
+			tokenIsChar(token, ',') == false &&
+			!(c->sel_fn_depth > 0 && tokenIsChar(token, ')'))) {
 		css_combinator comb = CSS_COMBINATOR_NONE;
 		css_selector *other = NULL;
+
+		/* `::part()` binds tighter than any combinator -- it sits
+		 * flush against the compound it applies to -- so it is taken
+		 * before one is looked for. */
+		if (isPart(c, vector, *ctx)) {
+			error = parsePart(c, vector, ctx, &other);
+			if (error != CSS_OK)
+				return error;
+
+			*result = other;
+
+			error = css__stylesheet_selector_combine(c->sheet,
+					CSS_COMBINATOR_PART, selector, other);
+			if (error != CSS_OK) {
+				css__stylesheet_selector_destroy(c->sheet,
+						selector);
+				return error;
+			}
+
+			selector = other;
+			continue;
+		}
 
 		error = parseCombinator(c, vector, ctx, &comb);
 		if (error != CSS_OK)
@@ -1757,7 +2791,9 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 		if (comb == CSS_COMBINATOR_ANCESTOR &&
 				((token = parserutils_vector_peek(vector,
 					*ctx)) == NULL ||
-				tokenIsChar(token, ',')))
+				tokenIsChar(token, ',') ||
+				(c->sel_fn_depth > 0 &&
+					tokenIsChar(token, ')'))))
 			continue;
 
 		error = parseSimpleSelector(c, vector, ctx, &other);
@@ -1838,9 +2874,298 @@ css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
 	return CSS_OK;
 }
 
+/**
+ * Skip the rest of one alternative inside a selector function.
+ *
+ * Stops on the comma that starts the next alternative, or on the parenthesis
+ * that closes the function; neither is consumed.
+ */
+static void skipSelectorAlternative(const parserutils_vector *vector,
+		int32_t *ctx)
+{
+	const css_token *token;
+	int depth = 0;
+
+	while ((token = parserutils_vector_peek(vector, *ctx)) != NULL) {
+		if (depth == 0 && (tokenIsChar(token, ',') ||
+				tokenIsChar(token, ')')))
+			return;
+
+		if (token->type == CSS_TOKEN_FUNCTION || tokenIsChar(token, '('))
+			depth++;
+		else if (tokenIsChar(token, ')'))
+			depth--;
+
+		parserutils_vector_iterate(vector, ctx);
+	}
+}
+
+/**
+ * Parse the argument of `:is()` / `:where()`: a forgiving selector list.
+ *
+ * "Forgiving" is what makes these usable at all on real sites: a list is not
+ * thrown away because one alternative uses something the engine does not
+ * implement, so `:is(:has(a), .b)` still styles `.b`. The closing parenthesis
+ * is left for the caller to consume.
+ *
+ * With \a relative set the list is a <relative-selector-list> -- the argument
+ * of `:has()` -- so each alternative may open with a combinator saying how it
+ * relates to the element under test. That combinator is recorded on the
+ * chain's LEFTMOST selector, whose `comb` is otherwise unused (it has no
+ * `combinator` link to describe): match_has() reads it back from there, and
+ * every chain walker stops at a NULL `combinator` rather than at
+ * CSS_COMBINATOR_NONE so that the extra value is harmless.
+ *
+ * \param c         Parsing context
+ * \param vector    Token vector
+ * \param ctx       Index of the first argument token, updated on exit
+ * \param forgiving Drop an unparseable alternative rather than failing
+ * \param relative  Accept a leading combinator on each alternative
+ * \param result    Pointer to location to receive the list, owned by the sheet
+ * \return CSS_OK on success, appropriate error otherwise
+ */
+css_error parseSelectorFnArg(css_language *c, const parserutils_vector *vector,
+		int32_t *ctx, bool forgiving, bool relative,
+		css_selector_list **result)
+{
+	css_selector_list *list = NULL;
+	const css_token *token;
+	css_error error;
+
+	error = css__stylesheet_selector_list_create(c->sheet, &list);
+	if (error != CSS_OK)
+		return error;
+
+	c->sel_fn_depth++;
+
+	for (;;) {
+		css_combinator rel = CSS_COMBINATOR_NONE;
+		css_selector *selector = NULL;
+		int32_t start = *ctx;
+
+		consumeWhitespace(vector, ctx);
+
+		if (relative) {
+			token = parserutils_vector_peek(vector, *ctx);
+			if (token != NULL) {
+				if (tokenIsChar(token, '>'))
+					rel = CSS_COMBINATOR_PARENT;
+				else if (tokenIsChar(token, '+'))
+					rel = CSS_COMBINATOR_SIBLING;
+				else if (tokenIsChar(token, '~'))
+					rel = CSS_COMBINATOR_GENERIC_SIBLING;
+
+				if (rel != CSS_COMBINATOR_NONE) {
+					parserutils_vector_iterate(vector, ctx);
+					consumeWhitespace(vector, ctx);
+				}
+			}
+		}
+
+		error = parseSelector(c, vector, ctx, &selector);
+		if (error != CSS_OK) {
+			if (selector != NULL) {
+				css__stylesheet_selector_destroy(c->sheet,
+						selector);
+			}
+
+			if (error != CSS_INVALID || forgiving == false) {
+				c->sel_fn_depth--;
+				return error;
+			}
+
+			/* Drop just this alternative */
+			*ctx = start;
+			skipSelectorAlternative(vector, ctx);
+		} else {
+			if (rel != CSS_COMBINATOR_NONE) {
+				css_selector *first = selector;
+
+				while (first->combinator != NULL)
+					first = first->combinator;
+
+				first->data.comb = rel;
+			}
+
+			error = css__stylesheet_selector_list_append(c->sheet,
+					list, selector);
+			if (error != CSS_OK) {
+				css__stylesheet_selector_destroy(c->sheet,
+						selector);
+				c->sel_fn_depth--;
+				return error;
+			}
+
+			if (selector->specificity > list->specificity)
+				list->specificity = selector->specificity;
+		}
+
+		consumeWhitespace(vector, ctx);
+
+		token = parserutils_vector_peek(vector, *ctx);
+		if (token == NULL || tokenIsChar(token, ',') == false)
+			break;
+
+		parserutils_vector_iterate(vector, ctx);
+	}
+
+	c->sel_fn_depth--;
+
+	*result = list;
+
+	return CSS_OK;
+}
+
 /******************************************************************************
  * Property parsing functions						      *
  ******************************************************************************/
+
+/**
+ * Measure the value of a declaration we are not going to parse.
+ *
+ * \param vector     Token vector
+ * \param ctx        Index of the first value token
+ * \param count      Updated to the number of value tokens, `!important`
+ *                   and any trailing whitespace excluded
+ * \param important  Updated to whether the declaration is important
+ */
+static void css__measure_raw_value(const parserutils_vector *vector,
+		int32_t ctx, uint32_t *count, bool *important)
+{
+	int32_t end = ctx, last;
+
+	while (parserutils_vector_peek(vector, end) != NULL)
+		end++;
+
+	*important = false;
+
+	/* Trailing whitespace */
+	while (end > ctx && ((const css_token *) parserutils_vector_peek(
+			vector, end - 1))->type == CSS_TOKEN_S)
+		end--;
+
+	/* `! ws important` */
+	last = end - 1;
+	if (last > ctx) {
+		const css_token *t = parserutils_vector_peek(vector, last);
+
+		if (t != NULL && t->type == CSS_TOKEN_IDENT && t->idata != NULL &&
+				lwc_string_length(t->idata) == 9 &&
+				strncasecmp(lwc_string_data(t->idata),
+					"important", 9) == 0) {
+			int32_t bang = last - 1;
+
+			while (bang > ctx &&
+					((const css_token *) parserutils_vector_peek(
+						vector, bang))->type ==
+							CSS_TOKEN_S)
+				bang--;
+
+			if (bang >= ctx && tokenIsChar(parserutils_vector_peek(
+					vector, bang), '!')) {
+				*important = true;
+				end = bang;
+
+				while (end > ctx &&
+						((const css_token *)
+						parserutils_vector_peek(vector,
+							end - 1))->type ==
+								CSS_TOKEN_S)
+					end--;
+			}
+		}
+	}
+
+	*count = (uint32_t) (end - ctx);
+}
+
+/**
+ * Parse a custom property declaration (`--name: <tokens>`).
+ *
+ * The value is retained verbatim: it means nothing until var() substitutes
+ * it somewhere.
+ */
+static css_error css__parse_custom_property(css_language *c,
+		const css_token *property, const parserutils_vector *vector,
+		int32_t *ctx, css_rule *rule)
+{
+	css_style *style = NULL;
+	uint32_t count, index;
+	bool important;
+	css_error error;
+
+	css__measure_raw_value(vector, *ctx, &count, &important);
+
+	error = css__custom_blob_add(c->sheet, property->idata, 0, vector,
+			*ctx, count, &index);
+	if (error != CSS_OK)
+		return error;
+
+	error = css__stylesheet_style_create(c->sheet, &style);
+	if (error != CSS_OK)
+		return error;
+
+	error = css__stylesheet_style_appendOPV(style, CSS_PROP_CUSTOM_DEF,
+			important ? FLAG_IMPORTANT : 0, 0);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_append(style, index);
+
+	if (error != CSS_OK) {
+		css__stylesheet_style_destroy(style);
+		return error;
+	}
+
+	error = css__stylesheet_rule_append_style(c->sheet, rule, style);
+	if (error != CSS_OK) {
+		css__stylesheet_style_destroy(style);
+		return error;
+	}
+
+	return CSS_OK;
+}
+
+/**
+ * Parse a declaration whose value references var().
+ *
+ * \param prop  Property index (FIRST_PROP..LAST_PROP) being declared
+ */
+static css_error css__parse_pending_property(css_language *c, uint16_t prop,
+		const parserutils_vector *vector, int32_t *ctx, css_rule *rule)
+{
+	css_style *style = NULL;
+	uint32_t count, index;
+	bool important;
+	css_error error;
+
+	css__measure_raw_value(vector, *ctx, &count, &important);
+
+	error = css__custom_blob_add(c->sheet, NULL, prop, vector, *ctx,
+			count, &index);
+	if (error != CSS_OK)
+		return error;
+
+	error = css__stylesheet_style_create(c->sheet, &style);
+	if (error != CSS_OK)
+		return error;
+
+	error = css__stylesheet_style_appendOPV(style, CSS_PROP_PENDING,
+			important ? FLAG_IMPORTANT : 0, prop);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_append(style, index);
+
+	if (error != CSS_OK) {
+		css__stylesheet_style_destroy(style);
+		return error;
+	}
+
+	error = css__stylesheet_rule_append_style(c->sheet, rule, style);
+	if (error != CSS_OK) {
+		css__stylesheet_style_destroy(style);
+		return error;
+	}
+
+	return CSS_OK;
+}
 
 css_error parseProperty(css_language *c, const css_token *property,
 		const parserutils_vector *vector, int32_t *ctx, css_rule *rule)
@@ -1851,6 +3176,14 @@ css_error parseProperty(css_language *c, const css_token *property,
 	uint8_t flags = 0;
 	css_style *style = NULL;
 	const css_token *token;
+
+	/* A custom property (`--name`) has no grammar: keep its value as
+	 * tokens for whatever var() eventually substitutes it into. */
+	if (property->idata != NULL &&
+			lwc_string_length(property->idata) > 2 &&
+			strncmp(lwc_string_data(property->idata), "--", 2) == 0)
+		return css__parse_custom_property(c, property, vector, ctx,
+				rule);
 
 	/* Find property index */
 	/** \todo improve on this linear search */
@@ -1863,6 +3196,21 @@ css_error parseProperty(css_language *c, const css_token *property,
 	}
 	if (i == LAST_PROP + 1)
 		return CSS_INVALID;
+
+	/* CSS Animations 1, §3: a keyframe block ignores the animation
+	 * longhands (an animation cannot redefine itself as it runs), and the
+	 * `animation` shorthand with them. animation-timing-function is the
+	 * one exception the spec makes, and it is not a property here. */
+	if (rule != NULL && rule->type == CSS_RULE_KEYFRAME &&
+			i >= ANIMATION && i <= ANIMATION_PLAY_STATE)
+		return CSS_INVALID;
+
+	/* A value that references var() cannot be parsed here: what it means
+	 * depends on the element the declaration lands on. Keep the tokens
+	 * and let the cascade substitute and parse them per element. */
+	if (css__custom_value_has_var(vector, *ctx))
+		return css__parse_pending_property(c, (uint16_t) i, vector,
+				ctx, rule);
 
 	/* Get handler */
 	handler = property_handlers[i - FIRST_PROP];
@@ -1898,8 +3246,12 @@ css_error parseProperty(css_language *c, const css_token *property,
 		return CSS_INVALID;
 	}
 
-	/* If it's important, then mark the style appropriately */
-	if (flags != 0)
+	/* If it's important, then mark the style appropriately.
+	 *
+	 * Not inside a keyframe block: CSS Animations 1, §3 says `!important`
+	 * there is ignored, and letting it through would put the declaration
+	 * above the important author rules the animation is meant to lose to. */
+	if (flags != 0 && (rule == NULL || rule->type != CSS_RULE_KEYFRAME))
 		css__make_style_important(style);
 
 	/* Append style to rule */

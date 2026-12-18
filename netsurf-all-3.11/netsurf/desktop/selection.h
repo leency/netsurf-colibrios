@@ -38,6 +38,21 @@ struct content;
  */
 bool selection_active(struct selection *s);
 
+/**
+ * Get the byte range the selection covers.
+ *
+ * The offsets are into the content's textual representation, the same space
+ * box->byte_offset lives in, so a caller can find the boxes -- and through
+ * them the DOM nodes -- the selection starts and ends in. window.getSelection()
+ * is built on this.
+ *
+ * \param s      selection object
+ * \param start  receives the start offset, in bytes
+ * \param end    receives the end offset, in bytes
+ * \return true iff there is a selection, in which case the offsets are set
+ */
+bool selection_get_range(struct selection *s, unsigned *start, unsigned *end);
+
 bool selection_dragging(struct selection *s);
 
 bool selection_dragging_start(struct selection *s);

@@ -1,0 +1,218 @@
+/* HTML area element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLAreaElement(struct dom_html_element *html_area_element::html_element);
+
+getter HTMLAreaElement::alt();
+setter HTMLAreaElement::alt();
+
+getter HTMLAreaElement::coords();
+setter HTMLAreaElement::coords();
+
+getter HTMLAreaElement::noHref();
+setter HTMLAreaElement::noHref();
+
+getter HTMLAreaElement::shape();
+setter HTMLAreaElement::shape();
+
+getter HTMLAreaElement::target();
+setter HTMLAreaElement::target();
+
+/* ---- URLUtils -------------------------------------------------------------
+ *
+ * <area> decomposes its href exactly as <a> does -- html.idl gives both the
+ * same mixin -- so both sides go through the shared nsk_hrefel_* helpers.
+ * An image map's hotspots are read by the same click handlers that read
+ * links, and area.href being undefined broke them the same way.
+ */
+getter HTMLAreaElement::href()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HREF);
+%}
+
+setter HTMLAreaElement::href()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HREF, val);
+%}
+
+getter HTMLAreaElement::origin()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_ORIGIN);
+%}
+
+getter HTMLAreaElement::protocol()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PROTOCOL);
+%}
+
+setter HTMLAreaElement::protocol()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PROTOCOL, val);
+%}
+
+getter HTMLAreaElement::username()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_USERNAME);
+%}
+
+setter HTMLAreaElement::username()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_USERNAME, val);
+%}
+
+getter HTMLAreaElement::password()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PASSWORD);
+%}
+
+setter HTMLAreaElement::password()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PASSWORD, val);
+%}
+
+getter HTMLAreaElement::host()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HOST);
+%}
+
+setter HTMLAreaElement::host()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HOST, val);
+%}
+
+getter HTMLAreaElement::hostname()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HOSTNAME);
+%}
+
+setter HTMLAreaElement::hostname()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HOSTNAME, val);
+%}
+
+getter HTMLAreaElement::port()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PORT);
+%}
+
+setter HTMLAreaElement::port()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PORT, val);
+%}
+
+getter HTMLAreaElement::pathname()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PATHNAME);
+%}
+
+setter HTMLAreaElement::pathname()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_PATHNAME, val);
+%}
+
+getter HTMLAreaElement::search()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_SEARCH);
+%}
+
+setter HTMLAreaElement::search()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_SEARCH, val);
+%}
+
+getter HTMLAreaElement::hash()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HASH);
+%}
+
+setter HTMLAreaElement::hash()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HASH, val);
+%}
+
+
+getter HTMLAreaElement::relList()
+%{
+	return nsk_token_list(ctx, this_val, ((node_private_t *)priv)->node, corestring_dom_rel);
+%}
+
+getter HTMLAreaElement::rel()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_rel);
+%}
+
+setter HTMLAreaElement::rel()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_rel, val);
+%}
+
+getter HTMLAreaElement::type()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_type);
+%}
+
+setter HTMLAreaElement::type()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_type, val);
+%}
+
+getter HTMLAreaElement::hreflang()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_hreflang);
+%}
+
+setter HTMLAreaElement::hreflang()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_hreflang, val);
+%}
+
+getter HTMLAreaElement::download()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_download);
+%}
+
+setter HTMLAreaElement::download()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_download, val);
+%}
+
+
+getter HTMLAreaElement::ping()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_ping);
+%}
+
+setter HTMLAreaElement::ping()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_ping, val);
+%}

@@ -249,22 +249,18 @@ static css_error node_has_class(void *pw, void *n,
 {
 	node *node = n;
 	uint32_t i;
-	line_ctx *ctx = pw;
 
-	for (i = 0; i < node->n_attrs; i++) {
-		bool amatch = false;
-		assert(lwc_string_caseless_isequal(
-				node->attrs[i].name, ctx->attr_class,
-				&amatch) == lwc_error_ok);
-		if (amatch == true)
+	(void) pw;
+
+	/* Classes are case-sensitive in HTML; the list is what the class
+	 * attribute was split into when the tree was read. */
+	*match = false;
+	for (i = 0; i < node->n_classes; i++) {
+		if (name == node->classes[i]) {
+			*match = true;
 			break;
+		}
 	}
-
-	/* Classes are case-sensitive in HTML */
-	if (i != node->n_attrs && name == node->attrs[i].value)
-		*match = true;
-	else
-		*match = false;
 
 	return CSS_OK;
 }
@@ -1191,10 +1187,16 @@ static void css__parse_tree_data(line_ctx *ctx, const char *data, size_t len)
 
 		value = p;
 
-		while (p < end && isspace(*p) == false) {
+		/* To the end of the line, less trailing whitespace: a class
+		 * attribute is a space-separated list (`class=a b`), and
+		 * stopping at the first space made it impossible to write a
+		 * multi-class element. */
+		while (p < end) {
 			valuelen++;
 			p++;
 		}
+		while (valuelen > 0 && isspace((unsigned char) value[valuelen - 1]))
+			valuelen--;
 	} else if (p < end && *p == '*') {
 		/* Element is target node */
 		target = true;
@@ -1262,13 +1264,33 @@ static void css__parse_tree_data(line_ctx *ctx, const char *data, size_t len)
 				n->attrs[n->n_attrs].name,
 				ctx->attr_class, &amatch) == lwc_error_ok);
 		if (amatch == true) {
-			n->classes = realloc(NULL, sizeof(lwc_string **));
-			assert(n->classes != NULL);
+			/* Space-separated, like the HTML attribute: `class=a b`
+			 * is two classes. It used to be one class named "a b",
+			 * which no selector can spell, so a multi-class element
+			 * -- the shape every `:is(.a, .b)` / `.a.b` case needs
+			 * -- could not be tested at all. */
+			const char *p = value, *end = value + valuelen;
 
-			n->classes[0] = lwc_string_ref(
-					n->attrs[n->n_attrs].
-					value);
-			n->n_classes = 1;
+			n->n_classes = 0;
+			n->classes = NULL;
+			while (p < end) {
+				const char *s;
+
+				while (p < end && isspace((unsigned char) *p))
+					p++;
+				s = p;
+				while (p < end && !isspace((unsigned char) *p))
+					p++;
+				if (p == s)
+					break;
+				n->classes = realloc(n->classes,
+						(n->n_classes + 1) *
+						sizeof(lwc_string *));
+				assert(n->classes != NULL);
+				lwc_intern_string(s, p - s,
+						&n->classes[n->n_classes]);
+				n->n_classes++;
+			}
 		}
 
 		n->n_attrs++;

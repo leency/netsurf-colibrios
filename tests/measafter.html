@@ -1,0 +1,116 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>measure after write, same tick</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; }
+#wrapA, #wrapB { position: relative; width: 900px; height: 12px;
+	overflow: hidden; background: #f6f6f6; margin: 8px 0; }
+.probe { display: block; width: 10px; height: 10px; background: #bbb; }
+table { border-collapse: collapse; margin: 6px 0 18px; }
+td { padding: 2px 10px; border-bottom: 1px solid #eee; font-family: monospace; }
+td.v { text-align: right; }
+tr.bad td { background: #fdd; }
+tr.hdr td { background: #f4f4f4; font-family: sans-serif; font-weight: bold; }
+h2 { font-size: 15px; margin: 22px 0 6px; }
+.sum { font-weight: bold; font-size: 16px; }
+</style>
+
+<p><code>el.style.marginLeft = x</code> followed by a read of the same
+element in the SAME synchronous run. One probe, reused: the whole question is
+whether the second write is visible to the second read.</p>
+
+<p>Run twice, because this port has two very different regimes. <b>During the
+parse</b> there is no layout at all — the provisional one is refused from
+under the tokeniser — so <code>getComputedStyle</code> is answered by an
+on-demand selection and <code>offsetLeft</code> by a synthesised rect whose
+offset is 0 by construction. <b>After load</b> the element has a real box and
+the write goes through a re-box.</p>
+
+<h2>During parse (no layout yet)</h2>
+<div class="sum" id="sumA">running...</div>
+<div id="wrapA"><span class="probe" id="probeA"></span></div>
+<table id="tA"></table>
+
+<h2>After load (real boxes)</h2>
+<div class="sum" id="sumB">waiting for load...</div>
+<div id="wrapB"><span class="probe" id="probeB"></span></div>
+<table id="tB"></table>
+
+<script>
+/* 33 margins, all whole pixels, no two the same and none equal to the first
+ * -- a cache answering from the first write is then visible on every later
+ * row rather than on some of them. */
+var MARGINS = [70, 12, 133, 5, 210, 47, 96, 3, 158, 24, 181, 61, 8, 127, 39,
+	       204, 15, 88, 172, 52, 111, 29, 195, 7, 143, 66, 18, 230, 101,
+	       35, 164, 79, 121];
+
+function row(table, cls, label, got, want) {
+	var tr = table.insertRow(-1);
+
+	tr.className = cls;
+	tr.insertCell(-1).textContent = label;
+	tr.insertCell(-1).textContent = got;
+	tr.cells[1].className = 'v';
+	tr.insertCell(-1).textContent = (cls === 'ok') ? '' : 'want ' + want;
+}
+
+function head(table, text) {
+	var tr = table.insertRow(-1);
+
+	tr.className = 'hdr';
+	tr.insertCell(-1).textContent = text;
+	tr.cells[0].colSpan = 3;
+}
+
+/* One pass over MARGINS on one reused element.
+ *
+ * `geom` says whether offsetLeft is expected to follow. It cannot before the
+ * first layout: nsk_parse_time_style_rect() answers an in-flow element 0,0 on
+ * purpose, because the offset is a layout product and there is no layout.
+ * Reported either way, so a run says which regime it was in. */
+function pass(probe, table, sumEl, geom) {
+	var pass_n = 0, fail_n = 0, i, want, got, off;
+
+	head(table, 'getComputedStyle(probe).marginLeft after the write');
+	for (i = 0; i < MARGINS.length; i++) {
+		want = MARGINS[i];
+		probe.style.marginLeft = want + 'px';
+		got = parseFloat(getComputedStyle(probe).marginLeft);
+
+		if (got === want) pass_n++; else fail_n++;
+		row(table, got === want ? 'ok' : 'bad',
+		    'marginLeft = ' + want + 'px', got + 'px', want + 'px');
+	}
+
+	head(table, 'probe.offsetLeft after the write' +
+		    (geom ? '' : ' (0 expected: no layout yet)'));
+	for (i = 0; i < MARGINS.length; i += 8) {
+		want = MARGINS[i];
+		probe.style.marginLeft = want + 'px';
+		off = probe.offsetLeft;
+
+		if (geom) {
+			if (off === want) pass_n++; else fail_n++;
+			row(table, off === want ? 'ok' : 'bad',
+			    'marginLeft = ' + want + 'px', off, want);
+		} else {
+			if (off === 0) pass_n++; else fail_n++;
+			row(table, off === 0 ? 'ok' : 'bad',
+			    'marginLeft = ' + want + 'px', off, 0);
+		}
+	}
+
+	sumEl.textContent = fail_n === 0 ?
+		('PASS  ' + pass_n + '/' + (pass_n + fail_n)) :
+		('FAIL  ' + fail_n + ' of ' + (pass_n + fail_n) + ' wrong');
+	sumEl.style.color = fail_n === 0 ? '#070' : '#a00';
+}
+
+pass(document.getElementById('probeA'), document.getElementById('tA'),
+     document.getElementById('sumA'), false);
+
+window.addEventListener('load', function () {
+	pass(document.getElementById('probeB'), document.getElementById('tB'),
+	     document.getElementById('sumB'), true);
+});
+</script>

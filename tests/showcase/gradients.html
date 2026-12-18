@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>linear-gradient test</title>
+<style>
+body { font-family: sans-serif; margin: 12px; background: #ffffff; color: #111; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+h2 { font-size: 14px; margin: 18px 0 6px; color: #333; }
+.row { display: block; margin-bottom: 10px; }
+.box {
+	display: inline-block;
+	width: 200px;
+	height: 70px;
+	margin: 4px 8px 4px 0;
+	border: 1px solid #999;
+	vertical-align: top;
+	color: #fff;
+	font-size: 12px;
+	line-height: 70px;
+	text-align: center;
+	text-shadow: 0 1px 1px rgba(0,0,0,.4);
+}
+.tall { height: 160px; line-height: 160px; }
+.wide { width: 420px; }
+.dark { color: #fff; }
+.light { color: #222; text-shadow: none; }
+
+/* 1. the two examples from the request */
+.ex1 { background: linear-gradient(to bottom, #96A5C4, #606F8E) !important; }
+.ex2 {
+	background: linear-gradient(to bottom, #FBFBFB 0, #E7E7E7 1px, #C4C4C4 100%) !important;
+	color: #333; text-shadow: none;
+}
+
+/* 2. directions */
+.d-bottom { background: linear-gradient(to bottom, #ff7e5f, #feb47b); }
+.d-top    { background: linear-gradient(to top,    #ff7e5f, #feb47b); }
+.d-right  { background: linear-gradient(to right,  #43cea2, #185a9d); }
+.d-left   { background: linear-gradient(to left,   #43cea2, #185a9d); }
+
+/* 3. angles (axis-aligned multiples of 90deg) */
+.a180 { background: linear-gradient(180deg, #667eea, #764ba2); }
+.a90  { background: linear-gradient(90deg,  #667eea, #764ba2); }
+.a0   { background: linear-gradient(0deg,   #f7971e, #ffd200); color:#333; text-shadow:none; }
+.aturn { background: linear-gradient(0.5turn, #11998e, #38ef7d); }
+
+/* 4. default direction (implicit to bottom) */
+.defdir { background: linear-gradient(#c94b4b, #4b134f); }
+
+/* 5. multi-stop */
+.rainbow {
+	background: linear-gradient(to right,
+		#e81416, #ffa500, #faeb36, #79c314, #487de7, #4b369d, #70369d);
+}
+.threeway { background: linear-gradient(to bottom, #2193b0, #6dd5ed, #2193b0); }
+
+/* 6. positioned stops (hard bands) */
+.bands {
+	background: linear-gradient(to bottom,
+		#e74c3c 0%, #e74c3c 33%, #f1c40f 33%, #f1c40f 66%, #2ecc71 66%);
+}
+
+/* 7. rgba translucent stops over a coloured box (tests pre-blend) */
+.translu {
+	background-color: #204080;
+	background: linear-gradient(to bottom, rgba(255,255,255,.85), rgba(255,255,255,0));
+	background-color: #204080;
+}
+.translu2 {
+	background: linear-gradient(to right, rgba(0,0,0,.6), rgba(0,0,0,0));
+	background-color: #d35400;
+}
+
+/* 8. hex-with-alpha */
+.hexa { background: linear-gradient(to bottom, #ffffffcc, #33333333); background-color:#0a7; }
+
+/* 9. rgb() integer form */
+.rgbfn { background: linear-gradient(to right, rgb(255,0,128), rgb(0,128,255)); }
+
+/* 10. tall vertical to show smoothness */
+.smooth { background: linear-gradient(to bottom, #000428, #004e92); }
+
+/* 11. gradient on a button-like inline element */
+.btn {
+	display: inline-block;
+	padding: 8px 18px;
+	border: 1px solid #2c5;
+	border-radius: 4px;
+	color: #fff;
+	background: linear-gradient(to bottom, #7ed56f, #28b485);
+	font-size: 13px;
+	text-shadow: 0 1px 1px rgba(0,0,0,.3);
+}
+
+/* 12. unsupported (diagonal) -> should be dropped, box uses fallback colour */
+.diag {
+	background-color: #888;
+	background: linear-gradient(135deg, #ff0000, #0000ff);
+	background-color: #888;
+}
+</style>
+</head>
+<body>
+<h1>NetSurf linear-gradient() test</h1>
+
+<h2>1. The two requested gradients</h2>
+<div class="row">
+	<span class="box ex1">to bottom, 2 stops</span>
+	<span class="box ex2">FBFBFB 0, E7E7E7 1px, C4C4C4 100%</span>
+</div>
+
+<h2>2. Directions</h2>
+<div class="row">
+	<span class="box d-bottom">to bottom</span>
+	<span class="box d-top">to top</span>
+	<span class="box d-right">to right</span>
+	<span class="box d-left">to left</span>
+</div>
+
+<h2>3. Angles (0 / 90 / 180 / 0.5turn)</h2>
+<div class="row">
+	<span class="box a180">180deg</span>
+	<span class="box a90">90deg</span>
+	<span class="box a0">0deg</span>
+	<span class="box aturn">0.5turn</span>
+</div>
+
+<h2>4. Implicit direction &amp; multi-stop</h2>
+<div class="row">
+	<span class="box defdir">no direction</span>
+	<span class="box threeway">3 stops mirror</span>
+	<span class="box wide rainbow">7-stop rainbow</span>
+</div>
+
+<h2>5. Positioned hard bands</h2>
+<div class="row">
+	<span class="box tall bands">33% / 66% bands</span>
+	<span class="box tall smooth">smooth 160px tall</span>
+</div>
+
+<h2>6. Translucent (rgba / hex-alpha) &mdash; pre-blend over base colour</h2>
+<div class="row">
+	<span class="box translu">rgba white fade</span>
+	<span class="box translu2 light">rgba black fade</span>
+	<span class="box hexa">#ffffffcc..#33333333</span>
+	<span class="box rgbfn">rgb() ints</span>
+</div>
+
+<h2>7. Button-like element</h2>
+<div class="row">
+	<span class="btn">Gradient button</span>
+</div>
+
+<h2>8. Unsupported diagonal (should fall back to grey)</h2>
+<div class="row">
+	<span class="box diag">135deg diag</span>
+</div>
+
+</body>
+</html>

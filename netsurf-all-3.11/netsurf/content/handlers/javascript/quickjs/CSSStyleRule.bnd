@@ -1,0 +1,101 @@
+/* CSSStyleRule binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * The style rule adds a selector and a declaration block to CSSRule.
+ * Everything else -- the text, the type, the owning sheet -- comes from the
+ * base class, which is index-backed, so this class holds no state of its own.
+ */
+
+prologue CSSStyleRule()
+%{
+#include <string.h>
+#include <stdlib.h>
+
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSStyleRule(struct dom_node *node, unsigned int index);
+
+getter CSSStyleRule::selectorText()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0;
+	JSValue ret;
+
+	if (!kos_css_rule_range(priv->parent.parent.node, priv->parent.parent.index,
+				&txt, &rs, &re)) {
+		return JS_NewString(ctx, "");
+	}
+	ret = JS_NewStringLen(ctx, dom_string_data(txt) + rs,
+			      kos_css_rule_prelude(dom_string_data(txt) + rs,
+						   re - rs));
+	dom_string_unref(txt);
+	return ret;
+%}
+
+/* Rewriting the selector keeps the block: `rule.selectorText = ".a, .b"` is
+ * how a script retargets a rule it built earlier, and losing the
+ * declarations would make that a delete. */
+setter CSSStyleRule::selectorText()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, blockoff = 0, blocklen, sellen = 0;
+	const char *sel, *rule;
+	char *buf;
+
+	sel = JS_ToCStringLen(ctx, &sellen, val);
+	if (sel == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (!kos_css_rule_range(priv->parent.parent.node, priv->parent.parent.index,
+				&txt, &rs, &re)) {
+		JS_FreeCString(ctx, sel);
+		return JS_UNDEFINED;
+	}
+
+	rule = dom_string_data(txt) + rs;
+	blocklen = kos_css_rule_body(rule, re - rs, &blockoff);
+
+	buf = malloc(sellen + blocklen + 4);
+	if (buf != NULL) {
+		size_t used;
+
+		memcpy(buf, sel, sellen);
+		used = sellen;
+		buf[used++] = '{';
+		memcpy(buf + used, rule + blockoff, blocklen);
+		used += blocklen;
+		buf[used++] = '}';
+		dom_string_unref(txt);
+		txt = NULL;
+		kos_css_rule_set(priv->parent.parent.node, priv->parent.parent.index,
+				 buf, used);
+		free(buf);
+	}
+	if (txt != NULL) {
+		dom_string_unref(txt);
+	}
+	JS_FreeCString(ctx, sel);
+	return JS_UNDEFINED;
+%}
+
+/* The declaration block, as a real CSSStyleDeclaration bound to this rule.
+ *
+ * CSSStyleDeclaration already models "a run of `name: value;` text with an
+ * owner to notify"; the only difference from element.style is where the text
+ * lives, so the rule index is passed to it and everything else -- the
+ * property gate, the named accessors the polyfill defines, cssText -- works
+ * unchanged. Without this `rule.style.color` was undefined, which is the one
+ * property a stylesheet walker always reads. */
+getter CSSStyleRule::style()
+%{
+	if (priv->parent.parent.node == NULL) {
+		return JS_NULL;
+	}
+	return nsq_css_style_declaration___new(ctx, priv->parent.parent.node,
+					       (int)priv->parent.parent.index);
+%}

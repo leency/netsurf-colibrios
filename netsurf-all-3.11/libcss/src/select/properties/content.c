@@ -14,6 +14,32 @@
 #include "select/properties/properties.h"
 #include "select/properties/helpers.h"
 
+/**
+ * Convert the bytecode list-style-type of a counter()/counters() style
+ * argument to the public css_list_style_type_e a client can act on.
+ *
+ * The two enumerations list the same styles in the same order; the public one
+ * reserves 0 for INHERIT and is therefore offset by one. The static assertions
+ * below turn a divergence in either enumeration into a build failure rather
+ * than silently renumbering every counter style.
+ */
+static uint8_t content_counter_style(uint32_t bytecode_value)
+{
+	typedef char counter_style_enums_agree[
+		(LIST_STYLE_TYPE_DISC + 1 == CSS_LIST_STYLE_TYPE_DISC &&
+		 LIST_STYLE_TYPE_DECIMAL_LEADING_ZERO + 1 ==
+			CSS_LIST_STYLE_TYPE_DECIMAL_LEADING_ZERO &&
+		 LIST_STYLE_TYPE_NONE + 1 == CSS_LIST_STYLE_TYPE_NONE &&
+		 LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL + 1 ==
+			CSS_LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL) ? 1 : -1];
+	(void) sizeof(counter_style_enums_agree);
+
+	if (bytecode_value > LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL)
+		return CSS_LIST_STYLE_TYPE_DECIMAL;
+
+	return (uint8_t) (bytecode_value + 1);
+}
+
 css_error css__cascade_content(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
@@ -58,7 +84,7 @@ css_error css__cascade_content(uint32_t opv, css_style *style,
 					content[n_contents].type =
 						CSS_COMPUTED_CONTENT_COUNTER;
 					content[n_contents].data.counter.name = he;
-					content[n_contents].data.counter.style = v >> CONTENT_COUNTER_STYLE_SHIFT;
+					content[n_contents].data.counter.style = content_counter_style(v >> CONTENT_COUNTER_STYLE_SHIFT);
 					break;
 				case CONTENT_COUNTERS:
 				{
@@ -73,7 +99,7 @@ css_error css__cascade_content(uint32_t opv, css_style *style,
 						CSS_COMPUTED_CONTENT_COUNTERS;
 					content[n_contents].data.counters.name = he;
 					content[n_contents].data.counters.sep = sep;
-					content[n_contents].data.counters.style = v >> CONTENT_COUNTERS_STYLE_SHIFT;
+					content[n_contents].data.counters.style = content_counter_style(v >> CONTENT_COUNTERS_STYLE_SHIFT);
 				}
 					break;
 				case CONTENT_URI:

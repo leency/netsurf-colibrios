@@ -6,6 +6,6 @@
 # Released under the MIT License (see COPYING file)
 
 # Sources
-DIR_SOURCES := stylesheet.c
+DIR_SOURCES := stylesheet.c customprop.c calc.c query.c gradient.c shadow.c
 
 include $(NSBUILD)/Makefile.subdir

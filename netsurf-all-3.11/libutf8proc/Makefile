@@ -6,7 +6,7 @@
 
 # Component settings
 COMPONENT := utf8proc
-COMPONENT_VERSION := 2.4.0-1
+COMPONENT_VERSION := 2.11.3-1
 # Default to a static library
 COMPONENT_TYPE ?= lib-static
 

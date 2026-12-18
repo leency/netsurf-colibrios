@@ -51,16 +51,79 @@ static inline hubbub_error process_input_in_table(
 	for (i = 0; i < token->data.tag.n_attributes; i++) {
 		hubbub_attribute *attr = &token->data.tag.attributes[i];
 
+		/* It is `type="hidden"` that keeps an input inside the table;
+		 * any OTHER attribute with the value "hidden" -- name, class,
+		 * id -- is beside the point, and matching those inserted the
+		 * element once per matching attribute. */
+		if (!hubbub_string_match_ci(attr->name.ptr, attr->name.len,
+				(uint8_t *) "type", SLEN("type"))) {
+			continue;
+		}
+
 		if (!hubbub_string_match_ci(attr->value.ptr, attr->value.len,
 				(uint8_t *) "hidden", SLEN("hidden"))) {
 			continue;
 		}
 
 		/** \todo parse error */
-		err = insert_element(treebuilder, &token->data.tag, true);
+		/* Insert without pushing: <input> is void, and leaving it on
+		 * the stack made it the current node for everything that
+		 * followed. */
+		err = insert_element(treebuilder, &token->data.tag, false);
+		break;
 	}
 
 	return err;
+}
+
+
+/**
+ * Process a form start tag in the "in table" insertion mode.
+ *
+ * A <form> between a table's rows is NOT foster parented: it goes into the
+ * table itself and is popped straight back off, leaving only the form element
+ * pointer behind. Falling through to "anything else" instead moved it out in
+ * front of the table, and with it every control the page had put inside.
+ */
+static inline hubbub_error process_form_in_table(
+		hubbub_treebuilder *treebuilder,
+		const hubbub_token *token)
+{
+	hubbub_ns ns;
+	element_type otype;
+	void *node;
+	hubbub_error err;
+
+	/** \todo parse error */
+
+	if (treebuilder->context.form_element != NULL) {
+		/* Only one form pointer, so this one is ignored entirely. */
+		return HUBBUB_OK;
+	}
+
+	err = insert_element(treebuilder, &token->data.tag, true);
+	if (err != HUBBUB_OK) {
+		return err;
+	}
+
+	treebuilder->tree_handler->ref_node(
+			treebuilder->tree_handler->ctx,
+			treebuilder->context.element_stack[
+				treebuilder->context.current_node].node);
+
+	treebuilder->context.form_element =
+			treebuilder->context.element_stack[
+				treebuilder->context.current_node].node;
+
+	err = element_stack_pop(treebuilder, &ns, &otype, &node);
+	if (err != HUBBUB_OK) {
+		return err;
+	}
+
+	treebuilder->tree_handler->unref_node(
+			treebuilder->tree_handler->ctx, node);
+
+	return HUBBUB_OK;
 }
 
 
@@ -193,16 +256,24 @@ hubbub_error handle_in_table(hubbub_treebuilder *treebuilder,
 		} else if (type == TABLE) {
 			/** \todo parse error */
 
-			/* This should match "</table>" handling */
-			element_stack_pop_until(treebuilder, TABLE);
+			/* This should match "</table>" handling: the token is
+			 * IGNORED when there is no table in table scope. The
+			 * check was the missing half of the fragment case
+			 * below -- see element_stack_pop_until(). */
+			if (element_in_scope(treebuilder, TABLE, true) != 0) {
+				element_stack_pop_until(treebuilder, TABLE);
 
-			reset_insertion_mode(treebuilder);
+				reset_insertion_mode(treebuilder);
 
-			err = HUBBUB_REPROCESS;
+				err = HUBBUB_REPROCESS;
+			}
 		} else if (!tainted && (type == STYLE || type == SCRIPT)) {
 			err = handle_in_head(treebuilder, token);
 		} else if (!tainted && type == INPUT) {
 			err = process_input_in_table(treebuilder, token);
+			handled = (err == HUBBUB_OK);
+		} else if (!tainted && type == FORM) {
+			err = process_form_in_table(treebuilder, token);
 			handled = (err == HUBBUB_OK);
 		} else {
 			handled = false;
@@ -215,11 +286,18 @@ hubbub_error handle_in_table(hubbub_treebuilder *treebuilder,
 				&token->data.tag.name);
 
 		if (type == TABLE) {
-			/** \todo fragment case */
+			/* The fragment case, which the spec states as "if the
+			 * stack of open elements does not have a table element
+			 * in table scope, ignore the token". A fragment parsed
+			 * with a table-ish context element gets IN_TABLE mode
+			 * with nothing but the root on the stack, so this is
+			 * not a hypothetical: `el.innerHTML` of markup holding
+			 * a </table> is the whole of it. */
+			if (element_in_scope(treebuilder, TABLE, true) != 0) {
+				element_stack_pop_until(treebuilder, TABLE);
 
-			element_stack_pop_until(treebuilder, TABLE);
-
-			reset_insertion_mode(treebuilder);
+				reset_insertion_mode(treebuilder);
+			}
 		} else if (type == BODY || type == CAPTION || type == COL ||
 				type == COLGROUP || type == HTML ||
 				type == TBODY || type == TD || type == TFOOT ||

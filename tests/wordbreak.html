@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>word-break / line-break</title>
+<style>
+body { font: 14px sans-serif; margin: 16px; }
+#summary { font-size: 20px; font-weight: bold; padding: 8px 12px;
+           margin-bottom: 12px; }
+.ok { background: #cfc; }
+.bad { background: #fcc; }
+h2 { font-size: 14px; margin: 16px 0 4px; }
+/* A column narrow enough that the token below cannot fit on one line, but
+ * wide enough for several characters -- the whole question is whether the
+ * break may fall inside the token. */
+.col { width: 90px; border: 2px solid #46c; padding: 4px; margin-bottom: 6px;
+       background: #eef; }
+.ba  { word-break: break-all; }
+.la  { line-break: anywhere; }
+.ka  { word-break: keep-all; }
+.ow  { overflow-wrap: break-word; }
+/* Shrink-to-fit, to check the minimum content width. The float sits inside
+ * a 40px wrapper, so its available width is 40px: with `normal` breaking
+ * its minimum is the whole token and the float overflows the wrapper; with
+ * `break-all` the minimum is one character, so the float fits. No max-width
+ * anywhere -- an earlier version capped both floats at the same max-width,
+ * which made the comparison pass regardless of what the engine did. */
+.fitwrap { width: 40px; }
+.fit { float: left; clear: both; border: 2px solid #c64; padding: 2px;
+       background: #fee; }
+table { border-collapse: collapse; font-size: 12px; margin-top: 12px; }
+th, td { border: 1px solid #bbb; padding: 2px 6px; text-align: left; }
+td.y { background: #dfd; }
+td.n { background: #fdd; }
+</style>
+
+<div id="summary">running...</div>
+
+<h2>normal (baseline: must NOT break inside the word)</h2>
+<div class="col" id="c-normal">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</div>
+
+<h2>word-break: break-all</h2>
+<div class="col ba" id="c-breakall">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</div>
+
+<h2>line-break: anywhere</h2>
+<div class="col la" id="c-anywhere">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</div>
+
+<h2>word-break: keep-all (Latin: same as normal)</h2>
+<div class="col ka" id="c-keepall">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</div>
+
+<h2>inherited into a child</h2>
+<div class="col ba" id="c-inherit-parent"><span id="c-inherit">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</span></div>
+
+<h2>break-all is not overflow-wrap: a short-ish token mid-sentence</h2>
+<div class="col ow" id="c-ow">xx AAAAAAAAAAAAAAAA</div>
+<div class="col ba" id="c-ba2">xx AAAAAAAAAAAAAAAA</div>
+
+<h2>shrink-to-fit minimum width</h2>
+<div class="fitwrap"><div class="fit" id="f-normal">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</div></div>
+<div class="fitwrap"><div class="fit ba" id="f-breakall">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</div></div>
+<div style="clear:both"></div>
+
+<table id="results">
+<tr><th>check</th><th>measured</th><th>expected</th><th></th></tr>
+</table>
+
+<script>
+/* NetSurf defers layout, so everything is measured in onload -- a parse-time
+ * offsetHeight reads 0. Heights are compared against the single-line box
+ * rather than against pixel constants: the font here is not the font there. */
+window.onload = function () {
+  var table = document.getElementById('results');
+  var pass = 0, fail = 0, failed = [];
+
+  function h(id) { return document.getElementById(id).offsetHeight; }
+  function w(id) { return document.getElementById(id).offsetWidth; }
+
+  function check(name, got, want, ok) {
+    var row = table.insertRow(-1);
+    row.insertCell(-1).textContent = name;
+    row.insertCell(-1).textContent = got;
+    row.insertCell(-1).textContent = want;
+    var td = row.insertCell(-1);
+    td.className = ok ? 'y' : 'n';
+    td.textContent = ok ? 'PASS' : 'FAIL';
+    if (ok) { pass++; } else { fail++; failed.push(name); }
+  }
+
+  var one = h('c-normal');
+
+  /* The baseline itself has to be one line: if `normal` already wrapped the
+   * token, every comparison below is meaningless. */
+  check('normal stays on one line', one + 'px', 'single line', one > 0 && one < 40);
+
+  check('break-all wraps', h('c-breakall') + 'px', '> ' + one + 'px',
+        h('c-breakall') > one);
+  check('line-break:anywhere wraps', h('c-anywhere') + 'px', '> ' + one + 'px',
+        h('c-anywhere') > one);
+  check('keep-all does not wrap Latin', h('c-keepall') + 'px', one + 'px',
+        h('c-keepall') === one);
+  check('inherits to child', h('c-inherit-parent') + 'px', '> ' + one + 'px',
+        h('c-inherit-parent') > one);
+
+  /* The distinguishing case. `xx AAAA...` : overflow-wrap moves the long
+   * token to a line of its own and only splits it if it STILL does not fit;
+   * break-all fills the first line with as much of it as fits. So break-all
+   * is never taller, and the first line is fuller. */
+  check('break-all no taller than overflow-wrap',
+        h('c-ba2') + 'px', '<= ' + h('c-ow') + 'px', h('c-ba2') <= h('c-ow'));
+
+  /* Shrink-to-fit: the wrapper offers 40px. The normal float's minimum is
+   * the whole token, so it must overflow the wrapper; the break-all float's
+   * minimum is one character, so it must fit. Both sides are asserted --
+   * comparing the two to each other passes vacuously when neither works. */
+  check('normal float floors at the token',
+        w('f-normal') + 'px', '> 150px', w('f-normal') > 150);
+  check('break-all float fits its 40px wrapper',
+        w('f-breakall') + 'px', '<= 48px', w('f-breakall') <= 48);
+
+  /* Whatever it does, it must not spill: the text may not be wider than the
+   * column that contains it. */
+  check('break-all does not overflow its column',
+        document.getElementById('c-breakall').scrollWidth + 'px',
+        '<= ' + w('c-breakall') + 'px',
+        document.getElementById('c-breakall').scrollWidth <= w('c-breakall') + 1);
+
+  var s = document.getElementById('summary');
+  s.className = fail === 0 ? 'ok' : 'bad';
+  s.textContent = fail === 0 ? ('PASS ' + pass + '/' + (pass + fail)) :
+                               ('FAIL ' + fail + ': ' + failed.join('; '));
+  console.log('wordbreak: pass=' + pass + ' fail=' + fail +
+              (failed.length ? ' [' + failed.join(' | ') + ']' : ''));
+};
+</script>

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>varfix</title>
+<style>
+:root{--a:#ff0000;--color-x:var(--colorsX,#00cc00)}
+.direct{background-color:var(--a)}
+.fallback{background-color:var(--color-x)}
+.chain{background-color:var(--color-y)}
+.plain{background-color:#0000ff}
+div{width:200px;height:40px;margin:4px}
+</style>
+<style>
+:root{--colorsX:#02282c;--color-y:var(--colorsX,#999999)}
+</style>
+</head>
+<body>
+<div class="direct">direct var</div>
+<div class="fallback">var with fallback, token in 2nd sheet</div>
+<div class="chain">var chained across sheets</div>
+<div class="plain">plain colour (control)</div>
+</body>
+</html>

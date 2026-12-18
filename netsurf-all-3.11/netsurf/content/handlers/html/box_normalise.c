@@ -26,6 +26,7 @@
 
 #include <assert.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "utils/log.h"
@@ -178,6 +179,7 @@ box_normalise_table_row(struct box *row,
 			cell = child;
 			break;
 		case BOX_FLEX:
+		case BOX_GRID:
 		case BOX_BLOCK:
 		case BOX_INLINE_CONTAINER:
 		case BOX_TABLE:
@@ -213,6 +215,7 @@ box_normalise_table_row(struct box *row,
 
 			while (child != NULL && (
 					child->type == BOX_FLEX ||
+					child->type == BOX_GRID ||
 					child->type == BOX_BLOCK ||
 					child->type == BOX_INLINE_CONTAINER ||
 					child->type == BOX_TABLE ||
@@ -241,6 +244,7 @@ box_normalise_table_row(struct box *row,
 		case BOX_INLINE:
 		case BOX_INLINE_END:
 		case BOX_INLINE_FLEX:
+		case BOX_INLINE_GRID:
 		case BOX_INLINE_BLOCK:
 		case BOX_FLOAT_LEFT:
 		case BOX_FLOAT_RIGHT:
@@ -318,6 +322,7 @@ box_normalise_table_row_group(struct box *row_group,
 				return false;
 			break;
 		case BOX_FLEX:
+		case BOX_GRID:
 		case BOX_BLOCK:
 		case BOX_INLINE_CONTAINER:
 		case BOX_TABLE:
@@ -353,6 +358,7 @@ box_normalise_table_row_group(struct box *row_group,
 
 			while (child != NULL && (
 					child->type == BOX_FLEX ||
+					child->type == BOX_GRID ||
 					child->type == BOX_BLOCK ||
 					child->type == BOX_INLINE_CONTAINER ||
 					child->type == BOX_TABLE ||
@@ -383,6 +389,7 @@ box_normalise_table_row_group(struct box *row_group,
 		case BOX_INLINE:
 		case BOX_INLINE_END:
 		case BOX_INLINE_FLEX:
+		case BOX_INLINE_GRID:
 		case BOX_INLINE_BLOCK:
 		case BOX_FLOAT_LEFT:
 		case BOX_FLOAT_RIGHT:
@@ -613,6 +620,13 @@ box_normalise_table_spans(struct box *table,
 }
 
 
+static bool box__is_inline_level(const struct box *b);
+
+static bool box_normalise_flex(
+		struct box *flex,
+		const struct box *root,
+		html_content * c);
+
 static bool
 box_normalise_table(struct box *table, const struct box *root, html_content * c)
 {
@@ -655,6 +669,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 			}
 			break;
 		case BOX_FLEX:
+		case BOX_GRID:
 		case BOX_BLOCK:
 		case BOX_INLINE_CONTAINER:
 		case BOX_TABLE:
@@ -694,6 +709,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 
 			while (child != NULL && (
 					child->type == BOX_FLEX ||
+					child->type == BOX_GRID ||
 					child->type == BOX_BLOCK ||
 					child->type == BOX_INLINE_CONTAINER ||
 					child->type == BOX_TABLE ||
@@ -725,6 +741,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 		case BOX_INLINE:
 		case BOX_INLINE_END:
 		case BOX_INLINE_FLEX:
+		case BOX_INLINE_GRID:
 		case BOX_INLINE_BLOCK:
 		case BOX_FLOAT_LEFT:
 		case BOX_FLOAT_RIGHT:
@@ -815,6 +832,103 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 	return true;
 }
 
+/**
+ * Is this subtree nothing but collapsible white space?
+ *
+ * Anything that paints, takes part in layout, or can be interacted with makes
+ * the answer no -- an object, an iframe, a form control, a line break, or a
+ * text run with a single non-space byte in it. The test is deliberately
+ * conservative: a false negative merely keeps a stray anonymous item, while a
+ * false positive would delete content.
+ */
+static bool box_is_whitespace_only(const struct box *box)
+{
+	const struct box *child;
+	size_t i;
+
+	if (box->object != NULL || box->iframe != NULL ||
+	    box->gadget != NULL || box->type == BOX_BR) {
+		return false;
+	}
+
+	for (i = 0; i < box->length; i++) {
+		if (box->text[i] != ' ' && box->text[i] != '\t' &&
+		    box->text[i] != '\n' && box->text[i] != '\r' &&
+		    box->text[i] != '\f') {
+			return false;
+		}
+	}
+
+	for (child = box->children; child != NULL; child = child->next) {
+		if (box_is_whitespace_only(child) == false) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
+ * Is the contiguous run of inline containers starting at \a first entirely
+ * white space?
+ *
+ * The run is what box_normalise_flex() would wrap in one anonymous item, so
+ * it is judged as a whole: a run is only droppable if every box in it is.
+ */
+static bool box_flex_run_is_whitespace(const struct box *first)
+{
+	const struct box *box;
+
+	for (box = first; box != NULL && box->type == BOX_INLINE_CONTAINER;
+	     box = box->next) {
+		if (box_is_whitespace_only(box) == false) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
+ * Unlink and free the run of inline containers starting at \a first.
+ *
+ * \return the child to continue the caller's iteration from, which is the
+ *         first box after the run (NULL at the end of the container).
+ */
+static struct box *box_flex_drop_run(struct box *parent, struct box *first)
+{
+	struct box *box = first;
+	struct box *prev = first->prev;
+	struct box *next;
+
+	while (box != NULL && box->type == BOX_INLINE_CONTAINER) {
+		next = box->next;
+		/* Unhook by hand rather than through box_unlink_and_free():
+		 * that fixes up parent->last as it goes, which is wasted work
+		 * when the whole run is going and the ends are patched below
+		 * in one step. box_free() takes the text boxes underneath. */
+		box->parent = NULL;
+		box->prev = NULL;
+		box->next = NULL;
+		box_free(box);
+		box = next;
+	}
+
+	if (prev == NULL) {
+		parent->children = box;
+	} else {
+		prev->next = box;
+	}
+
+	if (box == NULL) {
+		parent->last = prev;
+	} else {
+		box->prev = prev;
+	}
+
+	return box;
+}
+
 static bool box_normalise_flex(
 		struct box *flex_container,
 		const struct box *root,
@@ -837,7 +951,14 @@ static bool box_normalise_flex(
 #endif
 
 	assert(flex_container->type == BOX_FLEX ||
-	       flex_container->type == BOX_INLINE_FLEX);
+	       flex_container->type == BOX_INLINE_FLEX ||
+	       flex_container->type == BOX_GRID ||
+	       flex_container->type == BOX_INLINE_GRID);
+
+	/* Layout reads this back: a container that never got here has not had
+	 * its stray children wrapped, and layout_flex__repair_items() does it
+	 * before collecting items. */
+	flex_container->flags |= NORMALISED_FLEX;
 
 	for (child = flex_container->children; child != NULL; child = next_child) {
 #ifdef BOX_NORMALISE_DEBUG
@@ -849,6 +970,7 @@ static bool box_normalise_flex(
 
 		switch (child->type) {
 		case BOX_FLEX:
+		case BOX_GRID:
 			/* ok */
 			if (box_normalise_flex(child, root, c) == false)
 				return false;
@@ -859,6 +981,24 @@ static bool box_normalise_flex(
 				return false;
 			break;
 		case BOX_INLINE_CONTAINER:
+			/* CSS Flexbox 4: "any text that is directly contained
+			 * inside a flex container is wrapped in an anonymous
+			 * flex item... an anonymous flex item that contains
+			 * only white space is not rendered".
+			 *
+			 * Skipping that second half is expensive in practice:
+			 * markup that puts each child on its own line -- which
+			 * is to say, most markup -- leaves a whitespace run
+			 * between every pair of real items, and each one
+			 * became a full-height (one line-box) item. Gitea's
+			 * repo file tree came out at 54px per row instead of
+			 * 33 for exactly this reason. */
+			if (box_flex_run_is_whitespace(child)) {
+				next_child = box_flex_drop_run(flex_container,
+							       child);
+				break;
+			}
+
 			/* insert implied flex item */
 			assert(flex_container->style != NULL);
 
@@ -881,6 +1021,7 @@ static bool box_normalise_flex(
 				return false;
 			}
 			implied_flex_item->type = BOX_BLOCK;
+
 
 			if (child->prev == NULL)
 				flex_container->children = implied_flex_item;
@@ -918,14 +1059,79 @@ static bool box_normalise_flex(
 		case BOX_INLINE:
 		case BOX_INLINE_END:
 		case BOX_INLINE_FLEX:
+		case BOX_INLINE_GRID:
 		case BOX_INLINE_BLOCK:
 		case BOX_FLOAT_LEFT:
 		case BOX_FLOAT_RIGHT:
 		case BOX_BR:
 		case BOX_TEXT:
-			/* should have been wrapped in inline
-			   container by convert_xml_to_box() */
-			assert(0);
+			/* Inline-level content should have been wrapped in an
+			 * inline container while the box tree was built -- and
+			 * blockified before that, being the child of a flex or
+			 * grid container -- and upstream asserts here. Wrap it
+			 * instead, exactly as box_normalise_block() does for the
+			 * same stray (STRAYINLINE there): an assert kills the
+			 * browser on a page the user is reading, and the run goes
+			 * on to become an anonymous flex item on the next turn of
+			 * this loop, which is what CSS Flexbox 1 §4 asks for
+			 * anyway.
+			 *
+			 * Left here it does not merely render wrong: the box is
+			 * handed to layout_flex_item(), whose switch has no case
+			 * for an inline-level type -- brave.com with scripting on
+			 * died on "Bad flex item back type". STRAYFLEX names what
+			 * arrived, because the construction bug that put it here
+			 * is the one worth finding. */
+			{
+				struct box *implied;
+
+				NSLOG(netsurf, WARNING,
+				      "STRAYFLEX child type=%d in flex "
+				      "type=%d text='%.24s'",
+				      (int) child->type,
+				      (int) flex_container->type,
+				      child->text != NULL ? child->text : "");
+
+				implied = box_create(NULL, NULL, false, NULL,
+						NULL, NULL, NULL, c->bctx);
+				if (implied == NULL)
+					return false;
+
+				implied->type = BOX_INLINE_CONTAINER;
+
+				/* Splice the container in where the child is,
+				 * then move the whole run of inline-level
+				 * siblings into it -- one container per run,
+				 * which is what the builder would have made. */
+				implied->prev = child->prev;
+				if (child->prev == NULL)
+					flex_container->children = implied;
+				else
+					child->prev->next = implied;
+				implied->parent = flex_container;
+
+				while (child != NULL &&
+						box__is_inline_level(child)) {
+					next_child = child->next;
+					child->next = NULL;
+					child->prev = NULL;
+					child->parent = NULL;
+					box_add_child(implied, child);
+					child = next_child;
+				}
+
+				implied->next = child;
+				if (child != NULL)
+					child->prev = implied;
+				else
+					flex_container->last = implied;
+
+				/* Round again at the container itself: the
+				 * BOX_INLINE_CONTAINER case above owns both the
+				 * whitespace-run drop and the wrapping in an
+				 * implied flex item. */
+				next_child = implied;
+			}
 			break;
 		case BOX_TABLE_ROW_GROUP:
 		case BOX_TABLE_ROW:
@@ -991,6 +1197,31 @@ static bool box_normalise_flex(
 	return true;
 }
 
+/**
+ * Is this box inline-level content, i.e. something that belongs inside an
+ * inline container rather than directly under a block?
+ *
+ * Kept in step with the case labels in box_normalise_block() that used to
+ * assert on such a child; see the STRAYINLINE recovery there.
+ */
+static bool box__is_inline_level(const struct box *b)
+{
+	switch (b->type) {
+	case BOX_INLINE:
+	case BOX_INLINE_END:
+	case BOX_INLINE_FLEX:
+	case BOX_INLINE_GRID:
+	case BOX_INLINE_BLOCK:
+	case BOX_FLOAT_LEFT:
+	case BOX_FLOAT_RIGHT:
+	case BOX_BR:
+	case BOX_TEXT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static bool
 box_normalise_inline_container(struct box *cont,
 			       const struct box *root,
@@ -1021,6 +1252,7 @@ box_normalise_inline_container(struct box *cont,
 				return false;
 			break;
 		case BOX_INLINE_FLEX:
+		case BOX_INLINE_GRID:
 			/* ok */
 			if (box_normalise_flex(child, root, c) == false)
 				return false;
@@ -1042,6 +1274,7 @@ box_normalise_inline_container(struct box *cont,
 					return false;
 				break;
 			case BOX_FLEX:
+			case BOX_GRID:
 				if (box_normalise_flex(child->children, root,
 						c) == false)
 					return false;
@@ -1065,6 +1298,7 @@ box_normalise_inline_container(struct box *cont,
 			}
 			break;
 		case BOX_FLEX:
+		case BOX_GRID:
 		case BOX_BLOCK:
 		case BOX_INLINE_CONTAINER:
 		case BOX_TABLE:
@@ -1115,6 +1349,7 @@ box_normalise_block(struct box *block, const struct box *root, html_content *c)
 
 		switch (child->type) {
 		case BOX_FLEX:
+		case BOX_GRID:
 			/* ok */
 			if (box_normalise_flex(child, root, c) == false)
 				return false;
@@ -1135,14 +1370,69 @@ box_normalise_block(struct box *block, const struct box *root, html_content *c)
 		case BOX_INLINE:
 		case BOX_INLINE_END:
 		case BOX_INLINE_FLEX:
+		case BOX_INLINE_GRID:
 		case BOX_INLINE_BLOCK:
 		case BOX_FLOAT_LEFT:
 		case BOX_FLOAT_RIGHT:
 		case BOX_BR:
 		case BOX_TEXT:
-			/* should have been wrapped in inline
-			   container by convert_xml_to_box() */
-			assert(0);
+			/* Inline-level content should have been wrapped in an
+			 * inline container while the box tree was built, and
+			 * upstream asserts here. An assert kills the browser
+			 * on a page the user was reading, and the invariant is
+			 * one this function is already in the business of
+			 * restoring for other node types, so wrap it instead
+			 * and say exactly what arrived -- the log line is what
+			 * makes the construction bug findable. */
+			{
+				struct box *implied;
+
+				NSLOG(netsurf, WARNING,
+				      "STRAYINLINE child type=%d in block "
+				      "type=%d text='%.24s'",
+				      (int) child->type, (int) block->type,
+				      child->text != NULL ? child->text : "");
+
+				implied = box_create(NULL, NULL, false, NULL,
+						NULL, NULL, NULL, c->bctx);
+				if (implied == NULL)
+					return false;
+
+				implied->type = BOX_INLINE_CONTAINER;
+
+				/* Splice the container in where the child is,
+				 * then move the whole run of inline-level
+				 * siblings into it -- one container per run,
+				 * which is what the builder would have made. */
+				implied->prev = child->prev;
+				if (child->prev == NULL)
+					block->children = implied;
+				else
+					child->prev->next = implied;
+				implied->parent = block;
+
+				while (child != NULL &&
+						box__is_inline_level(child)) {
+					next_child = child->next;
+					child->next = NULL;
+					child->prev = NULL;
+					child->parent = NULL;
+					box_add_child(implied, child);
+					child = next_child;
+				}
+
+				implied->next = child;
+				if (child != NULL)
+					child->prev = implied;
+				else
+					block->last = implied;
+
+				next_child = child;
+
+				if (box_normalise_inline_container(implied,
+						root, c) == false)
+					return false;
+			}
 			break;
 		case BOX_TABLE_ROW_GROUP:
 		case BOX_TABLE_ROW:
@@ -1203,4 +1493,30 @@ box_normalise_block(struct box *block, const struct box *root, html_content *c)
 	}
 
 	return true;
+}
+
+
+/* exported function documented in html/box_normalise.h */
+bool
+box_normalise_subtree(struct box *b, const struct box *root, html_content *c)
+{
+	/* The incremental re-box hands over whatever box type the rebuilt
+	 * element produced; each family has its own normaliser and
+	 * box_normalise_block() asserts on the rest, so dispatch here. */
+	switch (b->type) {
+	case BOX_BLOCK:
+	case BOX_INLINE_BLOCK:
+	case BOX_TABLE_CELL:
+		return box_normalise_block(b, root, c);
+	case BOX_FLEX:
+	case BOX_INLINE_FLEX:
+	case BOX_GRID:
+	case BOX_INLINE_GRID:
+		return box_normalise_flex(b, root, c);
+	case BOX_TABLE:
+		return box_normalise_table(b, root, c);
+	default:
+		/* Nothing to enforce below other types. */
+		return true;
+	}
 }

@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>hdrgap</title>
+<style>
+html,body{margin:0;padding:0;font-family:sans-serif;}
+.hdr{background:#83a8ff;width:100%;height:146px;text-align:center;}
+.hdr img{padding-top:35px;padding-bottom:50px;}
+ul{padding-left:0;}
+li{display:inline-block;padding:0 5px 10px 10px;}
+.a{margin:auto;display:flex;justify-content:space-between;list-style:none;text-align:center;max-width:650px;}
+.b{margin:0;display:flex;justify-content:space-between;list-style:none;text-align:center;max-width:650px;}
+.c{margin:auto;list-style:none;text-align:center;max-width:650px;}
+mark{background:#ffd}
+</style>
+</head>
+<body>
+
+<p><mark>1) fixed-height header + ul{margin:auto;display:flex} -- the welcome.html case.
+The ul must touch the blue block: zero gap.</mark>
+
+<div class="hdr"><img src="res/netsurf.png" width="266" height="61"></div>
+<ul class="a"><li>One<li>Two<li>Three</ul>
+
+<p><mark>2) same, but ul{margin:0} -- isolates whether "auto" is the problem.</mark>
+
+<div class="hdr"><img src="res/netsurf.png" width="266" height="61"></div>
+<ul class="b"><li>One<li>Two<li>Three</ul>
+
+<p><mark>3) same as 1 but ul is NOT a flex container -- isolates flex.</mark>
+
+<div class="hdr"><img src="res/netsurf.png" width="266" height="61"></div>
+<ul class="c"><li>One<li>Two<li>Three</ul>
+
+<p><mark>4) header with no img at all -- isolates the inline img padding.</mark>
+
+<div class="hdr"></div>
+<ul class="a"><li>One<li>Two<li>Three</ul>
+
+</body>
+</html>

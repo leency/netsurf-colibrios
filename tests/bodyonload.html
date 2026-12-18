@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>bodyonload</title>
+<!--
+  <body onload> is the Window's load handler. Acid3 starts from it; on
+  5.3.8 it never ran (attribute name compared by pointer). Checks it runs
+  once, with a load event, and that window.onload reflects it.
+-->
+</head>
+<body onload="ran(event)  /* a comment, as on acid3 */ ">
+<pre id="out"></pre>
+<script>
+var res = [], fails = 0, calls = 0, done = false;
+function check(name, ok) {
+	if (!ok) fails++;
+	res.push((ok ? 'PASS ' : 'FAIL ') + name);
+}
+function finish() {
+	if (done) return;
+	done = true;
+	document.getElementById('out').textContent = res.join('\n');
+	document.title = 'VERDICT ' + (fails ? fails + ' FAIL' : 'PASS');
+	console.log('VERDICT ' + document.title + ' :: ' + res.join(' | '));
+}
+function ran(ev) {
+	calls++;
+	check('body onload ran', true);
+	check('event is load', ev && ev.type === 'load');
+	check('window.onload is a function', typeof window.onload === 'function');
+	setTimeout(function () {
+		check('ran exactly once', calls === 1);
+		finish();
+	}, 500);
+}
+/* the fallback verdict when the handler never runs */
+document.addEventListener('DOMContentLoaded', function () {
+	setTimeout(function () {
+		if (calls === 0) {
+			check('body onload ran', false);
+			finish();
+		}
+	}, 5000);
+});
+</script>
+</body></html>

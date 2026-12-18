@@ -1,0 +1,648 @@
+/* HTML I frame element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class HTMLIFrameElement {
+	private JSValue pending_window;	/* contentWindow before there is one */
+	private JSValue blank_document;	/* its document until the real one */
+};
+
+prologue HTMLIFrameElement()
+%{
+#include "netsurf/browser_window.h"
+#include "netsurf/content.h"
+#include "content/hlcache.h"
+#include "content/fetch.h"
+#include "content/llcache.h"
+#include "html/box.h"
+#include "html/box_construct.h"
+#include "html/html.h"
+#include "html/private.h"
+#include "html/shadow.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "html/xml_doc.h"
+#include "html/dom_event.h"
+#include "desktop/frames.h"
+#include "utils/corestrings.h"
+
+/* The html_content an element belongs to, or NULL. */
+static html_content *nsk_iframe_owner(dom_node *node)
+{
+	html_content *htmlc = nsk_node_content(node);
+
+
+	return htmlc;
+}
+
+/* ColibriOS: the child browsing context of an <iframe> element, or NULL.
+ *
+ * Taken from the iframe descriptor, which is keyed on the ELEMENT: the older
+ * route -- element -> box -> browser_window -> content -- could only ever
+ * answer for a frame that something paints, and the frames a page talks to
+ * over postMessage are almost all `display: none`. A NULL here now means only
+ * that the element is not in a document, or that the sync which builds the
+ * windows has not run yet.
+ */
+/* Why a frame getter answered with nothing.
+ *
+ * Every NULL on this path ends in the stand-in document, whose write/close
+ * are no-ops -- so a script that builds a frame and writes to it gets silence
+ * and no error. There are five distinct ways to get there and the log could
+ * not tell them apart; dailymotion.com's ad frame took one of them and the
+ * page went blank with a clean log. One line per reason per process. */
+static void nsk_iframe_why(const char *why)
+{
+	static int budget = 24;
+	char b[64];
+
+	if (budget <= 0) {
+		return;
+	}
+	budget--;
+	snprintf(b, sizeof(b), "IFRAMEWHY %s\n", why);
+	nsk_log(b);
+}
+
+static struct browser_window *nsk_iframe_window(dom_node *node)
+{
+	html_content *htmlc = nsk_iframe_owner(node);
+	struct content_html_iframe *desc;
+
+	if (htmlc == NULL) {
+		nsk_iframe_why("no-owner");
+		return NULL;
+	}
+
+	desc = html_iframe_for_node(htmlc, node);
+	if (desc == NULL) {
+		nsk_iframe_why("no-desc");
+		return NULL;
+	}
+
+	/* The descriptor exists from the moment the element is inserted, but
+	 * the WINDOW is made by browser_window_sync_iframes(), which normally
+	 * runs off a reformat -- so a frame appended and talked to in the same
+	 * task has none yet. Sync just this window's frames rather than
+	 * flushing a pending re-box, which is what this getter used to do: the
+	 * old element->box->window walk needed a laid-out box, and paying a
+	 * full document rebuild for it cost rozetka.com.ua 780ms over seven
+	 * contentWindow reads. Nothing here needs a box any more. */
+	if (desc->window == NULL) {
+		/* NOT htmlc->bw: that is only set at READY (html_open), so a
+		 * script building a frame during its own document's parse
+		 * found nothing to sync against and the frame never got a
+		 * browsing context. dailymotion.com's player document does
+		 * exactly that -- eight `IFRAMEWHY no-bw` and a blank page.
+		 * html_kos_owner_window() answers with the window the content
+		 * is loading into until the open one exists. */
+		struct browser_window *owner = html_kos_owner_window(htmlc);
+
+		if (owner == NULL) {
+			nsk_iframe_why("no-bw");
+			return NULL;
+		}
+		browser_window_sync_iframes(owner);
+		desc = html_iframe_for_node(htmlc, node);
+		if (desc == NULL) {
+			/* Pruned by the sync: the element is not in the
+			 * document (or not any more). */
+			nsk_iframe_why("no-desc-after-sync");
+			return NULL;
+		}
+		if (desc->window == NULL) {
+			/* The sync answered for a different document, or
+			 * declined (box conversion in flight on the
+			 * displayed page). Say which. */
+			nsk_iframe_why((browser_window_get_content(owner) != NULL &&
+					hlcache_handle_get_content(
+						browser_window_get_content(owner)) !=
+					(struct content *) htmlc) ?
+				       "no-window-after-sync (loading behind)" :
+				       "no-window-after-sync");
+			return NULL;
+		}
+	}
+
+	return desc->window;
+}
+
+/* Finish the initial about:blank of a frame a script has just appended.
+ *
+ * HTML gives an in-tree <iframe> a browsing context holding a real, empty,
+ * same-origin document from the moment it is inserted -- SYNCHRONOUSLY. Ours
+ * is navigated to about:blank by browser_window_sync_iframes(), but that
+ * navigation rides the scheduler, so a frame appended and written to in the
+ * same task still has no document. The getter then falls back to the
+ * blank stand-in document (nsk_iframe_blank_document), which is not the
+ * frame's -- and a script that builds its frame this way gets nothing at all,
+ * silently.
+ *
+ * dailymotion.com is the case: its ad stack appends a hidden frame and, on
+ * the very next line, calls contentWindow.document.open().write(...) with a
+ * <body onload> that injects Google's IMA SDK. Against the stand-in nothing
+ * happened, the promise around it never settled, the player never reported
+ * apiready, and the page's own bootstrap sat waiting for it -- a blank
+ * www.dailymotion.com with not one error in the log.
+ *
+ * about: is a local fetcher, so one crank of the pair that
+ * html_css_flush_pending_styles() uses is enough to land it: fetch_sync_poll()
+ * runs the fetcher, llcache_sync_catch_up() delivers the notification that
+ * would otherwise wait for the scheduler. Bounded hard -- about:blank only
+ * (never a network src), and one attempt per descriptor, ever.
+ *
+ * \return the frame's content handle if it is there now, else NULL.
+ */
+static struct hlcache_handle *
+nsk_iframe_spin_blank(dom_node *node)
+{
+	html_content *htmlc = nsk_iframe_owner(node);
+	struct content_html_iframe *desc;
+	struct hlcache_handle *h;
+	int spin;
+
+	if (htmlc == NULL) {
+		return NULL;
+	}
+	desc = html_iframe_for_node(htmlc, node);
+	if (desc == NULL || desc->kos_blank_spun) {
+		return NULL;
+	}
+	/* Only the frame's own empty document. Anything with a src belongs to
+	 * the network and must not be waited for from inside a script. */
+	if (desc->loaded_url == NULL ||
+	    strcmp(nsurl_access(desc->loaded_url), "about:blank") != 0) {
+		return NULL;
+	}
+	desc->kos_blank_spun = true;
+
+	/* Several cranks for the same reason the stylesheet spin needs more
+	 * than one: the poll that completes the fetch has to be followed by a
+	 * catch-up that turns the bytes into a content, and a delivery
+	 * landing between the two spends one of them. Three was not enough
+	 * for dailymotion's frame (`IFRAMEBLANK gave up`) -- the about:
+	 * fetcher only starts on a poll, so the first pass buys nothing. */
+	for (spin = 0; spin < 8; spin++) {
+		fetch_sync_poll();
+		llcache_sync_catch_up();
+
+		/* Re-resolve everything after each crank, and never hold a
+		 * pointer across one. The catch-up delivers content events,
+		 * and those run browser_window_sync_iframes(), which is free
+		 * to destroy a window no descriptor claims any more -- so the
+		 * window this was called with can be freed under us. Reading
+		 * it afterwards killed the browser at the END of an otherwise
+		 * good dailymotion load: `content_get_type + 0x13` on
+		 * eax=53569090, which the new CRREG line named outright. */
+		htmlc = nsk_iframe_owner(node);
+		if (htmlc == NULL) {
+			return NULL;
+		}
+		desc = html_iframe_for_node(htmlc, node);
+		if (desc == NULL || desc->window == NULL) {
+			return NULL;
+		}
+
+		h = browser_window_get_content(desc->window);
+		if (h != NULL) {
+			{ 
+			  static int budget = 20; char b[64];
+			  if (budget > 0) { budget--;
+				snprintf(b, sizeof(b),
+					 "IFRAMEBLANK spun=%d\n", spin + 1);
+				nsk_log(b); } }
+			return h;
+		}
+
+		/* The cranks above land the fetch and the parse (the log
+		 * shows DOMContentLoaded firing for the frame), but what
+		 * makes the content READY -- and current in its window -- is
+		 * the box conversion, and dom_to_box() takes its first step
+		 * from the scheduler. The scheduler does not run while this
+		 * script does, so eight cranks or eighty, the frame stayed
+		 * LOADING and the getter gave up (`IFRAMEBLANK gave up`).
+		 *
+		 * Take the step back and run it here, the way the long-run
+		 * tick does for a conversion parked under a hydrating bundle.
+		 * Cloudflare's Turnstile widget appends an about:blank frame
+		 * and reads its window's natives in the same task; with
+		 * nothing there its proof came back 400 from
+		 * challenges.cloudflare.com and sourceforge.net's managed
+		 * challenge reloaded itself forever (2026-09-10). */
+		{
+			struct hlcache_handle *lc =
+				browser_window_get_loading_content(
+					desc->window);
+
+			if (lc != NULL &&
+			    content_get_type(lc) == CONTENT_HTML &&
+			    html_kos_finish_conversion_now((html_content *)
+					hlcache_handle_get_content(lc))) {
+				htmlc = nsk_iframe_owner(node);
+				if (htmlc == NULL) {
+					return NULL;
+				}
+				desc = html_iframe_for_node(htmlc, node);
+				if (desc == NULL || desc->window == NULL) {
+					return NULL;
+				}
+				h = browser_window_get_content(desc->window);
+				if (h != NULL) {
+					{ 
+					  static int budget = 20; char b[64];
+					  if (budget > 0) { budget--;
+						snprintf(b, sizeof(b),
+							 "IFRAMEBLANK finished "
+							 "spun=%d\n", spin + 1);
+						nsk_log(b); } }
+					return h;
+				}
+			}
+		}
+	}
+
+	{ static int budget = 20; char b[64];
+	  if (budget > 0) { budget--;
+		snprintf(b, sizeof(b), "IFRAMEBLANK gave up\n");
+		nsk_log(b); } }
+	return NULL;
+}
+
+/* ColibriOS: the document loaded into this iframe, or NULL.
+ *
+ * HTML content answers with its live document; XML content (image/svg+xml,
+ * text/xml, application/xml -- Acid3 69/74-78 walk these with plain DOM) is
+ * parsed from its source bytes once and cached on the element. A NULL is the
+ * normal case for a frame whose content has not arrived, and yields
+ * undefined, matching the nullable IDL type.
+ */
+static dom_document *nsk_iframe_document(dom_node *node)
+{
+	struct browser_window *win;
+	struct hlcache_handle *h;
+
+	if (node == NULL) {
+		return NULL;
+	}
+
+	/* No re-box flush: the descriptor is made when the element enters the
+	 * document, so a box has nothing to do with whether this frame is
+	 * reachable. nsk_iframe_window() syncs just this window's frames if
+	 * the child context has yet to be built. */
+	win = nsk_iframe_window(node);
+	if (win == NULL) {
+		return NULL;
+	}
+
+	h = browser_window_get_content(win);
+	if (h == NULL) {
+		/* No `win`: the crank inside can free it, so that function
+		 * resolves the window afresh on every pass. */
+		h = nsk_iframe_spin_blank(node);
+	}
+	if (h == NULL) {
+		nsk_iframe_why("no-content");
+		return NULL;
+	}
+
+	return nsk_xml_doc_for_handle(h, node);
+}
+
+/* contentWindow.postMessage for a frame that has no window yet: routed to
+ * this element's child browsing context, resolved from the ELEMENT at call
+ * time. A frame that has just been appended has no window for a moment (the
+ * sync that builds them runs from the next reformat), and
+ * `f = document.createElement("iframe"); body.appendChild(f);
+ * f.contentWindow.postMessage(...)` in one go is a normal thing to write.
+ * The element is the function's own data, so it cannot outlive its node. */
+static JSValue nsk_iframe_win_post_message(JSContext *ctx,
+					   JSValueConst this_val, int argc,
+					   JSValueConst *argv, int magic,
+					   JSValue *data)
+{
+	(void) this_val;
+	(void) magic;
+	return nsq_post_message(ctx, nsk_iframe_window(nsq_to_node(data[0])),
+				argc, argv);
+}
+
+/* Listener registration on the same: nothing can be heard from a window
+ * that does not exist yet, and subscribing is accepted rather than a
+ * TypeError inside whatever render commit made it (meta.com subscribes to
+ * `c.contentWindow` "message" that way). focus()/blur() reach a
+ * cross-origin window in a real browser too, so they answer as well. */
+static JSValue nsk_iframe_win_noop(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	(void) ctx;
+	(void) this_val;
+	(void) argc;
+	(void) argv;
+	return JS_UNDEFINED;
+}
+
+/* The Window of a connected frame whose browsing context is still on its
+ * way: an object of the same shape, so that feature tests and listener
+ * registrations survive until the frame has one. */
+static JSValue nsk_iframe_pending_window(JSContext *ctx, JSValueConst element)
+{
+	static const char *noop[] = { "addEventListener",
+			"removeEventListener", "focus", "blur", NULL };
+	JSValue w = JS_NewObject(ctx);
+	unsigned int i;
+
+	if (JS_IsException(w)) {
+		return w;
+	}
+	JS_SetPropertyStr(ctx, w, "self", JS_DupValue(ctx, w));
+	JS_SetPropertyStr(ctx, w, "window", JS_DupValue(ctx, w));
+	JS_SetPropertyStr(ctx, w, "closed", JS_FALSE);
+	for (i = 0; noop[i] != NULL; i++) {
+		JS_SetPropertyStr(ctx, w, noop[i],
+			JS_NewCFunction(ctx, nsk_iframe_win_noop, noop[i], 0));
+	}
+	JS_SetPropertyStr(ctx, w, "postMessage",
+		JS_NewCFunctionData(ctx, nsk_iframe_win_post_message, 1, 0, 1,
+				    (JSValue *)&element));
+	return w;
+}
+
+/* The document of a frame that has none yet.
+ *
+ * A real browser gives every in-tree iframe a document from the moment the
+ * element is inserted -- about:blank if nothing was loaded -- so pages reach
+ * straight through `f.contentWindow.document.head` with no guard. Ours has no
+ * document until the child's browsing context is built, and the optional
+ * chaining sites write (`f?.contentWindow?.document.head`) does not cover
+ * that last step. airbnb's core-guest-spa appends a <style> to it in the same
+ * task and never mounted when that threw; the Boomerang RUM loader (samsung,
+ * oracle, washingtonpost, chase...) does `d.open(); d.write(...)` on it.
+ *
+ * So the frame gets one: a real, empty HTML document, made once and kept on
+ * the element until its own arrives. Everything a script does to a blank
+ * child frame -- create nodes in it, append to its head, query it -- works
+ * because it IS a document; what lands in it is dropped with it when the
+ * frame's real document replaces it, which is right for the measuring and
+ * pixel frames this idiom is used for. */
+static JSValue nsk_iframe_blank_document(JSContext *ctx, JSValue *slot)
+{
+	struct dom_document *doc = NULL;
+
+	if (!JS_IsObject(*slot)) {
+		if (nsk_new_html_document(NULL, &doc) != DOM_NO_ERR) {
+			return JS_NULL;
+		}
+		*slot = nsq_node_take(ctx, (struct dom_node *)doc);
+		if (JS_IsException(*slot)) {
+			JSValue e = *slot;
+
+			*slot = JS_UNDEFINED;
+			return e;
+		}
+	}
+	return JS_DupValue(ctx, *slot);
+}
+%}
+
+init HTMLIFrameElement(struct dom_html_element *html_iframe_element::html_element);
+
+getter HTMLIFrameElement::contentDocument()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_document *doc;
+
+	/* null, as for contentWindow, for a frame outside any document. */
+	if (node == NULL || html_shadow_connected(node) == false) {
+		return JS_NULL;
+	}
+	doc = nsk_iframe_document(node);
+	if (doc == NULL) {
+		return JS_UNDEFINED; /* coerced to undefined */
+	}
+
+	return nsq_node(ctx, (dom_node *)doc);
+%}
+
+/* Same document as contentDocument: with no plugin boundary here there is
+ * nothing SVG-specific to distinguish. */
+method HTMLIFrameElement::getSVGDocument()
+%{
+	dom_document *doc = nsk_iframe_document(((node_private_t *)priv)->node);
+
+	if (doc == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_node(ctx, (dom_node *)doc);
+%}
+
+/* iframe.contentWindow: a stand-in for the child's Window.
+ *
+ * A real WindowProxy is out of reach -- the child content runs in its own
+ * Duktape heap, and objects cannot cross heaps -- so this is the same kind of
+ * stand-in window.parent gets, plus the one thing only this side can supply:
+ * the child's document, when the two are same-origin enough for libdom to
+ * hand it over.
+ *
+ * postMessage here is a real delivery now, not a no-op. It was the last
+ * missing link in the commonest iframe idiom on the web: the parent posts a
+ * request into a hidden frame, the frame answers through window.parent, and
+ * a page that waits on that answer waits forever without both halves.
+ * rozetka.com.ua's Angular bootstrap is one such page -- an APP_INITIALIZER
+ * that never settled, so the root component was never created and the tab
+ * stayed blank.
+ *
+ * Always an object, even with no child window yet: a real browser gives every
+ * in-tree iframe a browsing context, and code subscribes to one inside a
+ * render commit (meta.com does, with
+ * `c.contentWindow.addEventListener("message", ...)`) where a TypeError takes
+ * the whole tree down into an error boundary.
+ *
+ * Rebuilt per access, so it cannot outlive a navigation of the frame, at the
+ * cost of contentWindow !== contentWindow.
+ */
+getter HTMLIFrameElement::contentWindow()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_document *doc;
+	struct browser_window *win;
+	JSValue w, d;
+
+	/* An iframe that is not in a document has no browsing context, and
+	 * contentWindow is null. google.com/search's BotGuard builds a
+	 * detached frame, sets srcdoc and reads contentWindow: Firefox
+	 * answers null. */
+	if (node == NULL || html_shadow_connected(node) == false) {
+		return JS_NULL;
+	}
+	doc = nsk_iframe_document(node);
+	win = nsk_iframe_window(node);
+
+	/* The frame's Window: its own global when it shares this runtime
+	 * (same-origin frames do) -- real document, postMessage, globals,
+	 * nothing to add -- else this realm's one stand-in for it. */
+	w = nsq_window_proxy(ctx, win);
+	if (JS_IsException(w) || nsq_is(w, NSQ_CLASS_WINDOW)) {
+		return w;
+	}
+	if (JS_IsNull(w)) {
+		/* No browsing context yet: one pending window per element,
+		 * so contentWindow === contentWindow holds meanwhile. */
+		if (!JS_IsObject(priv->pending_window)) {
+			priv->pending_window =
+				nsk_iframe_pending_window(ctx, this_val);
+			if (JS_IsException(priv->pending_window)) {
+				w = priv->pending_window;
+				priv->pending_window = JS_UNDEFINED;
+				return w;
+			}
+		}
+		w = JS_DupValue(ctx, priv->pending_window);
+	}
+
+	/* The child's document, which the stand-in cannot know about, or a
+	 * blank one until the frame has its own. The stand-in carries
+	 * `document = null` on purpose -- the honest answer for a document
+	 * this realm may not reach -- so only a frame whose own document is
+	 * still to come gets the blank one (tests/framedocstub.html). */
+	if (doc != NULL) {
+		d = nsq_node(ctx, (dom_node *)doc);
+	} else {
+		d = nsk_iframe_blank_document(ctx, &priv->blank_document);
+	}
+	if (JS_IsException(d)) {
+		JS_FreeValue(ctx, w);
+		return d;
+	}
+	JS_SetPropertyStr(ctx, w, "document", d);
+	return w;
+%}
+
+getter HTMLIFrameElement::align();
+setter HTMLIFrameElement::align();
+
+getter HTMLIFrameElement::frameBorder();
+setter HTMLIFrameElement::frameBorder();
+
+getter HTMLIFrameElement::height();
+setter HTMLIFrameElement::height();
+
+getter HTMLIFrameElement::longDesc();
+setter HTMLIFrameElement::longDesc();
+
+getter HTMLIFrameElement::marginHeight();
+setter HTMLIFrameElement::marginHeight();
+
+getter HTMLIFrameElement::marginWidth();
+setter HTMLIFrameElement::marginWidth();
+
+getter HTMLIFrameElement::name();
+setter HTMLIFrameElement::name();
+
+getter HTMLIFrameElement::scrolling();
+setter HTMLIFrameElement::scrolling();
+
+getter HTMLIFrameElement::src();
+setter HTMLIFrameElement::src();
+
+getter HTMLIFrameElement::width();
+setter HTMLIFrameElement::width();
+
+getter HTMLIFrameElement::srcdoc()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_srcdoc);
+%}
+
+setter HTMLIFrameElement::srcdoc()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_srcdoc, val);
+%}
+
+getter HTMLIFrameElement::sandbox()
+%{
+	return nsk_token_list(ctx, this_val, ((node_private_t *)priv)->node,
+			      corestring_dom_sandbox);
+%}
+
+getter HTMLIFrameElement::allowFullscreen()
+%{
+	bool has = false;
+
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node,
+				  corestring_dom_allowfullscreen, &has);
+	return JS_NewBool(ctx, has);
+%}
+
+setter HTMLIFrameElement::allowFullscreen()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if ((JS_ToBool(ctx, val) == 1)) {
+		dom_string *empty = NULL;
+
+		if (dom_string_create((const uint8_t *)"", 0, &empty) ==
+				DOM_NO_ERR) {
+			dom_element_set_attribute((dom_element *)node,
+					corestring_dom_allowfullscreen, empty);
+			dom_string_unref(empty);
+		}
+	} else {
+		dom_element_remove_attribute((dom_element *)node,
+					     corestring_dom_allowfullscreen);
+	}
+	return JS_UNDEFINED;
+%}
+
+
+/* `credentialless` (HTML anonymous iframes): a boolean content attribute,
+ * reflected the same way allowFullscreen is.
+ *
+ * Nothing in the fetch path acts on it -- an iframe here is loaded with the
+ * cookies it would have had either way -- but the PROPERTY is read at load
+ * time by consent and analytics bundles deciding whether a third-party frame
+ * can be embedded without storage, through
+ * Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,
+ * 'credentialless'). A missing descriptor is a TypeError there, so reflecting
+ * the attribute honestly is worth more than the behaviour is. */
+getter HTMLIFrameElement::credentialless()
+%{
+	bool has = false;
+
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node,
+				  corestring_dom_credentialless, &has);
+	return JS_NewBool(ctx, has);
+%}
+
+setter HTMLIFrameElement::credentialless()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if ((JS_ToBool(ctx, val) == 1)) {
+		dom_string *empty = NULL;
+
+		if (dom_string_create((const uint8_t *)"", 0, &empty) ==
+				DOM_NO_ERR) {
+			dom_element_set_attribute((dom_element *)node,
+					corestring_dom_credentialless, empty);
+			dom_string_unref(empty);
+		}
+	} else {
+		dom_element_remove_attribute((dom_element *)node,
+					     corestring_dom_credentialless);
+	}
+	return JS_UNDEFINED;
+%}
+
+
+/* Assigning a string to sandbox replaces the attribute wholesale; the
+ * DOMTokenList getter above is the read side. */
+setter HTMLIFrameElement::sandbox()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_sandbox, val);
+%}

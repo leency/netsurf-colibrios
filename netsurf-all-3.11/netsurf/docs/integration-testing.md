@@ -108,7 +108,7 @@ then quits it without ever opening a window to browse to a page
     steps:
     - action: launch
       options:
-      - enable_javascript=0
+      - enable_js=0
     - action: quit
 
 
@@ -139,7 +139,7 @@ with the `accept_language` user option.
 The following launch action would start a browser:
  * Passing `--verbose` on the commandline
  * The `NETSURFRES` environment variable set to `/home/netsurf/resources`
- * The user options `enable_javascript` and `send_referer` set to false.
+ * The user options `enable_js` and `send_referer` set to false.
  * The `LANGUAGE` environment variable set to `en`
 
 ```
@@ -149,7 +149,7 @@ The following launch action would start a browser:
   environment:
     NETSURFRES: /home/netsurf/resources
   options:
-  - enable_javascript=0
+  - enable_js=0
   - send_referer=0
   language: en
 ```

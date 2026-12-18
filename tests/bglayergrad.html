@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Multi-layer background with a var() gradient</title>
+<!--
+  A comma-separated background whose layers include a gradient libcss parsed
+  for ITSELF -- i.e. one built out of var() references, which the CSS source
+  rewrite cannot turn into an `x-grad:` url.
+
+  The cascade's layer reader knew the `none` and `url()` encodings but not the
+  gradient one, and the gradient encoding carries an extra word (the interned
+  descriptor index). So the bytecode pointer came out one word short, the next
+  opcode was read from the middle of a value, and cascade_style_at() stopped
+  the block: EVERY declaration after the background in that rule was silently
+  dropped. about.gitlab.com logged `CSSBAD opcode=256 ... after=161` eight
+  times a load (2026-09-04 sweep); gitlab is a Tailwind v4 site and Tailwind
+  builds every gradient out of var()s.
+
+  Hence the shape of this fixture: the interesting assertions are about the
+  properties written AFTER the background, not about the gradient itself.
+  Open it in Chrome first; everything should be green there.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 34em; }
+
+/* --- the cases ------------------------------------------------------- */
+
+/* 1. two var()-built gradients, then more declarations in the same rule */
+#varlayers {
+	--top: #f00;
+	--bot: #00f;
+	background-image:
+		linear-gradient(var(--top), var(--bot)),
+		linear-gradient(to right, #0f0, #ff0);
+	letter-spacing: 7px;
+	word-spacing: 9px;
+	outline-color: rgb(1, 2, 3);
+}
+
+/* 2. a literal gradient under a url() layer -- the rewrite handles the
+      literal one, so this is the arm that always worked */
+#litlayers {
+	background-image:
+		linear-gradient(#111, #222),
+		url("data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==");
+	letter-spacing: 5px;
+}
+
+/* 3. the gradient in the LAST layer, with the fields that follow it inside
+      the layer record (position/size/repeat) also set */
+#tail {
+	--c: #0a0;
+	background:
+		url("data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==") no-repeat left top / 4px 4px,
+		linear-gradient(var(--c), #fff) repeat-x right bottom / 8px 8px;
+	letter-spacing: 3px;
+}
+
+/* 4. three layers, gradient in the middle */
+#mid {
+	--m: #808;
+	background-image:
+		url("data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="),
+		linear-gradient(var(--m), #000),
+		linear-gradient(#123, #456);
+	letter-spacing: 11px;
+}
+
+#cases div { width: 40px; height: 20px; }
+</style>
+
+<h1>Background layers + var() gradient</h1>
+<p class=lede>The declarations that follow a multi-layer background in the
+same rule must survive it.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=cases>
+	<div id="varlayers"></div>
+	<div id="litlayers"></div>
+	<div id="tail"></div>
+	<div id="mid"></div>
+</div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+
+	function check(name, want, fn) {
+		var got, ok, cls;
+		try {
+			var r = fn();
+			got = r[0];
+			ok = r[1];
+		} catch (e) {
+			got = 'threw: ' + e;
+			ok = false;
+		}
+		if (ok) { pass++; cls = 'ok'; }
+		else { fail++; cls = 'bad'; }
+
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = String(got);
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	function prop(id, name) {
+		return getComputedStyle(document.getElementById(id))
+			.getPropertyValue(name).trim();
+	}
+
+	function is(id, name, want) {
+		check(id + ' { ' + name + ' }', want, function () {
+			var got = prop(id, name);
+			return [got, got === want];
+		});
+	}
+
+	/* The point of the fixture: a declaration written after the
+	 * background in the same rule. A layer record the cascade misreads
+	 * ends the whole block, and these are what vanish. */
+	group('declarations after the background survive');
+
+	is('varlayers', 'letter-spacing', '7px');
+	is('varlayers', 'word-spacing', '9px');
+	is('varlayers', 'outline-color', 'rgb(1, 2, 3)');
+	is('litlayers', 'letter-spacing', '5px');
+	is('tail', 'letter-spacing', '3px');
+	is('mid', 'letter-spacing', '11px');
+
+	/* And the background itself is still two/three layers of the right
+	 * kind. Serialisation differs between engines, so count commas at
+	 * the top level rather than compare text. */
+	group('the background is still there');
+
+	function topLevelCommas(s) {
+		var depth = 0, n = 0, i, c;
+
+		for (i = 0; i < s.length; i++) {
+			c = s.charAt(i);
+			if (c === '(') depth++;
+			else if (c === ')') depth--;
+			else if (c === ',' && depth === 0) n++;
+		}
+		return n + 1;
+	}
+
+	[['varlayers', 2], ['litlayers', 2], ['tail', 2], ['mid', 3]]
+		.forEach(function (t) {
+		check(t[0] + ': layer count', String(t[1]), function () {
+			var v = prop(t[0], 'background-image');
+			var n = v === '' ? 0 : topLevelCommas(v);
+			return [n + '  (' + v.slice(0, 60) + '…)',
+				n === t[1]];
+		});
+	});
+
+	/* The gradient survives, in whichever form the engine kept it: a
+	 * browser serialises `linear-gradient(...)`, and this port may have
+	 * rewritten it to the `x-grad:` url the renderer decodes (see
+	 * html/gradient.c). What must NOT happen is `none`. */
+	check('a var() gradient is not dropped to none', 'has a gradient',
+	      function () {
+		var v = prop('varlayers', 'background-image');
+		var ok = v.indexOf('gradient') >= 0 ||
+			 v.indexOf('x-grad:') >= 0;
+		return [ok ? 'has a gradient' : v, ok];
+	});
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass +
+			'</b> pass</span> · <span class="' +
+			(fail ? 'bad' : 'ok') + '"><b>' + fail +
+			'</b> fail</span>';
+	}
+
+	summarise();
+	try {
+		console.log('BGLAYERGRAD pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}());
+</script>

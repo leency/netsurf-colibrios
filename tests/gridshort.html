@@ -1,0 +1,82 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>grid: split display/tracks + short last row</title>
+<style>
+body { font-family: sans-serif; padding: 16px; }
+
+/* cbsnews' video list, reduced: the track list and `display:grid` live in
+ * SEPARATE rules of equal specificity, the way two @media blocks ship them.
+ * Anything the engine injects alongside the tracks to emulate the grid must
+ * survive that split -- a per-child width stand-in does not, because only the
+ * container half gets overridden. */
+.w { grid-template-columns: 1fr 1fr; grid-column-gap: 20px; width: 600px; }
+.w { display: grid; }
+
+.w > .card { background: #cde; }
+.card p { margin: 0; }
+#out { font-family: monospace; white-space: pre; }
+</style>
+</head>
+<body>
+
+<div class="w" id="w">
+  <div class="card"><p>Soccer groups criticize new FIFA plan</p></div>
+  <div class="card"><p>A look at heavy flooding across Northeast</p></div>
+  <div class="card"><p>Dr. Anthony Fauci in October 2020 on COVID-19</p></div>
+  <div class="card"><p>BTS won't submit music for 2027 Grammy Awards</p></div>
+  <div class="card"><p>Iran war expands with Saudi Arabia's entrance</p></div>
+</div>
+
+<h3>results</h3>
+<div id="out">running...</div>
+<script>
+var lines = [], fails = 0;
+function check(name, ok, detail) {
+	if (!ok) fails++;
+	lines.push((ok ? "PASS " : "FAIL ") + name + ": " + detail);
+}
+function near(a, b) { return Math.abs(a - b) <= 2; }
+
+/* Measure on load: an offset* read at parse time does not force a layout in
+ * NetSurf and every value comes back 0. */
+window.onload = function () {
+	var w = document.getElementById("w");
+	var k = w.children;
+	var i, cw = w.offsetWidth;
+
+	for (i = 0; i < 5; i++)
+		check("item " + i + " laid out", k[i].offsetWidth > 0,
+			k[i].offsetWidth + "px");
+
+	/* Each item fills its whole track: two tracks plus the 20px gap
+	 * account for the container exactly. A child-side width stand-in
+	 * left over from the grid emulation halves them and parks the
+	 * remainder in a margin, which this sum catches. */
+	check("row 1 fills the container",
+		near(k[0].offsetWidth + 20 + k[1].offsetWidth, cw),
+		k[0].offsetWidth + " + 20 + " + k[1].offsetWidth +
+		" (want " + cw + ")");
+
+	/* Short last row: item 5 sits alone in column 1 and keeps that
+	 * column's width -- a grid item never spreads over the tracks its
+	 * row did not fill. */
+	check("short last row keeps one track",
+		near(k[4].offsetWidth, k[0].offsetWidth),
+		k[4].offsetWidth + " (want " + k[0].offsetWidth + ")");
+	check("short last row starts a new row",
+		k[4].offsetTop > k[0].offsetTop && k[4].offsetLeft === k[0].offsetLeft,
+		"top " + k[4].offsetTop + " left " + k[4].offsetLeft);
+
+	/* First two items share a row. */
+	check("items 1 and 2 share a row",
+		k[0].offsetTop === k[1].offsetTop && k[1].offsetLeft > k[0].offsetLeft,
+		"tops " + k[0].offsetTop + "/" + k[1].offsetTop);
+
+	lines.push(fails === 0 ? "ALL PASS" : fails + " FAILED");
+	document.getElementById("out").textContent = lines.join("\n");
+};
+</script>
+</body>
+</html>

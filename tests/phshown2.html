@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>phshown2</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}
+/* light-DOM cases, matched by a document sheet */
+#l1 .lc:has(textarea:placeholder-shown) textarea{height:41px}
+#l2 .lc:has(textarea) textarea{height:42px}
+#l3 .lc:not(:has(textarea:placeholder-shown)) .cp{display:none}
+#l4 .lc:has(> span > textarea:placeholder-shown) textarea{height:44px}
+</style>
+<pre id="out">running...</pre>
+
+<!-- phshown.html showed `textarea:placeholder-shown` works from a sheet and
+     fails from matches(), and that reddit's `:has(textarea:placeholder-shown)`
+     inside a shadow root does not apply. This splits the two variables --
+     ":has() with a node state" against ":has() inside a shadow root" -- so the
+     failing one can be named. -->
+
+<div id="l1"><div class="lc"><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="l2"><div class="lc"><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="l3"><div class="lc"><span class="cp">CP</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="l4"><div class="lc"><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="shadow"></div>
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('PH2 ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+
+var SH_CSS =
+  '.lc:has(textarea:placeholder-shown) textarea{height:51px}' +
+  '.lc2:has(textarea) textarea{height:52px}' +
+  '.lc3:has(.x) .y{height:53px}';
+
+var sh = document.createElement('x-sh');
+document.getElementById('shadow').appendChild(sh);
+var sr = sh.attachShadow({ mode: 'open' });
+sr.innerHTML = '<style>' + SH_CSS + '</style>' +
+  '<div class="lc"><span><textarea placeholder="hint"></textarea></span></div>' +
+  '<div class="lc2"><span><textarea placeholder="hint"></textarea></span></div>' +
+  '<div class="lc3"><span class="x">x</span><textarea class="y"></textarea></div>';
+
+setTimeout(function () {
+  function h(el) { return getComputedStyle(el).height; }
+  var l1 = document.querySelector('#l1 textarea');
+  var l2 = document.querySelector('#l2 textarea');
+  var cp = document.querySelector('#l3 .cp');
+  var l4 = document.querySelector('#l4 textarea');
+  var s1 = sr.querySelectorAll('.lc textarea')[0];
+  var s2 = sr.querySelector('.lc2 textarea');
+  var s3 = sr.querySelector('.lc3 .y');
+
+  say('--- light DOM, document sheet ---');
+  chk(':has(textarea:placeholder-shown)', h(l1), '41px');
+  chk(':has(textarea) (no state)', h(l2), '42px');
+  chk(':not(:has(textarea:placeholder-shown)) hides .cp',
+      getComputedStyle(cp).display, 'inline');
+  chk(':has(> span > textarea:placeholder-shown)', h(l4), '44px');
+
+  say('--- shadow root, its own sheet ---');
+  chk(':has(textarea:placeholder-shown) in shadow', h(s1), '51px');
+  chk(':has(textarea) in shadow', h(s2), '52px');
+  chk(':has(.x) plain, in shadow', h(s3), '53px');
+
+  say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+  document.getElementById('out').textContent = lines.join('\n');
+}, 400);
+</script>

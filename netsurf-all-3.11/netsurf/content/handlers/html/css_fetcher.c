@@ -101,6 +101,7 @@ static void *html_css_fetcher_setup(struct fetch *parent_fetch, nsurl *url,
 	path = nsurl_get_component(url, NSURL_PATH);
 	/* The path must exist */
 	if (path == NULL) {
+		{ extern void nsk_log(const char *); nsk_log("XNSCSS nopath\n"); }
 		return NULL;
 	}
 
@@ -110,6 +111,8 @@ static void *html_css_fetcher_setup(struct fetch *parent_fetch, nsurl *url,
 
 	/* There must be at least one item */
 	if (items == NULL) {
+		{ extern void nsk_log(const char *); char b[64];
+		  sprintf(b, "XNSCSS noitems key=%u\n", key); nsk_log(b); }
 		return NULL;
 	}
 
@@ -125,12 +128,17 @@ static void *html_css_fetcher_setup(struct fetch *parent_fetch, nsurl *url,
 
 	/* We must have found the item */
 	if (found == NULL) {
+		{ extern void nsk_log(const char *); char b[96];
+		  sprintf(b, "XNSCSS notfound key=%u first=%u\n",
+		    key, items->key); nsk_log(b); }
 		return NULL;
 	}
 
 	ctx = calloc(1, sizeof(*ctx));
-	if (ctx == NULL)
+	if (ctx == NULL) {
+		{ extern void nsk_log(const char *); nsk_log("XNSCSS nomem\n"); }
 		return NULL;
+	}
 
 	ctx->parent_fetch = parent_fetch;
 	ctx->url = nsurl_ref(url);
@@ -183,13 +191,38 @@ static void html_css_fetcher_send_callback(const fetch_msg *msg,
 static void html_css_fetcher_poll(lwc_string *scheme)
 {
 	fetch_msg msg;
-	html_css_fetcher_context *c, *next;
+	html_css_fetcher_context *c;
+	int budget;
 
 	if (ring == NULL) return;
 
-	/* Iterate over ring, processing each pending fetch */
-	c = ring;
-	do {
+	/* One pass over the ring as it stands on entry.
+	 *
+	 * The obvious `do { ... } while ((c = next) != ring)` cannot work
+	 * here: every item this loop processes is REMOVED from the ring on
+	 * its way out, and RING_REMOVE moves the global `ring` onto the next
+	 * item when the head goes -- so the first termination test compares
+	 * the second item against itself and the loop leaves after ONE item.
+	 * Invisible on a page with one inline <style>; ruinous on
+	 * speedtest.net, which serves 84 of them. One sheet per fetcher poll,
+	 * each arrival invalidating the selection context, meant the document
+	 * was converted, laid out and painted against 5 of its 86 sheets and
+	 * only crept up to the full cascade over the first half of the load
+	 * (the parse-time provisional layout ran with 83 sheets outstanding).
+	 * It also defeated html_css_flush_pending_styles(): its four
+	 * synchronous cranks could finish four sheets, then marked the other
+	 * eighty `kos_spin_tried` -- given up on for good.
+	 *
+	 * Take the head each time instead, bounded by the ring size measured
+	 * on entry: items a callback adds wait for the next poll, and a
+	 * locked item (a re-entrant call is inside its callback) is rotated
+	 * past rather than skipped in place, so the rest still get a turn.
+	 */
+	RING_GETSIZE(html_css_fetcher_context, ring, budget);
+
+	while (budget-- > 0 && ring != NULL) {
+		c = ring;
+
 		/* Ignore fetches that have been flagged as locked.
 		 * This allows safe re-entrant calls to this function.
 		 * Re-entrancy can occur if, as a result of a callback,
@@ -197,7 +230,10 @@ static void html_css_fetcher_poll(lwc_string *scheme)
 		 * again.
 		 */
 		if (c->locked == true) {
-			next = c->r_next;
+			if (c->r_next == c) {
+				break;
+			}
+			ring = c->r_next;
 			continue;
 		}
 
@@ -222,9 +258,11 @@ static void html_css_fetcher_poll(lwc_string *scheme)
 			html_css_fetcher_send_callback(&msg, c);
 
 			if (c->aborted == false) {
+				/* %zu (PRIsizet) is not understood by this
+				   libc's printf; the header came out mangled. */
 				snprintf(header, sizeof header,
-					"Content-Length: %"PRIsizet,
-					dom_string_byte_length(c->item->data));
+					"Content-Length: %u",
+					(unsigned int)dom_string_byte_length(c->item->data));
 				msg.type = FETCH_HEADER;
 				msg.data.header_or_data.buf =
 						(const uint8_t *) header;
@@ -268,18 +306,12 @@ static void html_css_fetcher_poll(lwc_string *scheme)
 			assert(c->locked == false);
 		}
 
-		/* Compute next fetch item at the last possible moment as
-		 * processing this item may have added to the ring.
+		/* fetch_free() -> html_css_fetcher_free() takes this item
+		 * out of the ring, which is what advances the head.
 		 */
-		next = c->r_next;
-
 		fetch_remove_from_queues(c->parent_fetch);
 		fetch_free(c->parent_fetch);
-
-		/* Advance to next ring entry, exiting if we've reached
-		 * the start of the ring or the ring has become empty
-		 */
-	} while ( (c = next) != ring && ring != NULL);
+	}
 }
 
 /* exported interface documented in html_internal.h */

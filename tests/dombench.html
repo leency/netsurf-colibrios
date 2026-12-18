@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html><head><title>dombench</title>
+<meta name="ns-sweep" content="measure"></head><body>
+<!-- What the common DOM operations cost, per call, for A/B of the binding
+     layer. Each case runs in its own timer task and stops after ~400 ms so
+     no task crosses the engine's elastic-clock cap (2 s per entry, see
+     nsk_elastic_ms). The result goes to the log as one JSLOG line:
+       DOMBENCH name=ns/op name=ns/op ...
+     Same page in a desktop browser for the shape of the numbers. -->
+<div id="root"></div>
+<pre id="out">running...</pre>
+<script>
+(function () {
+	var root = document.getElementById('root');
+	var i, j, row;
+
+	/* 20 rows x 10 cells, attributes and classes as a real page has them */
+	for (i = 0; i < 20; i++) {
+		row = document.createElement('div');
+		row.className = 'row r' + i;
+		row.setAttribute('data-i', '' + i);
+		for (j = 0; j < 10; j++) {
+			var c = document.createElement('span');
+			c.className = 'cell c' + j;
+			c.id = 'c' + i + '_' + j;
+			c.appendChild(document.createTextNode('t' + j));
+			row.appendChild(c);
+		}
+		root.appendChild(row);
+	}
+	var cell = document.getElementById('c5_5');
+	var res = [];
+	var sink = 0;
+
+	function walk(n) {
+		var k = 0;
+		for (var x = n.firstChild; x; x = x.nextSibling)
+			k += 1 + walk(x);
+		return k;
+	}
+
+	var cases = [
+		['getById', function () { return document.getElementById('c7_3') ? 1 : 0; }],
+		['firstChild', function () { return cell.firstChild ? 1 : 0; }],
+		['parentNode', function () { return cell.parentNode ? 1 : 0; }],
+		['nodeType', function () { return cell.nodeType; }],
+		['tagName', function () { return cell.tagName.length; }],
+		['walk441', function () { return walk(root); }, 441],
+		['childNodes_i', function () { return root.childNodes[7] ? 1 : 0; }],
+		['children_len', function () { return root.children.length; }],
+		['getAttr', function () { return cell.getAttribute('class').length; }],
+		['setAttr', function () { cell.setAttribute('data-x', 'v'); return 1; }],
+		['className_get', function () { return cell.className.length; }],
+		['classList_has', function () { return cell.classList.contains('cell') ? 1 : 0; }],
+		['classList_toggle', function () { cell.classList.toggle('on'); return 1; }],
+		['style_set', function () { cell.style.width = '10px'; return 1; }],
+		['style_get', function () { return cell.style.width.length; }],
+		['textContent_get', function () { return cell.textContent.length; }],
+		['create_append_remove', function () {
+			var e = document.createElement('i');
+			cell.appendChild(e);
+			cell.removeChild(e);
+			return 1;
+		}],
+		['querySelector', function () { return root.querySelector('.c9') ? 1 : 0; }],
+		['event_dispatch', function () {
+			cell.dispatchEvent(new Event('x'));
+			return 1;
+		}],
+		['document_body', function () { return document.body ? 1 : 0; }]
+	];
+	cell.addEventListener('x', function () { sink++; });
+
+	/* The fast paths must give the same answers: one JSLOG line,
+	   DOMCHECK ok or DOMCHECK FAIL name name ... */
+	var bad = [];
+	function check(name, v) { if (!v) bad.push(name); }
+	check('body_is_first_body', document.body === document.getElementsByTagName('body')[0]);
+	check('body_parent_is_html', document.body.parentNode === document.documentElement);
+	check('same_wrapper', cell.parentNode === cell.parentNode && cell.parentNode === root.childNodes[5]);
+	check('first_is_child0', root.firstChild === root.childNodes[0]);
+	check('child_text', cell.firstChild.nodeValue === 't5');
+	var fresh = document.createElement('b');
+	fresh.id = 'fresh';
+	cell.appendChild(fresh);
+	check('appended_found', document.getElementById('fresh') === fresh && fresh.parentNode === cell);
+	cell.removeChild(fresh);
+	check('removed_gone', document.getElementById('fresh') === null && fresh.parentNode === null);
+	check('expando_kept', (cell.parentNode.foo = 7, root.childNodes[5].foo === 7));
+	check('walk_count', walk(root) === 420);
+	console.log('DOMCHECK ' + (bad.length ? 'FAIL ' + bad.join(' ') : 'ok'));
+
+	var now = typeof performance !== 'undefined' && performance.now ?
+		function () { return performance.now(); } : Date.now;
+
+	function one(k) {
+		if (k >= cases.length) {
+			var line = 'DOMBENCH ' + res.join(' ');
+			console.log(line);
+			document.getElementById('out').textContent = res.join('\n');
+			document.title = 'dombench done';
+			return;
+		}
+		var f = cases[k][1], per = cases[k][2] || 1;
+		var n = 0, t0 = now(), t;
+		for (var w = 0; w < 20; w++)
+			sink += f();
+		t0 = now();
+		do {
+			for (var r = 0; r < 50; r++)
+				sink += f();
+			n += 50;
+			t = now() - t0;
+		} while (t < 400);
+		res.push(cases[k][0] + '=' + Math.round(t * 1e6 / (n * per)));
+		setTimeout(function () { one(k + 1); }, 50);
+	}
+	window.onload = function () { setTimeout(function () { one(0); }, 500); };
+})();
+</script>
+</body></html>

@@ -1,0 +1,259 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>slotassign</title>
+<style>body{font:13px monospace;margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- C: a DECLARATIVE shadow root, written by the server and built by the
+     parser. ibm.com's heading is this shape, and it is the one case where the
+     <template>'s children come out of the parser rather than out of a script.
+     If a template's content is kept as ORDINARY CHILDREN rather than in a
+     separate .content fragment, then host.textContent walks straight into the
+     stylesheet -- and a component that echoes its own text back into the
+     shadow root writes the whole sheet as visible text. -->
+<x-decl id="c">
+  <template shadowrootmode="open">
+    <style>@charset "UTF-8";:root{--cds-grid-gutter:2rem}.a{color:#161616;display:block;font-size:1rem;line-height:1.5}.b{color:#0f62fe}.c{background:#f4f4f4}.d{border:1px solid #e0e0e0}.e{padding:1rem 2rem}.f{max-width:40rem}.g{text-transform:uppercase}</style>
+    <slot></slot>
+  </template>
+  Heading text
+</x-decl>
+
+<script>
+/* Does a slot claim the shadow root itself, and does the host's textContent
+ * include the shadow tree?
+ *
+ * ibm.com's <c4d-content-block-heading> ends up with a 379,932-char BARE TEXT
+ * NODE in its shadow root, sitting between lit-html marker comments and next
+ * to a <style> whose own text is 379,848 chars. 82 + 379,848 = 379,930: the
+ * host's light text followed by the whole stylesheet. A component that
+ * renders its slotted content as text -- `assignedNodes().map(n =>
+ * n.textContent)` is the ordinary idiom -- would produce exactly that IF the
+ * slot were handed the shadow root's own <template> as one of the host's
+ * light children, because that template's textContent IS the stylesheet.
+ *
+ * attach_host() in html/shadow.c skips the template by identity, and
+ * slotAssignedNodes() in polyfill.js does the same with `child !== root`.
+ * This checks both ends: what the slot says is assigned, and what the host
+ * and the assigned nodes say their text is. A TEMPLATE in the assigned list,
+ * or a host textContent that carries the CSS, is the bug. */
+
+var CSS = '@charset "UTF-8";:root{--cds-grid-gutter:2rem}' +
+  '.a{color:#161616;display:block;font-size:1rem;line-height:1.5}' +
+  '.b{color:#0f62fe}.c{background:#f4f4f4}.d{border:1px solid #e0e0e0}' +
+  '.e{padding:1rem 2rem}.f{max-width:40rem}.g{text-transform:uppercase}';
+
+var log = [];
+var ok = true;
+
+function say(pass, text) {
+  if (!pass) { ok = false; }
+  log.push((pass ? 'PASS ' : 'FAIL ') + text);
+}
+
+function names(list) {
+  var out = [];
+  var i;
+
+  for (i = 0; list && i < list.length; i++) {
+    out.push(list[i].nodeType === 3 ?
+             ('#text[' + String(list[i].data || '').length + ']') :
+             String(list[i].nodeName));
+  }
+  return out.join(',');
+}
+
+function probe(name, host, slot) {
+  var an, txt, i, sawTemplate = false, assignedText = 0;
+
+  an = (slot && typeof slot.assignedNodes === 'function') ?
+         slot.assignedNodes() : null;
+  if (an === null) {
+    say(false, name + ' has no assignedNodes()');
+    return;
+  }
+  for (i = 0; i < an.length; i++) {
+    if (String(an[i].nodeName).toUpperCase() === 'TEMPLATE') {
+      sawTemplate = true;
+    }
+    assignedText += String(an[i].textContent === undefined ?
+                           (an[i].data || '') : an[i].textContent).length;
+  }
+  txt = String(host.textContent || '').length;
+
+  log.push(name + ': assigned=[' + names(an) + '] assignedTextLen=' +
+           assignedText + ' host.textContent=' + txt +
+           ' hostH=' + host.offsetHeight);
+  say(sawTemplate === false, name + ' slot does not claim the <template>');
+  /* The light text is 'Heading text' -- 12 chars. Anything near the CSS
+   * length means the stylesheet leaked into what the component can read. */
+  say(assignedText < 200, name + ' assigned text is ' + assignedText +
+      ' chars (want <200)');
+  say(txt < 200, name + ' host.textContent is ' + txt + ' chars (want <200)');
+}
+
+/* A: attachShadow, style + slot -- the Lit shape. */
+var a = document.createElement('x-a');
+a.appendChild(document.createTextNode('Heading text'));
+document.body.appendChild(a);
+var ra = a.attachShadow({ mode: 'open' });
+ra.innerHTML = '<style>' + CSS + '</style><slot></slot>';
+
+/* B: the same, but the component renders its slotted text back into the
+ * shadow root -- which is what turns a wrong assignedNodes() into a wall of
+ * visible CSS rather than a harmless miscount. */
+var b = document.createElement('x-b');
+b.appendChild(document.createTextNode('Heading text'));
+document.body.appendChild(b);
+var rb = b.attachShadow({ mode: 'open' });
+rb.innerHTML = '<style>' + CSS + '</style><slot></slot>';
+
+window.onload = function () {
+  setTimeout(function () {
+    var i, an, echo = '';
+
+    probe('A attachShadow', a, ra.querySelector('slot'));
+    probe('B echoing', b, rb.querySelector('slot'));
+
+    /* C reads its slot out of the declarative template's content, which is
+     * also the thing under test -- so ask both ways and say which answered. */
+    var cel = document.getElementById('c');
+    var ctmpl = cel.getElementsByTagName('template')[0];
+    var cslot = (cel.shadowRoot &&
+                 typeof cel.shadowRoot.querySelector === 'function') ?
+                  cel.shadowRoot.querySelector('slot') :
+                  (ctmpl && ctmpl.content ?
+                     ctmpl.content.querySelector('slot') : null);
+
+    log.push('C template: content=' + (ctmpl && ctmpl.content ? 'yes' : 'no') +
+             ' childNodes=' + (ctmpl ? ctmpl.childNodes.length : '?') +
+             ' template.textContent=' +
+             (ctmpl ? String(ctmpl.textContent || '').length : '?'));
+    say(ctmpl !== undefined && ctmpl !== null && ctmpl.childNodes.length === 0,
+        'C <template> keeps no ordinary children (has ' +
+        (ctmpl ? ctmpl.childNodes.length : '?') + ')');
+    probe('C declarative', cel, cslot);
+
+    /* textContent is guarded against the template's ordinary children, but it
+     * is not the only way a component reads its own text. Ask every reader a
+     * Carbon/Lit component actually uses: the one that comes back carrying the
+     * stylesheet is the leak. The light text is 12-19 chars; the sheet is
+     * ~300. */
+    (function () {
+      function len(what, fn) {
+        var v;
+
+        try {
+          v = fn();
+        } catch (e) {
+          log.push('C reader ' + what + ' THREW ' + e);
+          return;
+        }
+        if (v === undefined || v === null) {
+          log.push('C reader ' + what + ' = (undefined)');
+          return;
+        }
+        v = String(v);
+        log.push('C reader ' + what + ' = ' + v.length + ' chars' +
+                 (v.indexOf('@charset') !== -1 ? ' CSS!' : ''));
+        /* Only the readers a page uses on the HOST are assertions. Reading
+         * the template's own content back -- template.innerHTML,
+         * content.textContent -- is supposed to return the stylesheet: that
+         * is what a content fragment is for, and Chrome answers the same for
+         * a template it has not consumed. Those stay informational. */
+        if (what.indexOf('template.') !== 0 && what.indexOf('content.') !== 0) {
+          say(v.indexOf('@charset') === -1,
+              'C reader ' + what + ' is free of the stylesheet');
+        }
+      }
+
+      len('textContent', function () { return cel.textContent; });
+      len('innerText', function () { return cel.innerText; });
+      len('innerHTML', function () { return cel.innerHTML; });
+      len('template.innerHTML', function () { return ctmpl.innerHTML; });
+      len('template.textContent', function () { return ctmpl.textContent; });
+      len('template.innerText', function () { return ctmpl.innerText; });
+      len('content.textContent', function () { return ctmpl.content.textContent; });
+      log.push('C childNodes=' + cel.childNodes.length +
+               ' names=' + names(cel.childNodes));
+
+      /* Are the template's "ordinary children" the SAME nodes as its
+       * content fragment's, or a second copy? Aliasing is a binding that
+       * answers childNodes off the fragment -- harmless bookkeeping.
+       * Two distinct sets is real duplication, and then everything that
+       * walks the DOM sees the stylesheet twice. */
+      /* The shape that actually bites: walk the host's children by hand,
+       * firstChild/nextSibling, the way a component collects its own text.
+       * A <template> is not supposed to have children, so an honest walk
+       * steps straight over it. If equipping the shadow root has made the
+       * template answer with the FRAGMENT's children, the walk descends into
+       * the shadow tree and comes back carrying the stylesheet -- which is
+       * ibm.com's 379,932-character text node, reproduced. */
+      (function () {
+        var text = '';
+        var stack = [cel.firstChild];
+        var n, guard = 0;
+
+        while (stack.length > 0 && guard++ < 5000) {
+          n = stack.pop();
+          while (n) {
+            if (n.nodeType === 3) {
+              text += String(n.data || '');
+            } else if (n.firstChild) {
+              stack.push(n.firstChild);
+            }
+            n = n.nextSibling;
+          }
+        }
+        log.push('C manual walk collected ' + text.length + ' chars' +
+                 (text.indexOf('@charset') !== -1 ? ' CSS!' : ''));
+        say(text.indexOf('@charset') === -1,
+            'C manual child walk stays out of the shadow tree');
+      })();
+
+      if (ctmpl && ctmpl.content) {
+        var tk = ctmpl.childNodes;
+        var ck = ctmpl.content.childNodes;
+
+        log.push('C tmpl.childNodes=' + tk.length + ' [' + names(tk) + ']');
+        log.push('C content.childNodes=' + ck.length + ' [' + names(ck) + ']');
+        log.push('C same first node = ' +
+                 (tk.length && ck.length ? (tk[0] === ck[0]) : 'n/a') +
+                 ', tmpl[0].parentNode is ' +
+                 (tk.length ? (tk[0].parentNode === ctmpl ? 'the template' :
+                   (tk[0].parentNode === ctmpl.content ? 'the fragment' :
+                    String(tk[0].parentNode && tk[0].parentNode.nodeName))) :
+                  'n/a'));
+      }
+    })();
+
+    /* The echo: exactly the idiom c4d uses. If assignedNodes() is right this
+     * writes 12 characters; if it is wrong it writes the stylesheet, and the
+     * host grows by thousands of pixels -- the ibm.com failure, reproduced. */
+    an = rb.querySelector('slot').assignedNodes();
+    for (i = 0; i < an.length; i++) {
+      echo += (an[i].textContent === undefined ?
+               (an[i].data || '') : an[i].textContent);
+    }
+    rb.appendChild(document.createTextNode(echo));
+
+    setTimeout(function () {
+      var h = b.offsetHeight;
+
+      log.push('B after echo: wrote ' + echo.length + ' chars, host h=' + h);
+      say(h < 100, 'B host after echo is ' + h + 'px (want <100)');
+      log.push('document height ' + document.documentElement.scrollHeight);
+
+      var verdict = ok ? 'ALL PASS' : 'FAIL';
+      var k;
+
+      document.getElementById('out').textContent =
+        log.join('\n') + '\n' + verdict;
+      for (k = 0; k < log.length; k++) {
+        console.log('slotassign| ' + log[k]);
+      }
+      console.log('slotassign= ' + verdict);
+    }, 700);
+  }, 300);
+};
+</script>

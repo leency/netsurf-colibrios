@@ -1,0 +1,227 @@
+/* HTML object element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLObjectElement()
+%{
+#include "utils/corestrings.h"
+#include "utils/nsurl.h"
+#include "content/hlcache.h"
+#include "html/box.h"
+#include "html/box_construct.h"
+#include "html/private.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "html/xml_doc.h"
+
+/* ColibriOS: the document loaded into this object, or NULL.
+ *
+ * The child content hangs off the box the object element generated
+ * (box->object is set once the fetch converts), so nothing is available
+ * before load completion or for a display:none object -- undefined then,
+ * matching the nullable IDL type.  HTML content answers with its live
+ * document; XML content (image/svg+xml, text/xml, application/xml --
+ * Acid3 69/74-78 walk these with plain DOM) is parsed from its source
+ * bytes once and cached on the element.
+ */
+static dom_document *nsk_object_document(dom_node *node)
+{
+	struct box *box;
+
+	if (node == NULL) {
+		return NULL;
+	}
+
+	box = box_for_node(node);
+	if (box == NULL || box->object == NULL) {
+		return NULL;
+	}
+
+	return nsk_xml_doc_for_handle(box->object, node);
+}
+%}
+
+init HTMLObjectElement(struct dom_html_element *html_object_element::html_element);
+
+getter HTMLObjectElement::contentDocument()
+%{
+	dom_document *doc = nsk_object_document(((node_private_t *)priv)->node);
+
+	if (doc == NULL) {
+		return JS_UNDEFINED; /* coerced to undefined */
+	}
+
+	return nsq_node(ctx, (dom_node *)doc);
+%}
+
+/* Same document as contentDocument: with no plugin boundary here there is
+ * nothing SVG-specific to distinguish. */
+method HTMLObjectElement::getSVGDocument()
+%{
+	dom_document *doc = nsk_object_document(((node_private_t *)priv)->node);
+
+	if (doc == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_node(ctx, (dom_node *)doc);
+%}
+
+getter HTMLObjectElement::align();
+setter HTMLObjectElement::align();
+
+getter HTMLObjectElement::archive();
+setter HTMLObjectElement::archive();
+
+getter HTMLObjectElement::border();
+setter HTMLObjectElement::border();
+
+getter HTMLObjectElement::codeBase();
+setter HTMLObjectElement::codeBase();
+
+getter HTMLObjectElement::code();
+setter HTMLObjectElement::code();
+
+getter HTMLObjectElement::codeType();
+setter HTMLObjectElement::codeType();
+
+/* data is a URL-reflecting attribute: the getter answers the absolute URL
+ * resolved against the document base, not the raw attribute text. */
+getter HTMLObjectElement::data()
+%{
+	dom_string *attr = NULL;
+	html_content *htmlc;
+	nsurl *abs = NULL;
+	JSValue ret;
+
+	if (dom_element_get_attribute(((node_private_t *)priv)->node, corestring_dom_data, &attr) !=
+			DOM_NO_ERR || attr == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	htmlc = nsk_node_content(((node_private_t *)priv)->node);
+	if (htmlc != NULL && htmlc->base_url != NULL &&
+	    nsurl_join(htmlc->base_url, dom_string_data(attr), &abs) ==
+			NSERROR_OK) {
+		ret = JS_NewString(ctx, nsurl_access(abs));
+		nsurl_unref(abs);
+	} else {
+		ret = nsq_dom_string(ctx, attr);
+	}
+	dom_string_unref(attr);
+	return ret;
+%}
+setter HTMLObjectElement::data();
+
+getter HTMLObjectElement::declare();
+setter HTMLObjectElement::declare();
+
+getter HTMLObjectElement::height();
+setter HTMLObjectElement::height();
+
+getter HTMLObjectElement::name();
+setter HTMLObjectElement::name();
+
+getter HTMLObjectElement::standby();
+setter HTMLObjectElement::standby();
+
+getter HTMLObjectElement::type();
+setter HTMLObjectElement::type();
+
+getter HTMLObjectElement::useMap();
+setter HTMLObjectElement::useMap();
+
+getter HTMLObjectElement::width();
+setter HTMLObjectElement::width();
+
+/* The rest of <object>: the two spacing attributes, the form owner, and the
+ * validation family. */
+
+prologue HTMLObjectElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLObjectElement::hspace()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "hspace", 0);
+%}
+
+setter HTMLObjectElement::hspace()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "hspace", val);
+%}
+
+getter HTMLObjectElement::vspace()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "vspace", 0);
+%}
+
+setter HTMLObjectElement::vspace()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "vspace", val);
+%}
+
+/* An <object> gets no browsing context of its own here, so there is no
+ * window behind it to hand back. */
+getter HTMLObjectElement::contentWindow()
+%{
+	return JS_NULL;
+%}
+
+/* The form this element belongs to: the one named by a form="" attribute,
+ * or the nearest <form> ancestor. */
+getter HTMLObjectElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* ---- constraint validation ----------------------------------------------
+ *
+ * A object is barred from constraint validation -- it submits nothing a
+ * constraint could describe -- so this whole family answers "no constraints,
+ * always valid".  That is not the same as answering undefined, which is what
+ * it did: a form library that walks every element and calls checkValidity()
+ * got a TypeError on the first one of these it met, and stopped validating
+ * the rest of the form.
+ *
+ * The shared helpers already know these tags are barred; see
+ * nsk_will_validate(). */
+getter HTMLObjectElement::willValidate()
+%{
+	return JS_NewBool(ctx, nsk_will_validate(((node_private_t *)priv)->node));
+%}
+
+getter HTMLObjectElement::validity()
+%{
+	return nsk_push_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLObjectElement::validationMessage()
+%{
+	return nsk_push_validation_message(ctx,
+					   ((node_private_t *)priv)->node);
+%}
+
+method HTMLObjectElement::checkValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLObjectElement::reportValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLObjectElement::setCustomValidity()
+%{
+	return nsk_set_custom_validity(ctx, ((node_private_t *)priv)->node, argv[0]);
+%}

@@ -1759,6 +1759,28 @@ urldb_parse_avpair(struct cookie_internal_data *c,
 			c->domain = strdup(v);
 			if (!c->domain)
 				return false;
+		} else if (v[0] != '\0') {
+			/* RFC 6265 5.2.3: the leading dot is optional, and a
+			 * Domain attribute without one names the same domain
+			 * cookie. Ignoring it -- as this used to -- turned the
+			 * cookie into a host-only one, and host-only cookies
+			 * live in a per-SCHEME path tree here, so the same
+			 * cookie set over http and over https became TWO.
+			 * Cloudflare's `__cf_bm; Domain=stackoverflow.com`
+			 * is set on the http->https redirect hop and again on
+			 * the TLS response, and stackoverflow.com then got
+			 * `__cf_bm=...; __cflb=...; __cf_bm=...` on every
+			 * request -- a header no real browser sends, in front
+			 * of a bot check (2026-09-10). Same domain-match
+			 * rules as the dotted form apply below. */
+			size_t dlen = strlen(v);
+
+			c->domain_from_set = true;
+			c->domain = malloc(dlen + 2);
+			if (!c->domain)
+				return false;
+			c->domain[0] = '.';
+			memcpy(c->domain + 1, v, dlen + 1);
 		}
 	} else if (strcasecmp(n, "Max-Age") == 0) {
 		int temp = atoi(v);
@@ -2251,6 +2273,72 @@ static struct host_part *urldb_add_host(const char *host)
 
 
 /**
+ * Drop the other spelling of a cookie on one host.
+ *
+ * RFC 6265 keys a cookie by (name, domain, path); `Domain=` naming the
+ * request host and no `Domain=` at all are the same cookie.  This tree
+ * keeps the two apart -- a domain cookie hangs off host_part::paths, a
+ * host-only one off a per-scheme path node -- so a jar written before
+ * `Domain=host` became a domain cookie (urldb_parse_avpair, 2026-09-10)
+ * still holds the host-only record, and urldb_get_cookie then emits
+ * BOTH, the stale one first.  phpBB reads the first `..._sid`, finds no
+ * such session and issues a new one on every request, so the form token
+ * never matches and board.kolibrios.org answered every login with "The
+ * submitted form was invalid".
+ *
+ * \param parent Path node to purge, recursively
+ * \param name   Cookie name to match
+ * \param path   Cookie path to match
+ * \param base   Host the cookie belongs to, without any leading dot
+ * \param keep   The record just inserted; never removed
+ */
+static void
+urldb_purge_cookie_alias(struct path_data *parent,
+			 const char *name,
+			 const char *path,
+			 const char *base,
+			 struct cookie_internal_data *keep)
+{
+	struct cookie_internal_data *d, *next;
+	struct path_data *child;
+
+	if (parent == NULL)
+		return;
+
+	for (d = parent->cookies; d != NULL; d = next) {
+		const char *dbase;
+
+		next = d->next;
+
+		if (d == keep)
+			continue;
+
+		dbase = (d->domain[0] == '.') ? d->domain + 1 : d->domain;
+
+		if (strcasecmp(dbase, base) != 0 ||
+		    strcmp(d->name, name) != 0 ||
+		    strcmp(d->path, path) != 0)
+			continue;
+
+		if (d->next)
+			d->next->prev = d->prev;
+		else
+			parent->cookies_end = d->prev;
+		if (d->prev)
+			d->prev->next = d->next;
+		else
+			parent->cookies = d->next;
+
+		cookie_manager_remove((struct cookie_data *)d);
+		urldb_free_cookie(d);
+	}
+
+	for (child = parent->children; child != NULL; child = child->next)
+		urldb_purge_cookie_alias(child, name, path, base, keep);
+}
+
+
+/**
  * Insert a cookie into the database
  *
  * \param c The cookie to insert
@@ -2332,7 +2420,17 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 			cookie_manager_remove((struct cookie_data *)d);
 
 			urldb_free_cookie(d);
+
+			/* A delete has to reach the other spelling too. */
+			urldb_purge_cookie_alias(
+				(struct path_data *) &h->paths,
+				c->name, c->path,
+				(c->domain[0] == '.') ? c->domain + 1
+						      : c->domain,
+				NULL);
+
 			urldb_free_cookie(c);
+			return true;
 		} else {
 			/* replace d with c */
 			c->prev = d->prev;
@@ -2362,6 +2460,16 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 
 		cookie_manager_add((struct cookie_data *)c);
 	}
+
+	/* One cookie, one record: a domain cookie for this host and a
+	 * host-only one of the same name live in different corners of the
+	 * tree, and sending both breaks sessions (see
+	 * urldb_purge_cookie_alias). */
+	urldb_purge_cookie_alias((struct path_data *) &h->paths,
+				 c->name, c->path,
+				 (c->domain[0] == '.') ? c->domain + 1
+						       : c->domain,
+				 c);
 
 	return true;
 }

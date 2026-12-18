@@ -590,6 +590,21 @@ bool selection_active(struct selection *s)
 	return s->defined;
 }
 
+/* Exported interface documented in desktop/selection.h */
+bool selection_get_range(struct selection *s, unsigned *start, unsigned *end)
+{
+	if (s == NULL || !s->defined) {
+		return false;
+	}
+	if (start != NULL) {
+		*start = s->start_idx;
+	}
+	if (end != NULL) {
+		*end = s->end_idx;
+	}
+	return true;
+}
+
 bool selection_dragging(struct selection *s)
 {
 	return s->drag_state != DRAG_NONE;

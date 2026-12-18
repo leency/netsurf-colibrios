@@ -78,6 +78,9 @@ typedef enum {
 	/** All script types. */
 	CONTENT_SCRIPT		= 0x40,
 
+	/** content is a font file (a downloaded @font-face src) */
+	CONTENT_FONT		= 0x80,
+
 	/** Any content matches */
 	CONTENT_ANY		= 0x7f
 } content_type;
@@ -176,7 +179,18 @@ typedef enum {
 	CONTENT_MSG_GADGETCLICK,
 
 	/** A free text search action has occurred */
-	CONTENT_MSG_TEXTSEARCH
+	CONTENT_MSG_TEXTSEARCH,
+
+	/**
+	 * A stylesheet's @import has been resolved after the fact.
+	 *
+	 * A sheet's own rules are live as soon as it is parsed; an @import
+	 * in it is a separate fetch, so the rule it names stands empty until
+	 * that fetch lands (see nscss_register_imports). This says the sheet
+	 * has changed under everyone who is already using it -- the content
+	 * itself went DONE long before.
+	 */
+	CONTENT_MSG_CSSIMPORT
 } content_msg;
 
 

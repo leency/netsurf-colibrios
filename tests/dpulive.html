@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>DPU live: chatgpt.com's real partial-update runtime, driven by hand</title>
+<!--
+  Companion to dpuchain.html. That one checks the DOM primitives in isolation;
+  this one loads chatgpt.com's ACTUAL declarative-partial-updates runtime
+  (tests/dpu/, verbatim) and pushes real DPU frames through it, so the dynamic
+  half is under test too: the stream polyfills, the MutationObserver that
+  notices inserted templates, the requestAnimationFrame queue that applies
+  them, and the Web Animations calls the reveal path makes on the way.
+
+  On the wire an answer arrives as a run of
+
+	<template data-web-mobile-dpu-frame="LEN">PAYLOAD</template>
+
+  frames -- LEN is the payload length in code units, not a frame number.
+  client-shared's xc() re-frames them into a WritableStream and hands each
+  PAYLOAD to createPayloadSink().write(). makeFrameSink() below is that code,
+  copied so the fixture drives the same path.
+
+  A payload names its target with a processing instruction already in the
+  document -- `<?start name="x">` ... `<?end>` -- and carries
+  `<template for="x">`. When the runtime cannot apply one, qe() returns []
+  and the frame is dropped WITHOUT an exception reaching the page: a counter
+  ticks and nothing else happens. That is what the browser looked like on
+  2026-08-28 -- 15161 bytes of answer read to the last byte, assistant bubble
+  empty, no `complete` event, and the site's 10s watchdog painting "Unable to
+  connect".
+
+  Three targets, because the runtime takes a different route through qe() for
+  each and the difference is the diagnosis:
+
+	plain	a bare range, nothing around it
+	md	the same inside an assistant turn, so the word-reveal
+		machinery (Re(), which calls into Web Animations) runs
+	block	a real `[data-assistant-stream-block]` payload, what an
+		answer actually looks like
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 62em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+h2 {
+	font-size: 1.05em; margin: 26px 0 8px; padding-bottom: 4px;
+	border-bottom: 2px solid #8884;
+}
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 24em; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+#thread { border: 1px solid #8884; padding: 6px 10px; margin: 8px 0; }
+#counters { font-family: ui-monospace, monospace; font-size: 12px;
+	white-space: pre-wrap; word-break: break-all; color: #666; }
+</style>
+
+<h1>DPU live</h1>
+<p class="lede">chatgpt.com's own partial-update runtime, fed real frames. A
+red row is an answer that would never appear on the site.</p>
+<div id="summary">running&hellip;</div>
+
+<div id="thread">
+  <div id="host-plain"><?start name="t-plain">placeholder-plain<?end></div>
+
+  <div data-message-role="assistant" data-message-streaming="" id="turn-md">
+    <div data-assistant-markdown="" id="host-md">
+      <?start name="t-md">placeholder-md<?end>
+    </div>
+  </div>
+
+  <div data-message-role="assistant" data-message-streaming="" id="turn-block">
+    <div data-assistant-markdown="" id="host-block">
+      <?start name="t-block">placeholder-block<?end>
+    </div>
+  </div>
+</div>
+
+<table id="out">
+<thead><tr><th class="n">check</th><th class="st">st</th><th class="v">got / want</th></tr></thead>
+<tbody></tbody>
+</table>
+
+<h2>runtime counters</h2>
+<div id="counters">&mdash;</div>
+
+<script src="dpu/declarative-partial-updates.js"
+	data-html-setters-polyfill-src="dpu/html-setters-polyfill.js"></script>
+<script>
+(function () {
+	var rows = [], pass = 0, fail = 0, done = false;
+
+	function log(s) {
+		try { console.log('DPULIVE ' + s); } catch (e) {}
+	}
+
+	function check(name, got, want) {
+		var ok = String(got) === String(want);
+		if (ok) { pass++; } else { fail++; }
+		rows.push([name, ok, got, want]);
+		log((ok ? 'ok   ' : 'FAIL ') + name +
+		    ' got=[' + got + ']' + (ok ? '' : ' want=[' + want + ']'));
+	}
+
+	function finish() {
+		if (done) { return; }
+		done = true;
+		var tb = document.querySelector('#out tbody'), i;
+		for (i = 0; i < rows.length; i++) {
+			var r = rows[i], tr = document.createElement('tr');
+			tr.innerHTML = '<td class="n"></td><td class="st"></td>' +
+				'<td class="v"></td>';
+			tr.children[0].textContent = r[0];
+			tr.children[1].textContent = r[1] ? 'ok' : 'BAD';
+			tr.children[1].className = 'st ' + (r[1] ? 'ok' : 'bad');
+			tr.children[2].textContent = r[1] ? String(r[2]) :
+				String(r[2]) + '   want ' + String(r[3]);
+			tb.appendChild(tr);
+		}
+		var R = window.__webMobileDeclarativePartialUpdates;
+		var snap = R ? R.getPerformanceSnapshot() : null;
+		var txt = snap ? JSON.stringify(snap) : '(no runtime)';
+		document.getElementById('counters').textContent = txt;
+		log('counters ' + txt);
+		var s = document.getElementById('summary');
+		s.textContent = pass + ' / ' + (pass + fail) + ' pass';
+		s.className = fail ? 'bad' : 'ok';
+		log('total ' + pass + '/' + (pass + fail) + ' fail=' + fail);
+	}
+
+	/* ---- the APIs the runtime calls without ever feature-testing ----- */
+
+	function has(obj, name) {
+		try { return typeof obj[name] === 'function'; }
+		catch (e) { return false; }
+	}
+
+	var probe = document.getElementById('thread');
+	check('Element.getAnimations', has(probe, 'getAnimations'), true);
+	check('Element.animate', has(probe, 'animate'), true);
+	check('document.getAnimations', has(document, 'getAnimations'), true);
+	check('window.matchMedia', has(window, 'matchMedia'), true);
+	check('queueMicrotask', has(window, 'queueMicrotask'), true);
+	check('MutationObserver', typeof MutationObserver === 'function', true);
+	check('WritableStream', typeof WritableStream === 'function', true);
+	check('TransformStream', typeof TransformStream === 'function', true);
+	check('ReadableStream.pipeThrough',
+		typeof ReadableStream === 'function' &&
+		has(ReadableStream.prototype, 'pipeThrough'), true);
+	check('ReadableStream.pipeTo',
+		typeof ReadableStream === 'function' &&
+		has(ReadableStream.prototype, 'pipeTo'), true);
+	check('TextDecoder', typeof TextDecoder === 'function', true);
+
+	var gaErr = '(no)';
+	try { probe.getAnimations({ subtree: true }); }
+	catch (e) { gaErr = String(e && e.message || e); }
+	check('el.getAnimations({subtree:true}) throws', gaErr, '(no)');
+
+	/* ---- xc() from client-shared, same shape ------------------------- */
+
+	var FRAME_RE = /^<template data-web-mobile-dpu-frame="(\d+)">/;
+	var FRAME_PRE = '<template data-web-mobile-dpu-frame="';
+	var FRAME_END = '</template>';
+
+	function frame(payload) {
+		return FRAME_PRE + payload.length + '">' + payload + FRAME_END;
+	}
+
+	function makeFrameSink(report) {
+		var buf = '', sink = null;
+		function get() {
+			var R = window.__webMobileDeclarativePartialUpdates;
+			if (!R) { throw new Error('runtime_unavailable'); }
+			if (!sink) { sink = R.createPayloadSink(); }
+			return sink;
+		}
+		return new WritableStream({
+			close: function () {
+				if (buf) { throw new Error('frame_truncated'); }
+				return sink ? sink.close() : undefined;
+			},
+			write: function (chunk) {
+				buf += chunk;
+				var chain = Promise.resolve();
+				while (buf) {
+					if (buf.indexOf('>') < 0) {
+						if (FRAME_PRE.indexOf(buf) === 0 ||
+						    buf.indexOf(FRAME_PRE) === 0) {
+							return chain;
+						}
+						throw new Error('frame_invalid');
+					}
+					var m = FRAME_RE.exec(buf);
+					if (!m) { throw new Error('frame_invalid'); }
+					var len = Number(m[1]), hl = m[0].length;
+					var tot = hl + len + FRAME_END.length;
+					if (buf.length < tot) { return chain; }
+					if (buf.slice(hl + len, tot) !== FRAME_END) {
+						throw new Error('frame_malformed');
+					}
+					var payload = buf.slice(hl, hl + len);
+					buf = buf.slice(tot);
+					report(payload);
+					chain = chain.then(function (p) {
+						return function () { return get().write(p); };
+					}(payload));
+				}
+				return chain;
+			}
+		});
+	}
+
+	/* Bytes in, text out, frames parsed, payloads applied -- split into
+	 * small pieces so the framing has to survive a mid-frame boundary the
+	 * way it does on a real chunked response. */
+	function pushFrames(text, report) {
+		var bytes = new TextEncoder().encode(text);
+		var at = 0;
+		var rs = new ReadableStream({
+			pull: function (c) {
+				if (at >= bytes.length) { c.close(); return; }
+				var end = Math.min(bytes.length, at + 37);
+				c.enqueue(bytes.slice(at, end));
+				at = end;
+			}
+		});
+		var dec = new TextDecoder();
+		var ts = new TransformStream({
+			flush: function (c) {
+				var t = dec.decode();
+				if (t) { c.enqueue(t); }
+			},
+			transform: function (chunk, c) {
+				var t = dec.decode(chunk, { stream: true });
+				if (t) { c.enqueue(t); }
+			}
+		});
+		return rs.pipeThrough(ts).pipeTo(makeFrameSink(report));
+	}
+
+	/* ---- the three cases --------------------------------------------- */
+
+	var CASES = [
+		{
+			id: 'plain', target: 't-plain', host: 'host-plain',
+			body: 'ANSWER-PLAIN', want: 'ANSWER-PLAIN'
+		},
+		{
+			id: 'md', target: 't-md', host: 'host-md',
+			body: 'ANSWER-MD', want: 'ANSWER-MD'
+		},
+		{
+			id: 'block', target: 't-block', host: 'host-block',
+			body: '<div data-assistant-stream-block ' +
+				'data-assistant-stream-block-index="0">' +
+				'<p>ANSWER-BLOCK</p></div>',
+			want: 'ANSWER-BLOCK'
+		}
+	];
+
+	/* Every add and remove under each host, in order: the difference
+	 * between "never inserted" and "inserted then taken away again". */
+	var mutations = {};
+	function watch(c) {
+		var h = document.getElementById(c.host);
+		mutations[c.id] = [];
+		new MutationObserver(function (recs) {
+			for (var i = 0; i < recs.length; i++) {
+				var r = recs[i], j;
+				for (j = 0; j < r.addedNodes.length; j++) {
+					mutations[c.id].push('+' +
+						nodeTag(r.addedNodes[j]));
+				}
+				for (j = 0; j < r.removedNodes.length; j++) {
+					mutations[c.id].push('-' +
+						nodeTag(r.removedNodes[j]));
+				}
+			}
+		}).observe(h, { childList: true, subtree: true });
+	}
+
+	function nodeTag(n) {
+		if (n.nodeType === 1) {
+			return n.tagName +
+				(n.hasAttribute('data-streaming-word') ? '[w]' : '');
+		}
+		if (n.nodeType === 3) { return 'text(' + n.data.length + ')'; }
+		if (n.nodeType === 8) { return 'comment'; }
+		return 'node' + n.nodeType;
+	}
+
+	function runCase(c) {
+		watch(c);
+		var payload = '<template for="' + c.target + '">' + c.body +
+			'</template>';
+		var seen = 0, err = '(no)';
+		return pushFrames(frame(payload), function () { seen++; })
+			.then(function () {}, function (e) {
+				err = String(e && e.message || e);
+			})
+			.then(function () {
+				check(c.id + ': stream rejected', err, '(no)');
+				check(c.id + ': frame re-parsed', seen, 1);
+				var fe = '(no)';
+				try {
+					window.__webMobilePresentationRuntime.flush();
+				} catch (e2) {
+					fe = String(e2 && e2.message || e2);
+				}
+				check(c.id + ': flush threw', fe, '(no)');
+				return new Promise(function (res) {
+					setTimeout(res, 300);
+				});
+			})
+			.then(function () {
+				var h = document.getElementById(c.host);
+				var t = (h ? h.textContent : '')
+					.replace(/\s+/g, ' ').replace(/^ | $/g, '');
+				/* innerHTML, not just text: an empty
+				 * [data-streaming-word] wrapper and nothing at
+				 * all are the same textContent and very
+				 * different bugs. */
+				log(c.id + ': host innerHTML=[' +
+					(h ? h.innerHTML : '(no host)')
+						.replace(/\s+/g, ' ')
+						.slice(0, 300) + ']');
+				log(c.id + ': mutations ' +
+					JSON.stringify(mutations[c.id] || []));
+				check(c.id + ': answer reached the DOM', t, c.want);
+			});
+	}
+
+	function runAll() {
+		check('runtime installed',
+			!!window.__webMobileDeclarativePartialUpdates, true);
+		check('dpu parser mode',
+			document.documentElement.dataset.webMobileDpuParser ||
+				'(unset)', 'polyfill');
+
+		var chain = Promise.resolve(), i;
+		for (i = 0; i < CASES.length; i++) {
+			chain = chain.then(function (c) {
+				return function () { return runCase(c); };
+			}(CASES[i]));
+		}
+		chain.then(function () {
+			var R = window.__webMobileDeclarativePartialUpdates;
+			var snap = R ? R.getPerformanceSnapshot() : {};
+			check('payloadSinkWrites', snap.payloadSinkWrites, 3);
+			check('applyCalls', snap.applyCalls, 3);
+			check('templatesApplied', snap.templatesApplied, 3);
+			check('presentationStaleTargetCount',
+				snap.presentationStaleTargetCount, 0);
+			finish();
+		}, function (e) {
+			check('run threw', String(e && e.message || e), '(no)');
+			finish();
+		});
+	}
+
+	/* de() installs the runtime asynchronously -- it may still be waiting
+	 * on the html-setters polyfill script. */
+	var waited = 0;
+	(function waitForRuntime() {
+		if (window.__webMobileDeclarativePartialUpdates) {
+			runAll();
+			return;
+		}
+		if ((waited += 50) > 5000) {
+			check('runtime installed', false, true);
+			finish();
+			return;
+		}
+		setTimeout(waitForRuntime, 50);
+	})();
+
+	window.addEventListener('error', function (e) {
+		log('window.onerror ' + (e && e.message));
+	});
+})();
+</script>

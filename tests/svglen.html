@@ -1,0 +1,189 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVG getTotalLength / getPointAtLength</title>
+<style>
+body { font: 14px sans-serif; margin: 16px; }
+td { padding: 2px 8px; font-family: monospace; }
+.ok { color: #080; } .bad { color: #c00; font-weight: bold; }
+svg { background: #eee; }
+.ring { transform: rotate(-90deg); }
+/* The stroke geometry from a STYLESHEET, which is the route apple.com takes:
+   no attribute and no inline style anywhere on these two. */
+#cssring { stroke-width: 6px; stroke-linecap: round; stroke-dasharray: 12 6; }
+#cssring circle, #plainring circle { fill: none; stroke: #0071e3; }
+</style>
+<h1 id="verdict">running...</h1>
+<p>apple.com sizes the progress ring on every inline-video card with
+<code>Math.ceil(circle.getTotalLength())</code> and hands that to
+<code>strokeDasharray</code>. With no such method the card initialiser threw
+once per card &mdash; 24 times on one load (2026-09-09); Apple catches it, so
+the rings simply never appeared. Each row prints what the engine measures and
+whether it matches the closed form.</p>
+
+<svg id="s" xmlns="http://www.w3.org/2000/svg" width="420" height="120">
+  <circle id="c" cx="60" cy="60" r="40"/>
+  <rect id="r" x="120" y="20" width="100" height="50" fill="none" stroke="#333"/>
+  <rect id="rr" x="120" y="80" width="100" height="30" rx="10" fill="none" stroke="#333"/>
+  <line id="l" x1="240" y1="20" x2="243" y2="24"/>
+  <polygon id="pg" points="260,20 263,24 263,20"/>
+  <path id="p" d="M280 20 L283 24 L283 20 Z"/>
+  <path id="pa" d="M 320 60 A 20 20 0 1 1 360 60 A 20 20 0 1 1 320 60 Z"/>
+  <ellipse id="e" cx="390" cy="60" rx="30" ry="20"/>
+  <g id="g"><rect x="0" y="0" width="10" height="10"/></g>
+  <text id="t" x="10" y="115">text</text>
+</svg>
+
+<p>The ring below is drawn the way Apple draws it: a full-circle dash whose
+length comes from getTotalLength(), offset to show 25%.</p>
+<svg class="ring" width="80" height="80" viewBox="0 0 80 80">
+  <circle id="ring" cx="40" cy="40" r="34" fill="none" stroke="#0071e3"
+          stroke-width="6" stroke-linecap="round"/>
+</svg>
+
+<p>And the same geometry from a stylesheet rather than from script. The left
+ring is styled by <code>#cssring { stroke-width: 6px; stroke-linecap: round;
+stroke-dasharray: 12 6 }</code> and carries no attribute of its own; the right
+one has no rule at all. Left thick and dashed, right a hairline.</p>
+<svg id="cssring" width="80" height="80" viewBox="0 0 80 80">
+  <circle cx="40" cy="40" r="34"/>
+</svg>
+<svg id="plainring" width="80" height="80" viewBox="0 0 80 80">
+  <circle cx="40" cy="40" r="34"/>
+</svg>
+
+<div id="d">html</div>
+<table id="tbl"></table>
+<script>
+(function () {
+  var t = document.getElementById('tbl'), fails = 0;
+  var TAU = 2 * Math.PI;
+
+  function row(name, got, pass) {
+    var tr = document.createElement('tr');
+    tr.className = pass ? 'ok' : 'bad';
+    tr.innerHTML = '<td>' + name + '</td><td>' + got + '</td><td>' +
+                   (pass ? 'PASS' : 'FAIL') + '</td>';
+    t.appendChild(tr);
+    if (!pass) fails++;
+    console.log('SVGLEN ' + (pass ? 'PASS ' : 'FAIL ') + name +
+                ' got=[' + got + ']');
+  }
+  function el(id) { return document.getElementById(id); }
+  function len(id) {
+    try { return el(id).getTotalLength(); } catch (e) { return 'THROW ' + e; }
+  }
+  /* Tolerances are loose on anything round on purpose: a real browser
+   * measures a circle by flattening the four cubics of its equivalent
+   * path (Chrome answers 250.921 for r=40, not 251.327), while this
+   * engine keeps the arc whole and answers the exact 2*pi*r. Both are
+   * inside the rounding every caller does; the fixture must pass in
+   * either, or it stops being a check and becomes a trap. */
+  function near(name, got, want, tol) {
+    row(name, (typeof got === 'number' ? Math.round(got * 1000) / 1000 : got) +
+        ' want ' + Math.round(want * 1000) / 1000,
+        typeof got === 'number' && isFinite(got) &&
+        Math.abs(got - want) <= (tol === undefined ? 0.05 : tol));
+  }
+  function at(id, u) {
+    try { return el(id).getPointAtLength(u); } catch (e) { return null; }
+  }
+  function pt(name, p, x, y, tol) {
+    tol = tol === undefined ? 0.05 : tol;
+    row(name, p ? (Math.round(p.x * 100) / 100) + ',' +
+        (Math.round(p.y * 100) / 100) : String(p),
+        !!p && Math.abs(p.x - x) < tol && Math.abs(p.y - y) < tol);
+  }
+
+  near('circle r=40', len('c'), TAU * 40, 0.5);
+  near('rect 100x50', len('r'), 300);
+  near('rounded rect 100x30 rx=10', len('rr'), 2 * (80 + 10) + TAU * 10, 0.5);
+  near('line 3-4-5', len('l'), 5);
+  near('polygon closes back', len('pg'), 12);
+  near('path lines + Z', len('p'), 12);
+  near('path of two arcs is a circle', len('pa'), TAU * 20);
+  near('ellipse 30x20 (Ramanujan)', len('e'),
+       Math.PI * (3 * 50 - Math.sqrt((3 * 30 + 20) * (30 + 3 * 20))), 0.5);
+
+  pt('line at half', at('l', 2.5), 241.5, 22);
+  pt('circle at 0 is 3 oclock', at('c', 0), 100, 60);
+  pt('circle at a quarter', at('c', TAU * 40 / 4), 60, 100, 0.3);
+  pt('past the end clamps', at('l', 1e6), 243, 24);
+
+  row('g.getTotalLength is undefined', typeof el('g').getTotalLength,
+      typeof el('g').getTotalLength === 'undefined');
+  row('text.getTotalLength is undefined', typeof el('t').getTotalLength,
+      typeof el('t').getTotalLength === 'undefined');
+  row('div.getTotalLength is undefined', typeof el('d').getTotalLength,
+      typeof el('d').getTotalLength === 'undefined');
+  row('circle instanceof SVGGeometryElement',
+      String(typeof SVGGeometryElement === 'function' &&
+             el('c') instanceof SVGGeometryElement),
+      typeof SVGGeometryElement === 'function' &&
+      el('c') instanceof SVGGeometryElement);
+
+  /* Apple's own arithmetic, end to end. */
+  var ring = el('ring'), total = 0, ok = false;
+  try {
+    total = Math.ceil(ring.getTotalLength());
+    ring.style.strokeDasharray = total;
+    ring.style.strokeDashoffset = total * 0.75;
+    ok = Math.abs(total - Math.ceil(TAU * 34)) < 1.5 &&
+         String(ring.style.strokeDasharray).indexOf(String(total)) === 0;
+  } catch (e) { total = 'THROW ' + e; }
+  row('ring: dasharray from getTotalLength', String(total), ok);
+
+  /* The stroke geometry is not in the cascade at all (libcss has none of
+   * it), so these say whether the CSSOM gate lets it reach the style
+   * attribute -- which is where the inline-SVG renderer reads it. The
+   * ring above is the picture that proves it went the whole way. */
+  ring.style.strokeWidth = '10px';
+  row('strokeWidth reads back', String(ring.style.strokeWidth),
+      /^10px$/.test(String(ring.style.strokeWidth)));
+  row('strokeDashoffset reads back', String(ring.style.strokeDashoffset),
+      parseFloat(ring.style.strokeDashoffset) > 0);
+  ring.style.strokeLinecap = 'rounded';
+  row('a value the renderer cannot use is dropped',
+      '[' + String(ring.style.strokeLinecap) + ']',
+      String(ring.style.strokeLinecap) === '');
+  ring.style.strokeLinecap = 'round';
+  row('strokeLinecap keyword kept', String(ring.style.strokeLinecap),
+      String(ring.style.strokeLinecap) === 'round');
+  /* `CSS` is a namespace object in a browser and an interface FUNCTION
+   * here (nsgenbind publishes every IDL interface as one), so the guard
+   * asks about supports() rather than about CSS itself. */
+  var hasSupports = (typeof CSS !== 'undefined' &&
+                     typeof CSS.supports === 'function');
+  function supports(name, value) {
+    return hasSupports ? CSS.supports(name, value) : null;
+  }
+  row('CSS.supports(stroke-dasharray, 5 3)',
+      String(supports('stroke-dasharray', '5 3')),
+      supports('stroke-dasharray', '5 3') === true);
+  row('CSS.supports(stroke-linecap, rounded) is false',
+      String(supports('stroke-linecap', 'rounded')),
+      supports('stroke-linecap', 'rounded') === false);
+
+  /* The stylesheet route. libcss has none of these properties, so this
+   * engine mirrors each declaration into a --ns-stroke-* custom property
+   * that the inline-SVG serialiser reads; a browser has the property
+   * itself. Either answer means the sheet reached the cascade -- and the
+   * two rings above say whether it reached the picture. */
+  var cs = window.getComputedStyle ?
+           getComputedStyle(el('cssring')) : null;
+  function styled(prop, carrier) {
+    if (cs === null) { return ''; }
+    return String(cs.getPropertyValue(prop) || cs[prop] || '') + '|' +
+           String(cs.getPropertyValue(carrier) || '');
+  }
+  var got = styled('stroke-width', '--ns-stroke-width');
+  row('sheet stroke-width reaches the cascade', got, /6px/.test(got));
+  got = styled('stroke-dasharray', '--ns-stroke-dasharray');
+  row('sheet stroke-dasharray reaches the cascade', got, /12/.test(got));
+  got = styled('stroke-linecap', '--ns-stroke-linecap');
+  row('sheet stroke-linecap reaches the cascade', got, /round/.test(got));
+
+  document.getElementById('verdict').textContent =
+    fails ? fails + ' FAILED' : 'all passed';
+  document.getElementById('verdict').className = fails ? 'bad' : 'ok';
+})();
+</script>

@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>reflectctor</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- A probe that wrapped window.CustomEvent with
+       function CE(t, i) { return Reflect.construct(RealCE, arguments,
+                                                    new.target || CE); }
+       CE.prototype = RealCE.prototype;
+     -- the standard way to intercept a constructor without breaking
+     `instanceof` -- took the browser down with it: the window never appeared
+     and the log stopped mid-load. This narrows that to the smallest calls
+     that can do it, one line at a time, so the last line printed names the
+     one that kills the process. -->
+
+<script>
+var lines = [];
+function say(s) {
+  lines.push(s);
+  try { console.log('RC ' + s); } catch (e) {}
+  var o = document.getElementById('out');
+  if (o) { o.textContent = lines.join('\n'); }
+}
+function t(label, fn) {
+  say('trying: ' + label);
+  var r;
+  try { r = fn(); } catch (e) { say('  threw ' + e); return; }
+  say('  ok -> ' + r);
+}
+
+say('typeof Reflect = ' + typeof Reflect);
+say('typeof Reflect.construct = ' +
+    (typeof Reflect !== 'undefined' ? typeof Reflect.construct : 'n/a'));
+
+t('new CustomEvent("x")', function () {
+  return new CustomEvent('x').type;
+});
+
+t('Reflect.construct(CustomEvent, ["a"])', function () {
+  return Reflect.construct(CustomEvent, ['a']).type;
+});
+
+t('Reflect.construct(CustomEvent, ["b"], CustomEvent)', function () {
+  return Reflect.construct(CustomEvent, ['b'], CustomEvent).type;
+});
+
+t('Reflect.construct with a plain function as newTarget', function () {
+  function CE() {}
+  CE.prototype = CustomEvent.prototype;
+  return Reflect.construct(CustomEvent, ['c'], CE).type;
+});
+
+t('Reflect.construct(Event, ["d"], Event)', function () {
+  return Reflect.construct(Event, ['d'], Event).type;
+});
+
+t('Reflect.construct(Array, [3])', function () {
+  return Reflect.construct(Array, [3]).length;
+});
+
+t('arguments object as the argument list', function () {
+  function CE(type, init) {
+    return Reflect.construct(CustomEvent, arguments, CE);
+  }
+  CE.prototype = CustomEvent.prototype;
+  var e = CE('e', { detail: 1 });
+  return e.type + '/' + (e instanceof CustomEvent);
+});
+
+t('the wrapper actually dispatching', function () {
+  function CE(type, init) {
+    return Reflect.construct(CustomEvent, arguments, CE);
+  }
+  CE.prototype = CustomEvent.prototype;
+  var got = 'no';
+  document.addEventListener('rc-test', function (ev) { got = ev.detail; });
+  document.dispatchEvent(CE('rc-test', { detail: 'yes', bubbles: true }));
+  return got;
+});
+
+say('ALL DONE');
+</script>

@@ -1,0 +1,106 @@
+/* HTMLFieldSetElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* <fieldset> is how a form disables a whole group of controls at once, and
+ * `fieldset.disabled = true` did nothing at all -- the setter was a stub, so
+ * the group stayed live and submitted. */
+
+prologue HTMLFieldSetElement()
+%{
+#include "utils/corestrings.h"
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLFieldSetElement::disabled()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "disabled");
+%}
+
+/* The attribute is what nsk_in_disabled_fieldset() consults and what
+ * :disabled selects on, so setting it disables the descendants for both
+ * validation and styling without anything else being told. */
+setter HTMLFieldSetElement::disabled()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "disabled", val);
+%}
+
+getter HTMLFieldSetElement::name()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "name");
+%}
+
+setter HTMLFieldSetElement::name()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "name", val);
+%}
+
+/* Always "fieldset", as the spec fixes it. */
+getter HTMLFieldSetElement::type()
+%{
+	return JS_NewString(ctx, "fieldset");
+%}
+
+/* The listed controls inside, in tree order.  A plain array, like the other
+ * collections in this port. */
+getter HTMLFieldSetElement::elements()
+%{
+	return nsk_listed_elements(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* The form this element belongs to: the one named by a form="" attribute,
+ * or the nearest <form> ancestor. */
+getter HTMLFieldSetElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* ---- constraint validation ----------------------------------------------
+ *
+ * A fieldset is barred from constraint validation -- it submits nothing a
+ * constraint could describe -- so this whole family answers "no constraints,
+ * always valid".  That is not the same as answering undefined, which is what
+ * it did: a form library that walks every element and calls checkValidity()
+ * got a TypeError on the first one of these it met, and stopped validating
+ * the rest of the form.
+ *
+ * The shared helpers already know these tags are barred; see
+ * nsk_will_validate(). */
+getter HTMLFieldSetElement::willValidate()
+%{
+	return JS_NewBool(ctx, nsk_will_validate(((node_private_t *)priv)->node));
+%}
+
+getter HTMLFieldSetElement::validity()
+%{
+	return nsk_push_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLFieldSetElement::validationMessage()
+%{
+	return nsk_push_validation_message(ctx,
+					   ((node_private_t *)priv)->node);
+%}
+
+method HTMLFieldSetElement::checkValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLFieldSetElement::reportValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLFieldSetElement::setCustomValidity()
+%{
+	return nsk_set_custom_validity(ctx, ((node_private_t *)priv)->node, argv[0]);
+%}

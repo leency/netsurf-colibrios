@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>vh in calc: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.note { color: #666; margin: 0.3em 0 0.6em; }
+.count { color: #444; font-weight: bold; }
+.box { background: #cde; height: 4px; margin: 2px 0; }
+
+/* REFERENCES. A bare viewport length is never routed through calc.c: it stays
+   CSS_UNIT_VH/VW in the computed style and layout converts it. That makes
+   these the ground truth for what each axis is worth -- and, crucially, they
+   read the SAME unit_len_ctx the math-function path reads, so comparing
+   against them isolates the calc bug from the question of whether the
+   viewport itself came out right at all -- the "viewport metrics" section
+   below checks that separately, against window.innerWidth/innerHeight. */
+#ref-vh { width: 100vh; }
+#ref-vw { width: 100vw; }
+
+/* The bug: every viewport unit inside calc()/min()/max()/clamp() resolved
+   against the viewport WIDTH, because css_unit_len2css_px() rounded
+   px-per-unit to a whole pixel before multiplying -- 7.68px/vh at a 768px
+   viewport rounds to 8, and 100 of those is 800, which is also what 100vw is
+   worth at a width of 800. Every axis came back looking width-resolved. */
+#calc-vh    { width: calc(1px * 0 + 100vh); }
+#clamp-vh   { width: clamp(0px, 100vh, 99999px); }
+#min-vh     { width: min(100vh, 99999px); }
+#max-vh     { width: max(100vh, 0px); }
+#clamp-vw   { width: clamp(0px, 100vw, 99999px); }
+/* A mixed expression: the vh term must be worth vh AND the px term must still
+   be added on top, which is the sum path after the viewport term resolves. */
+#calc-mixed { width: calc(100vh + 10px); }
+
+#clamp-vmin { width: clamp(0px, 100vmin, 99999px); }
+#clamp-vmax { width: clamp(0px, 100vmax, 99999px); }
+/* vi/vb follow the writing mode; this document is horizontal-tb, so vi is the
+   inline axis (width) and vb the block axis (height). */
+#clamp-vi   { width: clamp(0px, 100vi, 99999px); }
+#clamp-vb   { width: clamp(0px, 100vb, 99999px); }
+
+/* Container query units have no container-query support behind them, so they
+   are approximated by the matching viewport axis (parse/properties/utils.c).
+   Inside a math function the approximation must still pick the right axis
+   rather than collapsing to width like everything else did. */
+#clamp-cqw   { width: clamp(0px, 100cqw, 99999px); }
+#clamp-cqi   { width: clamp(0px, 100cqi, 99999px); }
+#clamp-cqh   { width: clamp(0px, 100cqh, 99999px); }
+#clamp-cqb   { width: clamp(0px, 100cqb, 99999px); }
+#clamp-cqmin { width: clamp(0px, 100cqmin, 99999px); }
+#clamp-cqmax { width: clamp(0px, 100cqmax, 99999px); }
+</style>
+</head>
+<body>
+
+<h1>viewport units inside calc()</h1>
+
+<!-- Regression: inside calc()/min()/max()/clamp(), every viewport-relative
+     unit resolved against the viewport WIDTH, so `clamp(0px,100vh,9999px)`
+     came back as the width rather than the height. Fixed in libcss
+     src/select/unit.c (css_unit_len2css_px_precise): the old path rounded
+     px-per-unit to a whole pixel before multiplying, which at 800x768 turned
+     7.68px/vh into 8px/vh -- exactly 800 for 100vh, indistinguishable from
+     100vw.
+
+     Every check is differential: the math-function boxes are compared against
+     the BARE 100vh/100vw boxes, never against window.innerWidth/innerHeight.
+     Two reasons. The bare units take the known-good layout path but read the
+     same unit_len_ctx, so the comparison isolates this bug exactly; and the
+     CSS viewport and innerWidth/innerHeight currently disagree on this port,
+     which is a separate defect reported in its own section below rather than
+     allowed to fail this fixture.
+
+     Same reporting shape as jscheck.html: results are written
+     into the page, because the port's log ships WARNING and above and
+     console.log goes to the window console rather than nsdbg.txt. If the
+     title still reads "script did not run", no script executed at all. -->
+
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<h2>measured boxes</h2>
+<p class="note">Each bar is one declaration above. They must fall into exactly
+two lengths -- the vh group and the vw group. One uniform length is the bug.</p>
+<div class="box" id="ref-vh"></div>
+<div class="box" id="ref-vw"></div>
+<div class="box" id="calc-vh"></div>
+<div class="box" id="clamp-vh"></div>
+<div class="box" id="min-vh"></div>
+<div class="box" id="max-vh"></div>
+<div class="box" id="clamp-vw"></div>
+<div class="box" id="calc-mixed"></div>
+<div class="box" id="clamp-vmin"></div>
+<div class="box" id="clamp-vmax"></div>
+<div class="box" id="clamp-vi"></div>
+<div class="box" id="clamp-vb"></div>
+<div class="box" id="clamp-cqw"></div>
+<div class="box" id="clamp-cqi"></div>
+<div class="box" id="clamp-cqh"></div>
+<div class="box" id="clamp-cqb"></div>
+<div class="box" id="clamp-cqmin"></div>
+<div class="box" id="clamp-cqmax"></div>
+
+<script>
+/* ---- harness ---------------------------------------------------------- *
+ * Trimmed from jscheck.html: same section/check/probe/eq vocabulary and the
+ * same classes, without the pending/settle machinery -- everything here is
+ * measured synchronously in one load handler. */
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+/* The box tree is integer CSS px, so allow 1px of rounding slop. */
+function near(a, b) { return Math.abs(a - b) <= 1; }
+
+function eq(name, got, want) {
+	var ok = near(got, want);
+	total++;
+	if (!ok) failed++;
+	if (current) {
+		current.total++;
+		if (ok) current.pass++;
+		renderCount(current);
+	}
+	row(ok ? "pass" : "fail", (ok ? "PASS  " : "FAIL  ") + name +
+		(ok ? "  =" + got : "  got [" + got + "] want [" + want + "]"));
+}
+
+/* Prints a value rather than judging it. */
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+function w(id) { return document.getElementById(id).offsetWidth; }
+
+/* Measured at load, never inline: NetSurf defers layout, so an offset* read
+ * during the parse returns 0 -- and a 0 quietly satisfies most comparisons.
+ * Chrome hides the mistake by laying out synchronously on an offset* read. */
+window.onload = function () {
+	var vh, vw, vmin, vmax, v;
+
+	section("reference axes");
+	vh = w("ref-vh");
+	vw = w("ref-vw");
+	vmin = Math.min(vh, vw);
+	vmax = Math.max(vh, vw);
+	probe("bare 100vh", vh);
+	probe("bare 100vw", vw);
+	/* Both references must be real and DIFFERENT, or nothing below can tell
+	 * the two axes apart and every check would pass vacuously -- which is
+	 * precisely how the original bug hid. */
+	eq("bare 100vh is laid out", vh > 0 ? 1 : 0, 1);
+	eq("bare 100vw is laid out", vw > 0 ? 1 : 0, 1);
+	eq("the axes are distinguishable (else the run is vacuous)",
+	   vh !== vw ? 1 : 0, 1);
+
+	section("vh inside a math function");
+	eq("calc(0 + 100vh) == bare vh", w("calc-vh"), vh);
+	eq("clamp(0, 100vh, big) == bare vh", w("clamp-vh"), vh);
+	eq("min(100vh, big) == bare vh", w("min-vh"), vh);
+	eq("max(100vh, 0) == bare vh", w("max-vh"), vh);
+	eq("calc(100vh + 10px) == bare vh + 10", w("calc-mixed"), vh + 10);
+	/* vw in a math function was the one case that accidentally worked. */
+	eq("clamp(0, 100vw, big) == bare vw", w("clamp-vw"), vw);
+
+	section("axis-picking units");
+	eq("clamp(0, 100vmin, big) == min(vh, vw)", w("clamp-vmin"), vmin);
+	eq("clamp(0, 100vmax, big) == max(vh, vw)", w("clamp-vmax"), vmax);
+	eq("clamp(0, 100vi, big) == bare vw (horizontal-tb)", w("clamp-vi"), vw);
+	eq("clamp(0, 100vb, big) == bare vh (horizontal-tb)", w("clamp-vb"), vh);
+
+	section("container query units (approximated by viewport)");
+	/* cqw/cqi resolve against the query container, which without
+	 * @container support is the containing block -- here the
+	 * body's content box, not the viewport. */
+	eq("clamp(0, 100cqw, big) -> containing block",
+			w("clamp-cqw"), document.body.clientWidth);
+	eq("clamp(0, 100cqi, big) -> containing block",
+			w("clamp-cqi"), document.body.clientWidth);
+	eq("clamp(0, 100cqh, big) -> vh", w("clamp-cqh"), vh);
+	eq("clamp(0, 100cqb, big) -> vh", w("clamp-cqb"), vh);
+	eq("clamp(0, 100cqmin, big) -> vmin", w("clamp-cqmin"), vmin);
+	eq("clamp(0, 100cqmax, big) -> vmax", w("clamp-cqmax"), vmax);
+
+	/* The CSS viewport must be the one scripts see. It once was not: with
+	 * <HTML> laid out at 997x644 the vw boxes came out 1000 wide and the vh
+	 * boxes 600 tall -- not a stale measurement, but the whole-pixel
+	 * rounding css_unit_len2device_px() applies to px-per-unit. That figure
+	 * is a HUNDREDTH of a viewport axis for a viewport unit, so rounding
+	 * 9.97 to 10 quantised every viewport length to the nearest 100px
+	 * (libcss select/unit.c now resolves viewport units without it). The
+	 * axis question above is independent of this, so these stay probes. */
+	section("viewport metrics (SEPARATE ISSUE, not counted)");
+	probe("CSS viewport, from bare vh/vw", vw + "x" + vh);
+	probe("window.inner{Width,Height}",
+	      window.innerWidth + "x" + window.innerHeight);
+	probe("documentElement.client{Width,Height}",
+	      document.documentElement.clientWidth + "x" +
+	      document.documentElement.clientHeight);
+	if (!near(vw, window.innerWidth) || !near(vh, window.innerHeight)) {
+		row("probe", "MISMATCH: the CSS viewport is not the one scripts " +
+			"see -- tracked separately, does not affect the verdict.");
+	} else {
+		row("probe", "the two agree.");
+	}
+
+	current = null;
+	v = document.getElementById("verdict");
+	v.textContent = "script ran: " + (total - failed) + " / " + total +
+		" checks passed";
+	v.className = failed ? "fail" : "pass";
+	document.title = "vh in calc: " + (total - failed) + "/" + total;
+};
+</script>
+</body>
+</html>

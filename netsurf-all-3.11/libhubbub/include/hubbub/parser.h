@@ -33,7 +33,8 @@ typedef enum hubbub_parser_opttype {
 	HUBBUB_PARSER_TREE_HANDLER,
 	HUBBUB_PARSER_DOCUMENT_NODE,
 	HUBBUB_PARSER_ENABLE_SCRIPTING,
-	HUBBUB_PARSER_PAUSE
+	HUBBUB_PARSER_PAUSE,
+	HUBBUB_PARSER_FRAGMENT_CONTEXT
 } hubbub_parser_opttype;
 
 /**
@@ -61,6 +62,19 @@ typedef union hubbub_parser_optparams {
 	bool enable_scripting;		/**< Whether to enable scripting */
 
 	bool pause_parse;		/**< Pause parsing */
+
+	/** The context element for the HTML fragment parsing algorithm.
+	 *
+	 * Setting this switches the parser into fragment mode: the root
+	 * <html> element is manufactured up front and the insertion mode is
+	 * chosen from the context element, so that `tbody.innerHTML = "<tr>"`
+	 * keeps its row instead of parsing in "in body" and throwing the
+	 * markup away. Must be set before the first chunk. */
+	struct {
+		const uint8_t *name;	/**< Local name of the context */
+		size_t len;		/**< Its length in bytes */
+		hubbub_ns ns;		/**< Its namespace */
+	} fragment_context;
 } hubbub_parser_optparams;
 
 /* Create a hubbub parser */

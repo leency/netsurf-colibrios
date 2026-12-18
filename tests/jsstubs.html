@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<title>Stub bindings: gone, implemented, or branded</title>
+<body style="font:13px monospace">
+<pre id="out">running...</pre>
+<canvas id="cv" width="40" height="10"></canvas>
+<script>
+/* hosttools/stubscan.py finds generated bindings that exist but do nothing:
+ * the property IS on the prototype, so `'x' in obj` is true and a feature
+ * test passes, and the read yields undefined one step later in the caller.
+ *
+ * This fixture covers the three ways such a stub was answered:
+ *
+ *   1. members no shipping browser has -- deleted from the WebIDL, so the
+ *      property is genuinely absent rather than present-and-undefined;
+ *   2. members Chrome still carries -- implemented for real;
+ *   3. interfaces whose instances were plain objects -- the object now
+ *      carries the interface prototype, so `instanceof` and
+ *      Object.prototype.toString answer, while its own properties keep
+ *      shadowing every stub that prototype still holds.
+ *
+ * Every expectation below was read off Chrome first. Run against Chrome this
+ * fixture reports 86 checks and exactly eight failures, all of them
+ * deliberate port divergences -- anything else differing is a real defect:
+ *
+ *   navigator.plugins and navigator.mimeTypes are empty here and populated
+ *     in Chrome (two failures);
+ *   personalbar.visible is false here -- there is no personal bar to show;
+ *   media.controller answers null rather than not existing at all;
+ *   AudioTrackList and VideoTrackList are globals here, and so is
+ *     video.videoTracks.selectedIndex: the port vends the empty track lists
+ *     on purpose where Chrome vends nothing at all (three failures);
+ *   addCue is an OWN property of the track here and lives on the prototype
+ *     in Chrome -- see the note at that check.
+ */
+var out = [], fails = 0;
+
+function log(t) {
+  try { console.log(t); } catch (e) { }
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+function ok(name, cond, got) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '   got: ' + got));
+}
+
+function brand(x) {
+  try { return Object.prototype.toString.call(x); } catch (e) { return 'threw'; }
+}
+
+function el(tag) { return document.createElement(tag); }
+
+/* ---- 1. withdrawn members must be ABSENT, not undefined --------------- */
+
+function absent(label, obj, names) {
+  var present = [];
+  names.forEach(function (n) {
+    try { if (n in obj) { present.push(n); } } catch (e) { present.push(n + '!'); }
+  });
+  ok(label + ': withdrawn members are gone', present.length === 0,
+     present.join(','));
+}
+
+absent('Element.prototype', Element.prototype,
+       ['query', 'queryAll', 'pseudo', 'cascadedStyle', 'defaultStyle',
+        'rawComputedStyle', 'usedStyle']);
+
+absent('Document.prototype', Document.prototype,
+       /* the styleSheetSets family stays: Firefox still has it */
+       ['commands', 'cssElementMap', 'query', 'queryAll']);
+
+absent('DocumentFragment.prototype', DocumentFragment.prototype,
+       ['query', 'queryAll']);
+
+absent('HTMLElement.prototype', HTMLElement.prototype,
+       ['dropzone', 'contextMenu', 'forceSpellCheck', 'commandType',
+        'commandLabel', 'commandIcon', 'commandHidden', 'commandDisabled',
+        'commandChecked']);
+
+absent('window', window, ['showModalDialog']);
+
+absent('<style>', el('style'), ['scoped']);
+absent('<iframe>', el('iframe'), ['seamless']);
+absent('<object>', el('object'), ['typeMustMatch']);
+absent('<button>', el('button'), ['menu']);
+absent('<table>', el('table'), ['sortable', 'stopSorting']);
+absent('<th>', el('th'), ['sorted', 'sort']);
+
+/* The neighbours in the same IDL blocks must NOT have gone with them. */
+ok('spellcheck survived the HTMLElement command-API cut',
+   'spellcheck' in HTMLElement.prototype, 'missing');
+ok('querySelector survived the ParentNode cut',
+   typeof document.querySelector === 'function' &&
+   typeof Element.prototype.querySelectorAll === 'function', 'missing');
+ok('document.styleSheets survived the style-sheet-set cut',
+   document.styleSheets != null && typeof document.styleSheets.length === 'number',
+   String(document.styleSheets));
+ok('getComputedStyle survived the CSSOM-draft cut',
+   typeof window.getComputedStyle === 'function', 'missing');
+ok('<object>.data and <table>.rows survived',
+   'data' in el('object') && 'rows' in el('table'), 'missing');
+
+/* ---- 2. members Chrome still has, implemented for real ---------------- */
+
+ok('queryCommandState answers false, not undefined',
+   document.queryCommandState('bold') === false,
+   String(document.queryCommandState('bold')));
+ok('queryCommandIndeterm answers false, not undefined',
+   document.queryCommandIndeterm('bold') === false,
+   String(document.queryCommandIndeterm('bold')));
+ok('queryCommandValue answers a string, not undefined',
+   typeof document.queryCommandValue('bold') === 'string',
+   JSON.stringify(document.queryCommandValue('bold')));
+ok('queryCommandSupported still knows copy',
+   document.queryCommandSupported('copy') === true,
+   String(document.queryCommandSupported('copy')));
+
+var img = el('img');
+ok('a fresh img.lowsrc is "", not undefined', img.lowsrc === '',
+   JSON.stringify(img.lowsrc));
+img.lowsrc = 'jsstubs-low.png';
+ok('img.lowsrc writes the content attribute',
+   img.getAttribute('lowsrc') === 'jsstubs-low.png',
+   JSON.stringify(img.getAttribute('lowsrc')));
+ok('img.lowsrc reads back resolved against the base URL',
+   typeof img.lowsrc === 'string' && img.lowsrc.indexOf('jsstubs-low.png') > -1 &&
+   img.lowsrc.indexOf(':') > -1, JSON.stringify(img.lowsrc));
+
+/* `compact` is obsolete-but-conforming: still in the spec, still in Chrome
+ * and Firefox, and a plain reflected boolean in both. */
+['ul', 'ol', 'dl', 'menu'].forEach(function (tag) {
+  var e = el(tag);
+  ok('<' + tag + '>.compact is false on a fresh element', e.compact === false,
+     String(e.compact));
+  e.compact = true;
+  ok('<' + tag + '>.compact = true sets the attribute to ""',
+     e.compact === true && e.getAttribute('compact') === '',
+     e.compact + ',' + JSON.stringify(e.getAttribute('compact')));
+  e.compact = false;
+  ok('<' + tag + '>.compact = false removes the attribute',
+     e.compact === false && e.getAttribute('compact') === null,
+     e.compact + ',' + JSON.stringify(e.getAttribute('compact')));
+});
+
+/* ---- 3. withdrawn interface withheld from the global ------------------ */
+
+ok('MediaController is not a global', typeof MediaController === 'undefined',
+   typeof MediaController);
+
+var vid = el('video');
+ok('media.controller is still null, not undefined', vid.controller === null,
+   String(vid.controller));
+
+/* ---- 4. stand-in objects carry their interface prototype -------------- */
+
+function branded(label, obj, ctorName) {
+  var C = window[ctorName];
+  if (typeof C !== 'function') {
+    ok(label + ' has a ' + ctorName + ' interface object', false, typeof C);
+    return;
+  }
+  ok(label + ' is an instance of ' + ctorName, obj instanceof C, brand(obj));
+  ok(label + ' stringifies as [object ' + ctorName + ']',
+     brand(obj) === '[object ' + ctorName + ']', brand(obj));
+  ok(label + ' sits directly on ' + ctorName + '.prototype',
+     Object.getPrototypeOf(obj) === C.prototype, brand(obj));
+}
+
+/* The hazard branding introduces: an object that borrows a prototype full of
+ * stubs answers every member it does not carry itself with undefined, and a
+ * stub is worse than a gap because `'x' in obj` still says yes. So for every
+ * member the interface declares, the object must read back something. */
+function noStubFallthrough(label, obj, ctorName, allowedUndefined) {
+  var C = window[ctorName], leaked = [];
+  if (typeof C !== 'function') { return; }
+  Object.getOwnPropertyNames(C.prototype).forEach(function (n) {
+    if (n === 'constructor' || n === 'toString' || n.indexOf('ÿ') > -1) {
+      return;
+    }
+    if (allowedUndefined && allowedUndefined.indexOf(n) > -1) { return; }
+    var v;
+    try { v = obj[n]; } catch (e) { leaked.push(n + '!'); return; }
+    if (v === undefined) { leaked.push(n); }
+  });
+  ok(label + ': no ' + ctorName + ' member reads undefined',
+     leaked.length === 0, leaked.join(','));
+}
+
+branded('navigator.plugins', navigator.plugins, 'PluginArray');
+noStubFallthrough('navigator.plugins', navigator.plugins, 'PluginArray');
+/* Firefox's shape: the PDF viewer five times over, two MIME types. */
+ok('navigator.plugins lists the PDF viewer and answers every lookup',
+   navigator.plugins.length === 5 &&
+   typeof navigator.plugins.item === 'function' &&
+   typeof navigator.plugins.namedItem === 'function' &&
+   typeof navigator.plugins.refresh === 'function' &&
+   navigator.plugins.item(5) === null,
+   navigator.plugins.length + ',' + typeof navigator.plugins.refresh);
+
+branded('navigator.mimeTypes', navigator.mimeTypes, 'MimeTypeArray');
+noStubFallthrough('navigator.mimeTypes', navigator.mimeTypes, 'MimeTypeArray');
+ok('navigator.mimeTypes has the two PDF types and no refresh()',
+   navigator.mimeTypes.length === 2 &&
+   typeof navigator.mimeTypes.item === 'function' &&
+   navigator.mimeTypes.refresh === undefined,
+   navigator.mimeTypes.length + ',' + typeof navigator.mimeTypes.refresh);
+
+branded('window.toolbar', window.toolbar, 'BarProp');
+noStubFallthrough('window.toolbar', window.toolbar, 'BarProp');
+ok('the bars still report visibility',
+   window.toolbar.visible === true && window.menubar.visible === true &&
+   window.personalbar.visible === false,
+   window.toolbar.visible + ',' + window.personalbar.visible);
+ok('the same BarProp comes back every time',
+   window.toolbar === window.toolbar, 'a new object each read');
+
+branded('video.textTracks', vid.textTracks, 'TextTrackList');
+/* The audio/video lists are vended, but their interface objects are not
+ * globals: no Firefox has AudioTrackList or VideoTrackList. */
+ok('AudioTrackList and VideoTrackList are not globals',
+   !('AudioTrackList' in window) && !('VideoTrackList' in window),
+   typeof window.AudioTrackList + ',' + typeof window.VideoTrackList);
+noStubFallthrough('video.textTracks', vid.textTracks, 'TextTrackList');
+ok('the track lists are empty and answer getTrackById',
+   vid.textTracks.length === 0 && vid.textTracks.getTrackById('x') === null,
+   vid.textTracks.length + ',' + vid.textTracks.getTrackById('x'));
+ok('videoTracks.selectedIndex is -1, not undefined',
+   !!vid.videoTracks && vid.videoTracks.selectedIndex === -1,
+   vid.videoTracks ? String(vid.videoTracks.selectedIndex) : 'no videoTracks');
+
+var trk = vid.addTextTrack('subtitles', 'English', 'en');
+branded('addTextTrack()', trk, 'TextTrack');
+ok('the new track carries its arguments',
+   trk.kind === 'subtitles' && trk.label === 'English' &&
+   trk.language === 'en' && trk.id === '' && trk.mode === 'hidden',
+   [trk.kind, trk.label, trk.language, JSON.stringify(trk.id), trk.mode].join(','));
+/* inBandMetadataTrackDispatchType is undefined in Chrome too -- it is the
+ * one TextTrack member no engine here or there answers. */
+noStubFallthrough('addTextTrack()', trk, 'TextTrack',
+                  ['inBandMetadataTrackDispatchType']);
+branded('track.cues', trk.cues, 'TextTrackCueList');
+noStubFallthrough('track.cues', trk.cues, 'TextTrackCueList');
+ok('cues and activeCues are both empty lists',
+   trk.cues.length === 0 && trk.activeCues.length === 0 &&
+   trk.cues.getCueById('x') === null,
+   trk.cues.length + ',' + trk.activeCues.length);
+/* The point of spelling every member out as an own property: a branded
+ * object must not fall through to a stub on the prototype it now carries.
+ * (Only the shape is checked -- Chrome's addCue rejects anything that is not
+ * a real TextTrackCue, and this port has no cue objects to build one from.) */
+ok('addCue/removeCue are functions, from the object and not from a stub',
+   typeof trk.addCue === 'function' && typeof trk.removeCue === 'function' &&
+   Object.prototype.hasOwnProperty.call(trk, 'addCue'),
+   typeof trk.addCue + ',' + typeof trk.removeCue);
+ok('oncuechange is null, not undefined', trk.oncuechange === null,
+   String(trk.oncuechange));
+
+var cx = document.getElementById('cv').getContext('2d');
+var grad = cx.createLinearGradient(0, 0, 40, 0);
+branded('createLinearGradient()', grad, 'CanvasGradient');
+noStubFallthrough('createLinearGradient()', grad, 'CanvasGradient');
+branded('createRadialGradient()', cx.createRadialGradient(0, 0, 0, 0, 0, 9),
+        'CanvasGradient');
+branded('createPattern()', cx.createPattern(document.getElementById('cv'),
+                                            'repeat'), 'CanvasPattern');
+
+/* Branding must not break what the fillStyle setter recognises: the
+ * rasteriser finds a gradient by a marker on that same object. */
+grad.addColorStop(0, '#ff0000');
+grad.addColorStop(1, '#ff0000');
+cx.fillStyle = grad;
+cx.fillRect(0, 0, 40, 10);
+var px = null, pxErr = null;
+try { px = cx.getImageData(20, 5, 1, 1).data; } catch (e) { pxErr = e; }
+ok('a branded gradient still paints',
+   px !== null && px[0] > 200 && px[1] < 60 && px[2] < 60,
+   px ? [px[0], px[1], px[2]].join(',') : String(pxErr));
+
+/* ---- 5. the polyfilled stubs are still shadowed ---------------------- */
+
+ok('requestAnimationFrame is the polyfill, not the stub',
+   typeof window.requestAnimationFrame === 'function' &&
+   window.requestAnimationFrame(function () { }) !== undefined,
+   String(typeof window.requestAnimationFrame));
+ok('createTreeWalker is the polyfill, not the stub',
+   typeof document.createTreeWalker === 'function' &&
+   document.createTreeWalker(document.body) !== undefined,
+   String(document.createTreeWalker(document.body)));
+
+log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+document.title = fails ? (fails + ' FAILED') : 'all passed';
+</script>
+</body>

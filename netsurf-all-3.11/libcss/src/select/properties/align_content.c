@@ -14,42 +14,22 @@
 #include "select/properties/properties.h"
 #include "select/properties/helpers.h"
 
-css_error css__cascade_align_content(uint32_t opv, css_style *style, 
+css_error css__cascade_align_content(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
+	/* CSS Box Alignment values are numbered the same in the bytecode
+	 * and in the computed style (see opcodes.h), the `safe` bit
+	 * included, so there is nothing here to translate. */
 	uint16_t value = CSS_ALIGN_CONTENT_INHERIT;
 
 	UNUSED(style);
 
-	if (hasFlagValue(opv) == false) {
-		switch (getValue(opv)) {
-		case ALIGN_CONTENT_STRETCH:
-			value = CSS_ALIGN_CONTENT_STRETCH;
-			break;
-		case ALIGN_CONTENT_FLEX_START:
-			value = CSS_ALIGN_CONTENT_FLEX_START;
-			break;
-		case ALIGN_CONTENT_FLEX_END:
-			value = CSS_ALIGN_CONTENT_FLEX_END;
-			break;
-		case ALIGN_CONTENT_CENTER:
-			value = CSS_ALIGN_CONTENT_CENTER;
-			break;
-		case ALIGN_CONTENT_SPACE_BETWEEN:
-			value = CSS_ALIGN_CONTENT_SPACE_BETWEEN;
-			break;
-		case ALIGN_CONTENT_SPACE_AROUND:
-			value = CSS_ALIGN_CONTENT_SPACE_AROUND;
-			break;
-		case ALIGN_CONTENT_SPACE_EVENLY:
-			value = CSS_ALIGN_CONTENT_SPACE_EVENLY;
-			break;
-		}
-	}
+	if (hasFlagValue(opv) == false)
+		value = getValue(opv);
 
-	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
-			getFlagValue(opv))) {
-		return set_align_content(state->computed, value);
+	if (css__outranks_existing(getOpcode(opv), isImportant(opv),
+			state, getFlagValue(opv))) {
+		return set_align_content(state->computed, (uint8_t) value);
 	}
 
 	return CSS_OK;

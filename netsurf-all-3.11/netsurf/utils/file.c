@@ -315,6 +315,80 @@ nserror netsurf_mkdir_all(const char *fname)
 	return guit->file->mkdir_all(fname);
 }
 
+#if defined(_KOLIBRIOS)
+/* ColibriOS: readdir() here is index based (fn 70.1 with a position), so
+ * deleting entries while iterating skips every other one -- the stock
+ * loop below left half of an old cache tree behind and then failed the
+ * rmdir. List the whole directory first, close it, delete afterwards.
+ * This is what the backing store runs when its control file changes
+ * version, so it has to clear a tree of hundreds of directories. */
+nserror
+netsurf_recursive_rm(const char *path)
+{
+	DIR *parent;
+	struct dirent *entry;
+	nserror ret = NSERROR_OK;
+	struct stat ent_stat;
+	char **names = NULL;
+	size_t count = 0, cap = 0, i;
+
+	parent = opendir(path);
+	if (parent == NULL) {
+		return (errno == ENOENT) ? NSERROR_NOT_FOUND : NSERROR_UNKNOWN;
+	}
+	while ((entry = readdir(parent)) != NULL) {
+		char *dup;
+
+		if (strcmp(entry->d_name, ".") == 0 ||
+		    strcmp(entry->d_name, "..") == 0)
+			continue;
+		if (count == cap) {
+			char **grown;
+
+			cap = cap ? cap * 2 : 32;
+			grown = realloc(names, cap * sizeof(*names));
+			if (grown == NULL) {
+				ret = NSERROR_NOMEM;
+				break;
+			}
+			names = grown;
+		}
+		dup = strdup(entry->d_name);
+		if (dup == NULL) {
+			ret = NSERROR_NOMEM;
+			break;
+		}
+		names[count++] = dup;
+	}
+	closedir(parent);
+
+	for (i = 0; i < count && ret == NSERROR_OK; i++) {
+		char *leafpath = NULL;
+
+		ret = netsurf_mkpath(&leafpath, NULL, 2, path, names[i]);
+		if (ret != NSERROR_OK)
+			break;
+		if (stat(leafpath, &ent_stat) != 0) {
+			ret = (errno == ENOENT) ? NSERROR_NOT_FOUND :
+						  NSERROR_UNKNOWN;
+		} else if (S_ISDIR(ent_stat.st_mode)) {
+			ret = netsurf_recursive_rm(leafpath);
+		} else if (unlink(leafpath) != 0) {
+			ret = (errno == ENOENT) ? NSERROR_NOT_FOUND :
+						  NSERROR_UNKNOWN;
+		}
+		free(leafpath);
+	}
+	for (i = 0; i < count; i++)
+		free(names[i]);
+	free(names);
+
+	if (ret == NSERROR_OK && rmdir(path) != 0) {
+		ret = (errno == ENOENT) ? NSERROR_NOT_FOUND : NSERROR_UNKNOWN;
+	}
+	return ret;
+}
+#else
 /* exported interface documented in utils/file.h */
 nserror
 netsurf_recursive_rm(const char *path)
@@ -393,3 +467,4 @@ out:
 
 	return ret;
 }
+#endif /* _KOLIBRIOS */

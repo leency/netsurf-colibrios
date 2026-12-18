@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<!--
+  VS Code on ColibriOS: the Monaco editor (the editor core of Visual Studio
+  Code, vendored in vs/ from monaco-editor 0.52.2) inside a VS Code-shaped
+  shell -- activity bar, explorer, tabs, status bar -- running in NetSurf.
+
+  Guest:  /hd0/1/netsurf --enable_javascript=1 file:///hd0/1/test/vscode/index.html
+  Host:   python -m http.server over tests/, then /vscode/index.html
+
+  Real files come through the window.__nsFs* bridge (Window.bnd), which only
+  answers a file:-origin page. Without it (a host browser, or an older
+  binary) the shell falls back to an in-memory workspace seeded from
+  sample.js and kept in localStorage.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visual Studio Code</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="splash">
+  <div class="splash-logo">&lt;/&gt;</div>
+  <div class="splash-title">Visual Studio Code</div>
+  <div id="splash-msg">Loading vs/loader.js&hellip;</div>
+</div>
+
+<div id="shell" hidden>
+  <div id="titlebar"><span id="title">Visual Studio Code</span></div>
+
+  <div id="main">
+    <div id="activity">
+      <button class="act active" id="act-explorer" title="Explorer (Ctrl+B toggles)">&#9776;</button>
+      <button class="act" id="act-search" title="Find in file (Ctrl+F)">&#8981;</button>
+      <button class="act" id="act-palette" title="Command Palette (F1)">&gt;_</button>
+      <div class="spacer"></div>
+      <button class="act" id="act-about" title="About">?</button>
+    </div>
+
+    <div id="sidebar">
+      <div id="sb-head">EXPLORER</div>
+      <div id="sb-root">
+        <span id="root-name" title="">WORKSPACE</span>
+        <span class="sb-actions">
+          <button id="btn-new" title="New File">+</button>
+          <button id="btn-open" title="Open Folder&hellip;">&#128193;</button>
+          <button id="btn-refresh" title="Refresh">&#8635;</button>
+        </span>
+      </div>
+      <div id="sb-path"><input id="path-input" spellcheck="false" autocomplete="off" placeholder="/hd0/1"></div>
+      <div id="tree"></div>
+    </div>
+
+    <div id="editor-area">
+      <div id="tabs"></div>
+      <div id="editor"></div>
+      <div id="welcome">
+        <div class="w-logo">&lt;/&gt;</div>
+        <h1>Visual Studio Code</h1>
+        <p class="w-sub">Editing evolved &mdash; on ColibriOS</p>
+        <div class="w-cols">
+          <div>
+            <h2>Start</h2>
+            <p><a href="#" id="w-new">New File</a></p>
+            <p><a href="#" id="w-open">Open Folder&hellip;</a></p>
+          </div>
+          <div>
+            <h2>Keys</h2>
+            <table>
+              <tr><td>Ctrl+S</td><td>Save</td></tr>
+              <tr><td>Ctrl+Shift+S</td><td>Save As&hellip;</td></tr>
+              <tr><td>F1</td><td>Command Palette</td></tr>
+              <tr><td>Ctrl+F / Ctrl+H</td><td>Find / Replace</td></tr>
+              <tr><td>Ctrl+/</td><td>Toggle comment</td></tr>
+              <tr><td>Alt+&uarr; / Alt+&darr;</td><td>Move line</td></tr>
+              <tr><td>Ctrl+D</td><td>Add selection to next match</td></tr>
+              <tr><td>Ctrl+B</td><td>Toggle sidebar</td></tr>
+            </table>
+          </div>
+        </div>
+        <p class="w-foot" id="w-backend"></p>
+      </div>
+    </div>
+  </div>
+
+  <div id="status">
+    <span id="st-left"><span id="st-backend">&#9889; ColibriOS</span><span id="st-msg"></span></span>
+    <span id="st-right"><span id="st-pos">Ln 1, Col 1</span><span id="st-indent">Spaces: 4</span><span id="st-enc">UTF-8</span><span id="st-lang">Plain Text</span></span>
+  </div>
+
+  <div id="errors" hidden><div id="errors-head">Errors <button id="errors-close">&times;</button></div><pre id="errors-body"></pre></div>
+</div>
+
+<script src="sample.js"></script>
+<script src="vs/loader.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,218 @@
+/* NodeList binding for browser using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* A NodeList is libdom's, or -- a RadioNodeList, nodes NULL -- the members
+ * of a form's control collection whose id or name is the group's name: live,
+ * as HTML has it. Both go through nsq_nodelist_length()/_item(). */
+class NodeList {
+	private struct dom_nodelist *nodes;
+	prologue %{
+/* is n (an element) in the group: its id or name is the group's name */
+static bool radio_member(struct dom_node *n, dom_string *name)
+{
+	dom_string *v = NULL;
+	bool eq = false;
+
+	if (dom_element_get_attribute(n, corestring_dom_id, &v) ==
+			DOM_NO_ERR && v != NULL) {
+		eq = dom_string_isequal(v, name);
+		dom_string_unref(v);
+		v = NULL;
+	}
+	if (!eq && dom_element_get_attribute(n, corestring_dom_name, &v) ==
+			DOM_NO_ERR && v != NULL) {
+		eq = dom_string_isequal(v, name);
+		dom_string_unref(v);
+	}
+	return eq;
+}
+
+/* the group member at i (counted when out != NULL), or the count */
+static uint32_t radio_walk(radio_node_list_private_t *r, uint32_t want,
+			   struct dom_node **out)
+{
+	uint32_t len = 0, i, hits = 0;
+
+	if (r->coll == NULL ||
+	    dom_html_collection_get_length(r->coll, &len) != DOM_NO_ERR) {
+		return 0;
+	}
+	for (i = 0; i < len; i++) {
+		struct dom_node *n = NULL;
+
+		if (dom_html_collection_item(r->coll, i, &n) != DOM_NO_ERR ||
+		    n == NULL) {
+			continue;
+		}
+		if (radio_member(n, r->name)) {
+			if (out != NULL && hits == want) {
+				*out = n;
+				return hits + 1;
+			}
+			hits++;
+		}
+		dom_node_unref(n);
+	}
+	return hits;
+}
+
+bool nsq_nodelist_length(node_list_private_t *p, uint32_t *len)
+{
+	if (p->nodes == NULL) {
+		*len = radio_walk((radio_node_list_private_t *)p, 0, NULL);
+		return true;
+	}
+	return dom_nodelist_get_length(p->nodes, len) == DOM_NO_ERR;
+}
+
+struct dom_node *nsq_nodelist_item(node_list_private_t *p, uint32_t i)
+{
+	struct dom_node *n = NULL;
+
+	if (p->nodes == NULL) {
+		radio_walk((radio_node_list_private_t *)p, i, &n);
+		return n;
+	}
+	if (dom_nodelist_item(p->nodes, i, &n) != DOM_NO_ERR) {
+		return NULL;
+	}
+	return n;
+}
+%};
+};
+
+init NodeList(struct dom_nodelist *nodes)
+%{
+	priv->nodes = nodes;
+	if (nodes != NULL) {
+		dom_nodelist_ref(nodes);
+	}
+%}
+
+fini NodeList()
+%{
+	if (priv->nodes != NULL) {
+		dom_nodelist_unref(priv->nodes);
+	}
+%}
+
+getter NodeList::length()
+%{
+	uint32_t len = 0;
+
+	if (!nsq_nodelist_length(priv, &len)) {
+		len = 0;
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+method NodeList::item()
+%{
+	uint32_t i;
+
+	if (JS_ToUint32(ctx, &i, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	/* past the end: null */
+	return nsq_node_take(ctx, nsq_nodelist_item(priv, i));
+%}
+
+class RadioNodeList {
+	private struct dom_html_collection *coll;
+	private dom_string *name;
+};
+
+init RadioNodeList(struct dom_nodelist *nodes,
+		   struct dom_html_collection *coll, dom_string *name)
+%{
+	priv->coll = coll;
+	dom_html_collection_ref(coll);
+	priv->name = dom_string_ref(name);
+%}
+
+fini RadioNodeList()
+%{
+	dom_html_collection_unref(priv->coll);
+	dom_string_unref(priv->name);
+%}
+
+/* The value of the first checked radio button in the group; setting it
+ * checks the first radio button with that value. Through the elements'
+ * own checked/value members, so form state stays theirs to keep. */
+getter RadioNodeList::value()
+%{
+	uint32_t len = 0, i;
+
+	nsq_nodelist_length(&priv->parent, &len);
+	for (i = 0; i < len; i++) {
+		JSValue el = nsq_node_take(ctx,
+				nsq_nodelist_item(&priv->parent, i));
+		JSValue v = JS_UNDEFINED, t;
+
+		if (JS_IsException(el)) {
+			return el;
+		}
+		t = JS_GetPropertyStr(ctx, el, "type");
+		NSQ_CSTR(type) = nsq_cstr(ctx, t);
+		JS_FreeValue(ctx, t);
+		if (type.s != NULL && strcmp(type.s, "radio") == 0) {
+			JSValue c = JS_GetPropertyStr(ctx, el, "checked");
+
+			if (JS_ToBool(ctx, c) > 0) {
+				v = JS_GetPropertyStr(ctx, el, "value");
+			}
+			JS_FreeValue(ctx, c);
+		}
+		JS_FreeValue(ctx, el);
+		if (!JS_IsUndefined(v)) {
+			return v;
+		}
+	}
+	return JS_NewString(ctx, "");
+%}
+
+setter RadioNodeList::value()
+%{
+	uint32_t len = 0, i;
+	NSQ_CSTR(want) = nsq_cstr(ctx, val);
+
+	if (want.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	nsq_nodelist_length(&priv->parent, &len);
+	for (i = 0; i < len; i++) {
+		JSValue el = nsq_node_take(ctx,
+				nsq_nodelist_item(&priv->parent, i));
+		bool hit = false;
+
+		if (JS_IsException(el)) {
+			return el;
+		}
+		{
+			JSValue t = JS_GetPropertyStr(ctx, el, "type");
+			JSValue v = JS_GetPropertyStr(ctx, el, "value");
+			NSQ_CSTR(ts) = nsq_cstr(ctx, t);
+			NSQ_CSTR(vs) = nsq_cstr(ctx, v);
+
+			hit = ts.s != NULL && strcmp(ts.s, "radio") == 0 &&
+			      vs.s != NULL && vs.len == want.len &&
+			      memcmp(vs.s, want.s, want.len) == 0;
+			JS_FreeValue(ctx, t);
+			JS_FreeValue(ctx, v);
+		}
+		if (hit) {
+			JS_SetPropertyStr(ctx, el, "checked", JS_TRUE);
+			JS_FreeValue(ctx, el);
+			break;
+		}
+		JS_FreeValue(ctx, el);
+	}
+	return JS_UNDEFINED;
+%}

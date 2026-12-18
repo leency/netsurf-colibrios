@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>A same-origin frame must not reset the parent's DOM prototypes</title>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+#log { padding: 8px; }
+.row { padding: 2px 0; }
+.pass { color: #060; }
+.fail { color: #c00; font-weight: bold; }
+iframe { width: 200px; height: 40px; border: 1px solid #ccc; }
+</style>
+</head>
+<body>
+
+<div id="log"></div>
+<iframe id="f"></iframe>
+
+<script>
+/* Every document in a heap shares one set of DOM prototypes, and a
+ * same-origin frame borrows its PARENT's heap. js_newthread() restores the
+ * pristine prototypes for each new document, which is right when a document
+ * replaces another (the old realm is freed, so its patches close over a dead
+ * scope -- see the chatgpt.com "Map is not defined" case) and wrong when a
+ * frame merely joins a realm its parent is still running in.
+ *
+ * youtube.com is the page that made it visible: webcomponents-sd.js installs
+ * Node.prototype.__shady_* once at startup, the passive-signin about:blank
+ * frame appeared moments later, and every wrap(node).appendChild() after that
+ * threw "TypeError: not a function" from inside Polymer's stampDomArray_ --
+ * the home grid built its shelf and never got a single video tile.
+ *
+ * This checks the two ways the patch can die: the property vanishing
+ * outright, and the function surviving with a freed scope. */
+
+var log = document.getElementById('log');
+var fails = 0;
+
+function say(ok, text) {
+	var d = document.createElement('div');
+	d.className = 'row ' + (ok ? 'pass' : 'fail');
+	d.textContent = (ok ? 'PASS  ' : 'FAIL  ') + text;
+	log.appendChild(d);
+	if (!ok) { fails++; }
+}
+
+/* A closure over a module-scope binding: if the realm this function was
+ * compiled in is freed, naming `secret` throws ReferenceError rather than
+ * returning it. Same shape as chatgpt's `new Map()` inside its
+ * addEventListener patch. */
+var secret = 'alive';
+var realAppend = Node.prototype.appendChild;
+Node.prototype.__nsProbe = function () { return secret; };
+Node.prototype.appendChild = function (n) {
+	this.__nsProbeSaw = secret;
+	return realAppend.call(this, n);
+};
+
+function check(when) {
+	var probe = document.createElement('div');
+
+	say(typeof Node.prototype.__nsProbe === 'function',
+	    when + ': Node.prototype.__nsProbe is still a function');
+
+	var got = null, threw = null;
+	try { got = probe.__nsProbe(); } catch (e) { threw = String(e); }
+	say(got === 'alive',
+	    when + ': calling it returns its closure variable' +
+	    (threw ? ' (threw ' + threw + ')' : ' (got ' + got + ')'));
+
+	var saw = null;
+	try {
+		probe.appendChild(document.createTextNode('x'));
+		saw = probe.__nsProbeSaw;
+	} catch (e) { saw = 'threw ' + e; }
+	say(saw === 'alive',
+	    when + ': the patched appendChild still runs (saw ' + saw + ')');
+}
+
+check('before the frame');
+
+/* about:blank is same-origin with us, so this frame borrows our heap -- which
+ * is exactly the case that used to wipe the three patches above. */
+var f = document.getElementById('f');
+f.onload = function () {
+	/* onload can fire more than once for about:blank; only judge once. */
+	if (f.__done) { return; }
+	f.__done = true;
+
+	check('after the frame');
+
+	var d = document.createElement('div');
+	d.className = 'row ' + (fails ? 'fail' : 'pass');
+	d.textContent = fails ? (fails + ' FAILED') : 'ALL PASS';
+	log.appendChild(d);
+	console.log('PROTOFRAME fails=' + fails);
+};
+f.src = 'about:blank';
+</script>
+
+</body>
+</html>

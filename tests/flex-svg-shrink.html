@@ -1,0 +1,29 @@
+<!doctype html><meta charset=utf-8>
+<title>flex automatic minimum: svg vs img</title>
+<style>
+  body { font: 14px/1.4 sans-serif; margin: 8px; }
+  .f { display:flex; width:37px; border:1px solid #ccc; margin-bottom:6px; }
+  pre { font: 12px monospace; }
+</style>
+<!-- An inline <svg> is a viewport, not an image: it has no content minimum,
+     so a flex line narrower than its declared width squeezes it.  An <img>
+     with the same intrinsic width keeps that width and overflows instead. -->
+<div class="f" id="svg"><svg width="58px" height="23px" viewBox="0 0 58 23"><rect width="58" height="23" fill="#39c"/></svg></div>
+<div class="f" id="img"><img width="58" height="23" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='58' height='23'><rect width='58' height='23' fill='%23c93'/></svg>"></div>
+<div class="f" id="noshrink"><svg style="flex-shrink:0" width="58px" height="23px" viewBox="0 0 58 23"><rect width="58" height="23" fill="#9c3"/></svg></div>
+<pre id=out>running...</pre>
+<script>
+/* Measured in Chrome 141 at these exact values. */
+var want = { svg: 37, img: 58, noshrink: 58 };
+window.onload = function () {
+  var lines = [], bad = 0;
+  ['svg','img','noshrink'].forEach(function (id) {
+    var k = document.getElementById(id).firstElementChild;
+    var w = Math.round(k.getBoundingClientRect().width);
+    if (w !== want[id]) bad++;
+    lines.push(id + ' child width = ' + w + ' (want ' + want[id] + ')');
+  });
+  lines.push(bad === 0 ? 'PASS' : 'FAIL');
+  document.getElementById('out').textContent = lines.join('\n');
+};
+</script>

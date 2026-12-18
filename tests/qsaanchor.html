@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>qSA anchored walk: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>querySelectorAll with an id or class in the leftmost compound</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div id="fixtures">
+	<div id="root" class="anchor">
+		<pre id="pre"><code id="c1" class="language-html">x</code></pre>
+		<div id="wrap" class="language-css"><code id="c2">y</code></div>
+		<code id="c3" class="lang-js">z</code>
+	</div>
+	<div class="anchor" id="root2"><code id="c4">w</code></div>
+</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function ids(list) {
+	var out = [], i;
+	for (i = 0; i < list.length; i++) out.push(list[i].id);
+	return out.join(",");
+}
+
+function q(root, sel, want) {
+	var got;
+	try {
+		got = ids(root.querySelectorAll(sel));
+	} catch (e) {
+		got = "threw: " + e;
+	}
+	check((root === document ? "document" : root.tagName + "#" + root.id) +
+		" [" + sel + "]", got, want);
+}
+
+window.onload = function () {
+	var fx = document.getElementById("fixtures");
+	var root = document.getElementById("root");
+	var html = document.documentElement;
+
+	/* the plain walk: no id or class in the first compound */
+	q(document, "pre > code", "c1");
+	q(document, "div > code", "c2,c3,c4");
+	/* the anchored walk: an id or a class first, then ' ' or '>' */
+	q(document, "#root > code", "c3");
+	q(document, "#root code", "c1,c2,c3");
+	q(html, "#root > code", "c3");
+	q(fx, "#root > code", "c3");
+	q(fx, "#root code", "c1,c2,c3");
+	q(document, "#wrap > code", "c2");
+	q(document, ".language-css code", "c2");
+	q(document, ".language-css > code", "c2");
+	q(document, ".anchor > code", "c3,c4");
+	q(document, ".anchor code", "c1,c2,c3,c4");
+	q(document, "#root pre code", "c1");
+	q(document, "#root > pre > code", "c1");
+	q(document, "#nosuch code", "");
+	q(document, "#root .language-css code", "c2");
+	/* the query root IS the anchor: its own children still count */
+	q(root, "#root > code", "c3");
+	q(root, ".anchor > code", "c3");
+	/* first_only */
+	check("document.querySelector(#root code)",
+		document.querySelector("#root code").id, "c1");
+	check("root.querySelector(#root > code)",
+		root.querySelector("#root > code") ?
+			root.querySelector("#root > code").id : "null", "c3");
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "qSA anchored walk: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+	var rows = report.getElementsByClassName("fail"), i;
+	for (i = 0; i < rows.length; i++) console.log("QSAFAIL " + rows[i].textContent);
+	try {
+		var d = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, "constructor");
+		console.log("XHRCTOR same=" + (XMLHttpRequest.prototype.constructor === XMLHttpRequest) +
+			" own=" + !!d + " name=" + (d && d.value && d.value.name) +
+			" ctorname=" + XMLHttpRequest.name +
+			" protoIsProto=" + (Object.getPrototypeOf(new XMLHttpRequest()) === XMLHttpRequest.prototype) +
+			" ctorOfNew=" + (new XMLHttpRequest().constructor === XMLHttpRequest));
+	} catch (e) { console.log("XHRCTOR threw " + e); }
+};
+</script>
+</body>
+</html>

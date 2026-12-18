@@ -22,6 +22,21 @@ dom_exception dom_html_collection_item(dom_html_collection *col,
 dom_exception dom_html_collection_named_item(dom_html_collection *col,
 		dom_string *name, struct dom_node **node);
 
+/* Live collections keyed on an attribute, for the two DOM calls libdom has
+ * no collection of its own for: getElementsByClassName and
+ * getElementsByName. \a root is searched but never itself a member, which is
+ * what el.getElementsByClassName() wants; pass the document node for a
+ * document-wide search. */
+dom_exception dom_html_collection_create_by_class_name(struct dom_node *root,
+		dom_string *classnames, dom_html_collection **col);
+dom_exception dom_html_collection_create_by_attribute(struct dom_node *root,
+		dom_string *name, dom_string *value,
+		dom_html_collection **col);
+
+/* Live collection of root's element children (Element.children). */
+dom_exception dom_html_collection_create_children(struct dom_node *root,
+		dom_html_collection **col);
+
 void dom_html_collection_ref(dom_html_collection *col);
 void dom_html_collection_unref(dom_html_collection *col);
 

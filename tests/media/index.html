@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>video fixture</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  section { margin-bottom: 24px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  video { background: #222; border: 1px solid #888; }
+  button { font: 13px sans-serif; padding: 3px 10px; margin-right: 6px; }
+  #log { font: 12px monospace; white-space: pre; background: #f4f4f4;
+         border: 1px solid #ccc; padding: 6px; }
+  /* Something busy to see through: a transparent clip over a flat colour
+     could be mistaken for a clip whose background happens to match. */
+  .checks { display: inline-block; padding: 8px;
+            background: repeating-linear-gradient(45deg,
+              #d02020 0 12px, #2040d0 12px 24px); }
+  .checks video { background: none; border: 0; }
+</style>
+
+<h1>&lt;video&gt; fixture</h1>
+<p>A click on any picture below toggles play/pause; one that has finished
+starts over.</p>
+
+<section>
+  <h2>1. mp4, H.264 baseline + AAC, 320x240 15fps, 8s — has sound</h2>
+  <video id="a" src="clip320.mp4"></video>
+  <div>
+    <button onclick="document.getElementById('a').play()">play</button>
+    <button onclick="document.getElementById('a').pause()">pause</button>
+    <button onclick="document.getElementById('a').currentTime = 4">seek 4s</button>
+    <button onclick="report()">report</button>
+  </div>
+</section>
+
+<section>
+  <h2>2. mp4, H.264 main, 640x360 25fps, no audio — scaled down by CSS</h2>
+  <video id="b" src="clip640.mp4" style="width:320px;height:180px"></video>
+</section>
+
+<section>
+  <h2>3. &lt;source&gt; picking: webm first, mp4 second — loops</h2>
+  <video id="c" loop>
+    <source src="clip320.webm" type="video/webm">
+    <source src="clip320.mp4" type="video/mp4">
+    <p>fallback text — shown only if no source was playable</p>
+  </video>
+</section>
+
+<section>
+  <h2>4. unsupported type — must fall back to the poster</h2>
+  <video id="d" poster="poster.png" src="clip320.avi"></video>
+</section>
+
+<section>
+  <h2>5. codecs= picking: HEVC first, webm second — the airbnb shape</h2>
+  <p>The .mov does not exist. If it is fetched at all the test has failed:
+  <code>codecs="hvc1"</code> names a decoder this build does not have, so the
+  second source is the one to take. Should play, and NSDBG must carry no
+  fetch for nosuch.mov.</p>
+  <video id="e" loop>
+    <source src="nosuch.mov" type='video/mp4; codecs="hvc1"'>
+    <source src="clip320.webm" type="video/webm">
+  </video>
+</section>
+
+<section>
+  <h2>6. media that fetches but will not decode — poster after the failure</h2>
+  <p>200 OK and not a video: the source is chosen, fetched, and only then
+  fails. The poster has to be sent for from the failure path, so this is the
+  case the placeholder used to win.</p>
+  <video id="f" poster="poster.png">
+    <source src="index.html" type="video/mp4">
+  </video>
+</section>
+
+<section>
+  <h2>7. WebM alpha — must be see-through, not a black rectangle</h2>
+  <p>A yellow ellipse on a fully transparent background, VP9 with the alpha
+  channel in BlockAdditional. The stripes behind it have to show through the
+  corners; a black box means the alpha frame was never decoded. NSDBG should
+  say <code>+alpha</code> on the MEDIA open line.</p>
+  <div class="checks">
+    <video id="g" src="alpha.webm" loop></video>
+  </div>
+</section>
+
+<section>
+  <h2>8. the same alpha clip in a 36x36 box — scaled down, not 1:1</h2>
+  <p>Section 7 draws its bitmap at the clip's own size; airbnb's icons are
+  180x162 in a 36x36 box, so the bitmap is resampled on the way to the screen.
+  If 7 is see-through and this one is a black square, the alpha is being lost
+  in the scaling and not in the decoder.</p>
+  <div class="checks">
+    <video id="h" src="alpha.webm" loop style="width:36px;height:36px"></video>
+  </div>
+</section>
+
+<section>
+  <h2>9. the airbnb shape exactly: 36x36 box inside transform: scale(2)</h2>
+  <p>Same box as 8, with the CSS transform airbnb puts on the wrapper. Splits
+  "the box is small" from "the box is scaled by CSS" as the thing that breaks
+  it.</p>
+  <div class="checks">
+    <span style="display:inline-block;transform:scale(2)">
+      <video id="i" src="alpha.webm" loop
+             style="width:36px;height:36px"></video>
+    </span>
+  </div>
+</section>
+
+<h1>&lt;audio&gt; fixture</h1>
+<p>Six seconds of tone stepping up every second (440, 660, 880 Hz...), so a
+seek is audible. Nothing autoplays: the bar's play glyph, or the buttons.</p>
+
+<section>
+  <h2>10. &lt;audio controls&gt; mp3 — a 300x32 bar, glyph plays, track seeks</h2>
+  <audio id="j" controls src="tone.mp3"></audio>
+  <div>
+    <button onclick="document.getElementById('j').play()">play</button>
+    <button onclick="document.getElementById('j').pause()">pause</button>
+    <button onclick="document.getElementById('j').currentTime = 3">seek 3s</button>
+  </div>
+</section>
+
+<section>
+  <h2>11. &lt;source&gt; picking for audio: Dolby first, then Ogg Vorbis</h2>
+  <p>The .ac3 does not exist and must not be fetched: <code>codecs="ec-3"</code>
+  is not ours. Loops.</p>
+  <audio id="k" controls loop>
+    <source src="nosuch.ac3" type='audio/mp4; codecs="ec-3"'>
+    <source src="tone.ogg" type='audio/ogg; codecs="vorbis"'>
+  </audio>
+</section>
+
+<section>
+  <h2>12. the rest of the containers, one bar each</h2>
+  <p>m4a (AAC), opus, wav (PCM), flac. Every one must show a bar with the
+  duration at its right, 0:00 / 0:06.</p>
+  <div><audio id="l" controls src="tone.m4a"></audio> m4a</div>
+  <div><audio id="m" controls src="tone.opus"></audio> opus</div>
+  <div><audio id="n" controls src="tone.wav"></audio> wav</div>
+  <div><audio id="o" controls src="tone.flac"></audio> flac</div>
+</section>
+
+<section>
+  <h2>13. no controls, in the document — no box, still plays from script</h2>
+  <p>The element is <code>display:none</code>. The button calls play(); the
+  sound must come and the line below must count on <code>timeupdate</code>.</p>
+  <audio id="p" src="tone.mp3"></audio>
+  <button onclick="document.getElementById('p').play()">play hidden</button>
+  <button onclick="document.getElementById('p').pause()">pause</button>
+  <span id="pt">-</span>
+</section>
+
+<section>
+  <h2>14. new Audio(url).play() — never inserted anywhere</h2>
+  <p>The way a page plays a click or a notification. The promise must resolve,
+  <code>canplay</code> and <code>ended</code> must arrive.</p>
+  <button onclick="playDetached()">new Audio('tone.ogg').play()</button>
+  <span id="qt">-</span>
+</section>
+
+<div id="log">running...</div>
+
+<script>
+  /* Written for the F4/JSLOG loop: every line lands in NSDBG.TXT as JSLOG. */
+  function line(s) {
+    document.getElementById('log').textContent += "\n" + s;
+    console.log(s);
+  }
+
+  function report() {
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].forEach(function (id) {
+      var v = document.getElementById(id);
+      line(id + ': ' + v.offsetWidth + 'x' + v.offsetHeight +
+           ' videoW=' + v.videoWidth + ' videoH=' + v.videoHeight +
+           ' dur=' + v.duration + ' ready=' + v.readyState +
+           ' t=' + (Math.round(v.currentTime * 100) / 100) +
+           ' paused=' + v.paused + ' ended=' + v.ended);
+    });
+  }
+
+  window.onload = function () {
+    document.getElementById('log').textContent = 'onload';
+    report();
+
+    var probe = document.createElement('video');
+    [ 'video/mp4',
+      'video/webm',
+      'video/avi',
+      'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+      'video/mp4; codecs="hvc1"',
+      'video/mp4; codecs="av01.0.04M.08"',
+      'video/webm; codecs="vp09.00.10.08"'
+    ].forEach(function (t) {
+      line('canPlayType [' + t + '] = "' + probe.canPlayType(t) + '"');
+    });
+
+    /* Does the clock actually move? Two samples, three seconds apart. */
+    setTimeout(function () {
+      var v = document.getElementById('a');
+      line('t+3s: a.currentTime=' + (Math.round(v.currentTime * 100) / 100) +
+           ' paused=' + v.paused);
+    }, 3000);
+  };
+
+  document.getElementById('a').addEventListener('ended', function () {
+    line('event: a ended at ' + document.getElementById('a').currentTime);
+  });
+
+  /* ---- audio ---- */
+  var aprobe = document.createElement('audio');
+  [ 'audio/mpeg',
+    'audio/wav; codecs="1"',
+    'audio/mp4; codecs="mp4a.40.2"',
+    'audio/mp4; codecs="mp4a.67"',
+    'audio/mp4; codecs="ac-3"',
+    'audio/mp4; codecs="mhm1.0x0D"',
+    'audio/flac',
+    'audio/ogg; codecs="vorbis"',
+    'audio/ogg; codecs="opus"',
+    'audio/ogg; codecs="flac"',
+    'audio/webm; codecs="vorbis"',
+    'audio/webm; codecs="opus"'
+  ].forEach(function (t) {
+    line('audio canPlayType [' + t + '] = "' + aprobe.canPlayType(t) + '"');
+  });
+
+  ['j', 'k', 'l', 'm', 'n', 'o', 'p'].forEach(function (id) {
+    var a = document.getElementById(id);
+    a.addEventListener('canplay', function () {
+      line('event: ' + id + ' canplay dur=' + a.duration);
+    });
+    a.addEventListener('ended', function () {
+      line('event: ' + id + ' ended at ' + a.currentTime);
+    });
+    a.addEventListener('error', function () {
+      line('event: ' + id + ' ERROR');
+    });
+  });
+
+  var ticks = 0;
+  document.getElementById('p').addEventListener('timeupdate', function () {
+    ticks++;
+    document.getElementById('pt').textContent = 'timeupdate x' + ticks +
+      ' t=' + (Math.round(this.currentTime * 10) / 10);
+  });
+
+  var detached = null;
+  function playDetached() {
+    var span = document.getElementById('qt');
+    detached = new Audio('tone.ogg');
+    detached.addEventListener('canplay', function () {
+      span.textContent = 'canplay dur=' + detached.duration;
+      line('detached: canplay dur=' + detached.duration);
+    });
+    detached.addEventListener('ended', function () {
+      span.textContent += ' ended';
+      line('detached: ended');
+    });
+    var p = detached.play();
+    line('detached: play() returned ' + (p && p.then ? 'a promise' : p));
+    if (p && p.then) {
+      p.then(function () { line('detached: promise resolved'); },
+             function (e) { line('detached: promise REJECTED ' + e.name); });
+    }
+  }
+</script>

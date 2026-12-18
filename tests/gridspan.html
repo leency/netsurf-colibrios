@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>grid: rows crossed by a tall spanning item</title>
+<meta name="ns-sweep" content="measure">
+<!--
+redhat.com's no-JS footer, reduced to its row structure. A tall item spans
+rows 2-3 while short items sit in row 2 alone; NetSurf inflated row 2 from
+48px to 225px, leaving a gap between the headings and the link lists.
+Load in a real browser to read the used row sizes off #out, and compare with
+netsurf's F8 boxdump. Chrome 131 says:
+
+	rows:   32px 16.7969px 221.875px 19.1875px
+	h3:     top 80 h 17
+	ul:     top 113 h 257
+	block:  top 80 h 255
+	grid h: 402
+
+The rule those numbers encode (CSS Grid 1 12.5) is that a spanning item fills
+each spanned row up to the max-content of the items that sit in that row
+ALONE, and only shares the rest out equally once every spanned row is frozen.
+Chrome, on four synthetic cases (spanner 200px over two rows):
+
+	row1 item 50px,  row2 empty      ->  50px 150px
+	row1 item 150px, row2 empty      -> 150px  50px
+	row1 item 50px,  row2 item 30px  -> 110px  90px   (both frozen: equal)
+	neither row has an item          -> 100px 100px   (both unbounded: equal)
+-->
+<style>
+body { font: 16px/1.2 sans-serif; margin: 0; }
+#g {
+	display: grid;
+	grid-template-rows: 1fr auto;
+	grid-template-columns: repeat(12, minmax(0, 1fr));
+	gap: 16px 32px;
+	background: #1f1f1f;
+	color: #fff;
+	padding: 32px;
+	width: 933px;
+}
+#g > * { padding: 0; margin: 0; }
+.logo { grid-column-start: span 12; height: 32px; background: #444; }
+h3 { grid-row-start: 2; grid-column-start: span 2; font-size: 14px; }
+ul  { grid-row: 3 / span 2; grid-column-start: span 2;
+      list-style: none; padding: 0; font-size: 14px; }
+.block { grid-column: 9 / span 4; grid-row: 2 / 4; background: #333; }
+.block2 { grid-column: 9 / span 4; grid-row: 4 / 5; background: #383838; }
+#out { font: 12px monospace; white-space: pre; padding: 8px; }
+</style>
+
+<div id="g">
+	<div class="logo"></div>
+
+	<h3>Platforms</h3>
+	<h3>Tools</h3>
+	<h3>Try, buy, &amp; sell</h3>
+	<h3>Communicate</h3>
+
+	<ul><li>Red Hat AI</li><li>Red Hat Enterprise Linux</li>
+	    <li>Red Hat OpenShift</li><li>Red Hat Ansible Automation Platform</li>
+	    <li>See all products</li></ul>
+	<ul><li>Training and certification</li><li>My account</li>
+	    <li>Customer support</li><li>Developer resources</li>
+	    <li>Find a partner</li></ul>
+	<ul><li>Product trial center</li><li>Red Hat Store</li>
+	    <li>Buy online (Japan)</li><li>Console</li></ul>
+	<ul><li>Contact sales</li><li>Contact customer service</li>
+	    <li>Contact training</li><li>Social</li></ul>
+
+	<div class="block">
+		<h3>About Red Hat</h3>
+		<p>Red Hat is an open hybrid cloud technology leader,
+		delivering a consistent, comprehensive foundation for
+		transformative IT and artificial intelligence (AI)
+		applications in the enterprise. As a trusted adviser to the
+		Fortune 500, Red Hat offers cloud, developer, Linux,
+		automation, and application platform technologies, as well as
+		award-winning services.</p>
+	</div>
+	<div class="block2">Our company &middot; Newsroom</div>
+</div>
+
+<div id="out">measuring…</div>
+<script>
+window.addEventListener('load', function () {
+	var g = document.getElementById('g');
+	var cs = getComputedStyle(g);
+	var rows = cs.gridTemplateRows;
+	var h3 = document.querySelector('h3');
+	var ul = document.querySelector('ul');
+	var bl = document.querySelector('.block');
+	document.getElementById('out').textContent =
+		'rows:   ' + rows + '\n' +
+		'h3:     top ' + h3.offsetTop + ' h ' + h3.offsetHeight + '\n' +
+		'ul:     top ' + ul.offsetTop + ' h ' + ul.offsetHeight + '\n' +
+		'block:  top ' + bl.offsetTop + ' h ' + bl.offsetHeight + '\n' +
+		'grid h: ' + g.offsetHeight;
+});
+</script>

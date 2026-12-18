@@ -1,0 +1,11 @@
+@property --tw-content { syntax: "*"; inherits: false; initial-value: ""; }
+.a::before { content: var(--tw-content); -webkit-text-fill-color: transparent; }
+.b { text-fill-color:red; color: var(--x, var(--tw-content)); }
+@media (min-width:1px) { .c { -webkit-text-fill-color : var(--tw-content) } }
+.d { background: var( --tw-content ) }
+.e { xtext-fill-color: 1; -moz-text-fill-color: 2 }
+@font-face { -webkit-text-fill-color: red }
+.f:is(.g, .h) { -webkit-text-fill-color: blue }
+.sp::after { content:""; display:block; padding-top: 56%; -webkit-text-fill-color: red }
+@property --late { syntax:"<length>"; inherits:true; initial-value: 4px }
+.z { width: var(--late); height: var(--late , 3px) }

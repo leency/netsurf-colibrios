@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>import map</title>
+
+<!--
+`<script type="importmap">` is the only thing that gives a BARE specifier a
+meaning. Without it the scanner skips them (joining one onto the importer's
+URL produces a sibling that is certain to 404) and the loader raises
+"could not load module" -- which is what redhat.com's lazy footer loader,
+literally named lazy-load-esmodule.bare-imports.js, hit on
+`@rhds/elements/rh-button/rh-button.js`.
+
+Both key kinds are covered: an exact key matches the whole specifier, a key
+ending in '/' maps a prefix, and the longest matching prefix wins.
+-->
+
+<script type="importmap">
+{
+  "imports": {
+    "@fixture/lib/": "./",
+    "@fixture/": "./nonexistent-shorter-key/",
+    "exact-name": "./imapmod2.js"
+  },
+  "scopes": {}
+}
+</script>
+
+<pre id="out">running...</pre>
+
+<script type="module">
+import { via, greet } from '@fixture/lib/imapmod.js';
+import { via as via2 } from 'exact-name';
+
+var lines = [];
+var fails = 0;
+function check(name, cond) {
+  if (!cond) { fails++; }
+  lines.push((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+check('a prefix key resolved the bare specifier', via === 'prefix');
+check('the module actually works', greet('map') === 'hello map');
+check('an exact key resolved its specifier', via2 === 'exact');
+lines.push('fails: ' + fails);
+document.getElementById('out').textContent = lines.join('\n');
+</script>
+
+<script>
+/* If the module above never ran, say so rather than leaving "running...",
+ * which reads like a hang. */
+window.addEventListener('load', function () {
+  var out = document.getElementById('out');
+  if (out.textContent === 'running...') {
+    out.textContent = 'FAIL the module script did not run at all\nfails: 1';
+  }
+});
+</script>

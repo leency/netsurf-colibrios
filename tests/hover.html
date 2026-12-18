@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<title>:hover</title>
+<meta name="ns-sweep" content="manual">
+<style>
+body { font: 14px sans-serif; margin: 16px; max-width: 640px }
+h2 { font-size: 15px; margin: 20px 0 6px }
+p.note { color: #666; margin: 0 0 8px }
+
+/* 1. Subject-only, non-inherited: the cheapest path there is. Nothing
+      inside the box has to be looked at. */
+.swatch { display: inline-block; width: 90px; height: 34px;
+          background: #cfd8e3; border: 3px solid #8899aa; margin-right: 6px }
+.swatch:hover { background: #f0c419; border-color: #c07000 }
+
+/* 2. Subject-only but inherited: the descendants have to be re-selected
+      because they inherit the colour. */
+.inh { display: inline-block; padding: 6px 10px; background: #eee;
+       border: 1px solid #ccc }
+.inh:hover { color: #b00020 }
+
+/* 3. Reaching past the subject: a rule that selects a descendant off an
+      ancestor's hover state. */
+.card { border: 1px solid #ccc; padding: 8px; width: 260px }
+.card .title { color: #333; font-weight: bold }
+.card .sub { color: #888 }
+.card:hover { background: #eef6ff }
+.card:hover .title { color: #0055cc }
+.card:hover .sub { color: #333 }
+
+/* 4. An inline element that wraps across lines: the whole run must
+      recolour, not just the first fragment. */
+a.wrap { color: #0645ad }
+a.wrap:hover { color: #d00; background: #ffe9a8 }
+
+/* 5. Ancestors hover too (CSS 2.1 5.11.3): the pointer is over the link,
+      but the list item is what changes. */
+ul.anc { list-style: none; padding: 0; width: 260px }
+ul.anc li { border: 1px solid #ddd; padding: 6px; margin-bottom: 4px }
+ul.anc li:hover { background: #ffefef; border-color: #d88 }
+
+/* 6. A hover that changes GEOMETRY. This one cannot take the paint path
+      and must fall back to a re-box -- expect it to be slower and to
+      arrive a moment late. */
+.grow { display: inline-block; padding: 6px 10px; background: #ddd }
+.grow:hover { padding: 14px 30px }
+</style>
+
+<h2>1. background + border colour (paint only, not inherited)</h2>
+<p class="note">Should recolour instantly, including the border.</p>
+<span class="swatch"></span><span class="swatch"></span><span class="swatch"></span>
+
+<h2>2. inherited colour</h2>
+<p class="note">The nested <code>&lt;b&gt;</code> must change with it.</p>
+<span class="inh">outer text <b>nested bold</b> more</span>
+
+<h2>3. rule reaching a descendant</h2>
+<p class="note">Hovering anywhere in the card recolours both lines.</p>
+<div class="card">
+  <div class="title">Card title</div>
+  <div class="sub">Secondary line</div>
+</div>
+
+<h2>4. a link that wraps</h2>
+<p>Text before <a class="wrap" href="#">this link is deliberately long enough
+that it has to wrap onto a second line, and both lines must change colour
+together when the pointer is on it</a> and text after.</p>
+
+<h2>5. ancestor hover</h2>
+<ul class="anc">
+  <li><a href="#">first item</a></li>
+  <li><a href="#">second item</a></li>
+  <li>no link here</li>
+</ul>
+
+<h2>6. hover that changes size (falls back to a re-box)</h2>
+<p class="note">Expect a short delay before it grows; that is the debounced
+re-box, not the paint path.</p>
+<span class="grow">padding grows</span>
+
+<h2>7. nothing here is styled on hover</h2>
+<p class="note">Moving the pointer around in here re-selects the paragraph and
+finds no change, so nothing repaints and nothing re-boxes. A page whose sheets
+never mention :hover at all skips even that.</p>
+<p>Plain text with a <b>bold</b> word.</p>

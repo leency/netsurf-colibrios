@@ -69,6 +69,17 @@ css_error css__parse_border_side(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result, enum border_side_e side);
 
+css_error css__parse_border_side_ops(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result, enum css_properties_e op_color,
+		enum css_properties_e op_style, enum css_properties_e op_width);
+
+/* One `border-*-radius` corner: 1-2 non-negative <length-percentage>s,
+ * emitted for the named corner property (border_radius.c). */
+css_error css__parse_border_radius_corner(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result, enum css_properties_e prop);
+
 /**
  * Parse border-{top,right,bottom,left}-color
  *
@@ -207,8 +218,17 @@ css_error css__parse_unit_specifier(css_language *c,
 		uint32_t default_unit,
 		css_fixed *length, uint32_t *unit);
 
+css_error css__parse_calc_number(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_fixed *value);
+
 css_error css__parse_unit_keyword(const char *ptr, size_t len,
 		uint32_t *unit);
+
+/* True when \a token is the `stretch` sizing keyword under any of its
+ * spellings -- the standard one, or the `-webkit-fill-available` /
+ * `-moz-available` legacy aliases that the web actually writes. */
+bool css__token_is_stretch(css_language *c, const css_token *token);
 
 css_error css__ident_list_or_string_to_string(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,

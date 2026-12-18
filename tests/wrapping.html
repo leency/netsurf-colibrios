@@ -1,0 +1,110 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>wrapping and ch units</title>
+<style>
+body{margin:12px;font:15px sans-serif;background:#fff;color:#111}
+h2{font-size:15px;margin:16px 0 6px}
+pre{font:13px monospace}
+
+/* A nowrap chip in the middle of a sentence, the <kbd>/<code> idiom every
+   docs page uses. It must not stop the line before it from breaking. */
+.box{width:300px;border:1px solid #ccc;padding:0}
+.box p{margin:0;font:15px/20px sans-serif}
+.cmd{white-space:nowrap;border:1px solid #999;padding:0 4px}
+
+/* ch is the advance of the "0" glyph, not a fixed fraction of the em. Both
+   halves use the same monospace face, so the ruler of twenty zeroes and the
+   20ch box must come out the same width. */
+.chbox{width:20ch;font:15px monospace;background:#eee}
+.chref{display:inline-block;font:15px monospace;background:#eee}
+.chbox2{width:30ch;font:13px monospace;background:#eee}
+.chref2{display:inline-block;font:13px monospace;background:#eee}
+</style></head><body>
+
+<h2>1. nowrap chip mid-sentence (300px box, 20px lines)</h2>
+<div class="box" id="b1"><p id="p1">alpha beta gamma delta epsilon zeta eta
+theta <span class="cmd">nowrap chip here</span> iota kappa lambda mu nu xi
+omicron pi rho sigma tau</p></div>
+
+<h2>2. control: same text, no chip</h2>
+<div class="box" id="b2"><p id="p2">alpha beta gamma delta epsilon zeta eta
+theta nowrap chip here iota kappa lambda mu nu xi
+omicron pi rho sigma tau</p></div>
+
+<h2>3. chip alone on a line, wider than the box</h2>
+<div class="box" id="b3"><p id="p3"><span class="cmd">one single very long unbreakable chip</span></p></div>
+
+<h2>3b. overflow starts before the chip</h2>
+<!-- The card case: the text run alone is far wider than the box, and the
+     nowrap chip only comes after it. Pass 2 keeps placing boxes while they
+     are unbreakable, so the run's own split point must still be found. -->
+<div class="box" id="b4"><p id="p4">alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega<span class="cmd">chip</span> tail words after the chip</p></div>
+<div class="box" id="b5"><p id="p5">alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega chip tail words after the chip</p></div>
+
+<h2>4. ch unit</h2>
+<div class="chbox" id="ch1">&nbsp;</div>
+<span class="chref" id="ch1r">00000000000000000000</span>
+<div class="chbox2" id="ch2">&nbsp;</div>
+<span class="chref2" id="ch2r">000000000000000000000000000000</span>
+
+<h2>results</h2>
+<pre id="out">JS is off -- check by eye: boxes 1 and 2 must have the same number of lines
+and nothing may stick out past the grey borders; the 20ch/30ch boxes must be
+exactly as wide as the row of zeroes under them.</pre>
+
+<script>
+/* Measured from onload: NetSurf defers layout, so a parse-time read is 0. */
+window.onload = function () {
+	var out = [], fails = 0;
+
+	function report(name, ok, detail) {
+		if (!ok) fails++;
+		var line = (ok ? "ok   " : "FAIL ") + name +
+			(detail ? "   " + detail : "");
+		out.push(line);
+		console.log("WRAP " + line);
+	}
+
+	function h(id) { return document.getElementById(id).offsetHeight; }
+	function w(id) { return document.getElementById(id).offsetWidth; }
+
+	/* The line count is the observable: an unbroken line makes the
+	   paragraph one line shorter than it should be (and overflows). The
+	   control paragraph is the same text with the chip as plain words, so
+	   the two must agree to within a line -- the chip is unbreakable, so
+	   it may push one extra break. */
+	var lines1 = Math.round(h("p1") / 20);
+	var lines2 = Math.round(h("p2") / 20);
+	report("chip paragraph wraps like the control",
+		lines1 > 0 && lines2 > 0 && Math.abs(lines1 - lines2) <= 1,
+		"chip " + lines1 + " lines, control " + lines2 + " lines");
+	report("chip paragraph is at least 3 lines", lines1 >= 3,
+		lines1 + " lines");
+
+	/* A chip that cannot fit at all still has to be laid out; it may
+	   overflow, but it must not take the paragraph to zero height. */
+	report("oversized lone chip still lays out", h("p3") > 0,
+		h("p3") + "px tall");
+
+	/* The long run before the chip has to be broken on its own spaces.
+	   Unbroken it collapses to two lines (one overflowing run plus the
+	   tail); broken it matches the chipless control. */
+	var lines4 = Math.round(h("p4") / 20);
+	var lines5 = Math.round(h("p5") / 20);
+	report("run before the chip is split",
+		lines4 > 0 && lines5 > 0 && Math.abs(lines4 - lines5) <= 1,
+		"chip " + lines4 + " lines, control " + lines5 + " lines");
+
+	/* ch == advance of "0". */
+	report("20ch matches twenty zeroes",
+		w("ch1") > 0 && Math.abs(w("ch1") - w("ch1r")) <= 2,
+		"20ch " + w("ch1") + "px, zeroes " + w("ch1r") + "px");
+	report("30ch matches thirty zeroes at 13px",
+		w("ch2") > 0 && Math.abs(w("ch2") - w("ch2r")) <= 2,
+		"30ch " + w("ch2") + "px, zeroes " + w("ch2r") + "px");
+
+	out.push("");
+	out.push(fails === 0 ? "PASS" : ("FAIL (" + fails + ")"));
+	document.getElementById("out").textContent = out.join("\n");
+	console.log("WRAP " + (fails === 0 ? "PASS" : "FAIL " + fails));
+};
+</script>
+</body></html>

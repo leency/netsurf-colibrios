@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<meta name="ns-sweep" content="visual">
+<title>Static position of an absolute child of a flex container</title>
+<style>
+body { margin: 0; font: 13px sans-serif; background: #fff; }
+.case { position: relative; width: 300px; height: 200px;
+        margin: 10px; border: 1px solid #888; }
+.col  { display: flex; flex-direction: column;
+        align-items: center; justify-content: space-between; }
+.row  { display: flex; flex-direction: row;
+        align-items: center; justify-content: flex-start; }
+.colc { display: flex; flex-direction: column;
+        align-items: center; justify-content: center; }
+/* No top/left/bottom/right: the box takes its static position, which is the
+   one it would have as the container's sole flex item. */
+.bg   { position: absolute; width: 100%; height: 60px; background: #9fd6a8; }
+.item { width: 40px; height: 20px; background: #dde; }
+.lbl  { margin: 10px; }
+</style>
+
+<p class="lbl">1. column, align-items:center, justify-content:space-between
+   &mdash; the green bar must sit at the TOP (align-items is the horizontal
+   axis here; space-between puts a sole item at the start).</p>
+<div class="case col"><div class="bg"></div><div class="item"></div></div>
+
+<p class="lbl">2. column, justify-content:center &mdash; green bar VERTICALLY
+   CENTRED (70px down).</p>
+<div class="case colc"><div class="bg"></div><div class="item"></div></div>
+
+<p class="lbl">3. row, align-items:center &mdash; green bar VERTICALLY CENTRED
+   (70px down): in a row container align-items is the vertical axis.</p>
+<div class="case row"><div class="bg"></div><div class="item"></div></div>
+
+<p class="lbl">4. background-image swapped by script after load &mdash; the box
+   below must show the image, not stay grey. This is the paint-only restyle
+   path: no other property changes, so nothing rebuilds the box.</p>
+<div id="swap" style="width:300px;height:120px;margin:10px;background:#ccc;
+     background-size:cover;background-image:url('about:invalid.png')"></div>
+<script>
+setTimeout(function () {
+  document.getElementById('swap').style.backgroundImage =
+      "url('/test/kos/img/logo.png')";
+}, 1200);
+</script>
+
+<p class="lbl">5. paint order: an absolutely positioned first child (the green
+   panel) must stay BEHIND its later `position:relative; z-index:0` sibling.
+   The word below must be readable, not buried.</p>
+<div class="case" style="height:120px">
+  <div style="position:absolute;left:0;top:0;width:100%;height:120px;
+              background:#3b7a45"></div>
+  <div style="position:relative;z-index:0;padding:40px;color:#fff;
+              font-size:28px">VISIBLE</div>
+</div>
+
+<p class="lbl">6. a float is a paint step, not a stacking context: the tile
+   inside the float carries <code>position:relative;z-index:1</code>, so it
+   must paint ON TOP of the absolutely positioned green panel that follows it
+   in the same block. The word TILE must be readable.</p>
+<div class="case" style="height:140px">
+  <div style="float:left;width:180px">
+    <div style="position:relative;z-index:1;background:#ddd;color:#000;
+                padding:20px;font-size:24px">TILE</div>
+  </div>
+  <div style="position:absolute;left:0;top:0;width:100%;height:140px;
+              background:#3b7a45"></div>
+</div>

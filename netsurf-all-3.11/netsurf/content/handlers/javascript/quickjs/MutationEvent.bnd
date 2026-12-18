@@ -1,0 +1,115 @@
+/* Binding for browser using duktape and libdom
+ *
+ * Copyright 2026 NetSurf Browser Project
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* MutationEvent is what libdom already dispatches from its core whenever the
+ * tree changes -- DOMNodeInserted, DOMNodeRemoved, DOMAttrModified and
+ * DOMCharacterDataModified -- but the interface had no implementation, so a
+ * listener could see that *something* changed and nothing about what. The
+ * getters below are what MutationObserver is built on: without prevValue
+ * there is no oldValue to report, and without relatedNode there is no way to
+ * tell an insertion into the observed node from one into its grandchild. */
+
+init MutationEvent (struct dom_mutation_event *evt::evt);
+
+getter MutationEvent::relatedNode ()
+%{
+	dom_exception err;
+	dom_node *node = NULL;
+
+	err = dom_mutation_event_get_related_node(priv->parent.evt, &node);
+	if (err != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+
+	if (node == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_node_take(ctx, node);
+%}
+
+getter MutationEvent::prevValue ()
+%{
+	dom_string *s = NULL;
+
+	if (dom_mutation_event_get_prev_value(priv->parent.evt, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, true);
+%}
+
+getter MutationEvent::newValue ()
+%{
+	dom_string *s = NULL;
+
+	if (dom_mutation_event_get_new_value(priv->parent.evt, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, true);
+%}
+
+getter MutationEvent::attrName ()
+%{
+	dom_string *s = NULL;
+
+	if (dom_mutation_event_get_attr_name(priv->parent.evt, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, true);
+%}
+
+getter MutationEvent::attrChange ()
+%{
+	dom_mutation_type change = 0;
+
+	if (dom_mutation_event_get_attr_change(priv->parent.evt, &change) !=
+			DOM_NO_ERR) {
+		change = 0;
+	}
+	return JS_NewUint32(ctx, (uint32_t) change);
+%}
+
+/* Deprecated in favour of the constructor, but this is the only way a page
+ * script can build one to feed dispatchEvent(), and MutationObserver's own
+ * self-test does exactly that. */
+method MutationEvent::initMutationEvent ()
+%{
+	dom_string *type = NULL, *prev = NULL, *new_value = NULL;
+	dom_string *attr_name = NULL;
+	uint32_t change = DOM_MUTATION_MODIFICATION;
+	JSValue ret = JS_EXCEPTION;
+
+	if (!nsq_is_nullish(argv[7]) &&
+	    JS_ToUint32(ctx, &change, argv[7]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsq_to_dom_string(ctx, argv[0], &type) < 0 ||
+	    nsq_to_dom_string_nullable(ctx, argv[4], &prev) < 0 ||
+	    nsq_to_dom_string_nullable(ctx, argv[5], &new_value) < 0 ||
+	    nsq_to_dom_string_nullable(ctx, argv[6], &attr_name) < 0) {
+		goto out;
+	}
+	dom_mutation_event_init(priv->parent.evt, type,
+				JS_ToBool(ctx, argv[1]) == 1,
+				JS_ToBool(ctx, argv[2]) == 1,
+				nsq_to_node(argv[3]), prev, new_value,
+				attr_name, (dom_mutation_type) change);
+	ret = JS_UNDEFINED;
+out:
+	if (type != NULL)
+		dom_string_unref(type);
+	if (prev != NULL)
+		dom_string_unref(prev);
+	if (new_value != NULL)
+		dom_string_unref(new_value);
+	if (attr_name != NULL)
+		dom_string_unref(attr_name);
+	return ret;
+%}

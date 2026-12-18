@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>content: url() replaced elements</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { font: 14px sans-serif; }
+.case { margin: 12px 0; }
+/* An element replaced by the image its `content` names. */
+#el { content: url(icon.svg); width: 64px; height: 64px; }
+/* The sprite idiom docs.google.com ships: a sheet far wider than the
+ * viewport, positioned by a negative offset inside a clipping parent. */
+#clip { display: inline-block; width: 32px; height: 32px;
+        overflow: hidden; position: relative; vertical-align: middle;
+        outline: 1px solid #888; }
+#sprite { position: absolute; left: -32px; top: 0;
+          width: 96px; height: 32px; content: url(sprite.svg); }
+/* And the same declaration on a pseudo element, inline and block. */
+#before::before { content: url(icon.svg); }
+#blockbefore::before { content: url(icon.svg); display: block;
+                       width: 48px; height: 48px; }
+/* The branding idiom: a sized, clipping parent over an unsized absolute
+ * block whose ::before is the sprite. docs.google.com's Sheets logo. */
+#brand { display: inline-block; position: relative; width: 32px; height: 32px;
+         overflow: hidden; outline: 1px solid #888; vertical-align: middle; }
+#brandimg { display: block; position: absolute; left: -64px; top: 0; }
+#brandimg::before { content: url(sprite.svg); }
+</style>
+<h1>content: url()</h1>
+<p class=case>element: <span id="el"></span> (expect a 64x64 green circle)
+<p class=case>sprite: <span id="clip"><span id="sprite"></span></span>
+   (expect the middle - blue - square only)
+<p class=case>inline ::before: <span id="before"></span>text after
+<p class=case>block ::before: <span id="blockbefore"></span>
+<p class=case>branding: <span id="brand"><span id="brandimg"></span></span>
+   (expect the last - green - square only)
+<p id="out">measuring...</p>
+<script>
+window.onload = function () {
+  var el = document.getElementById('el');
+  var out = document.getElementById('out');
+  out.textContent = 'el ' + el.offsetWidth + 'x' + el.offsetHeight;
+};
+</script>

@@ -1,0 +1,4959 @@
+/* HTML canvas element rendering context binding using QuickJS and libdom
+ *
+ * Copyright 2020 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class CanvasRenderingContext2D {
+      private struct dom_html_canvas_element *canvas;
+      private struct bitmap *bitmap;
+      private int width;
+      private int height;
+      private size_t stride;
+      private dom_event_listener *listener;
+      private struct c2d_draw *draw;
+      private int dirty_pending;
+      private JSValue fill_obj;	/* fillStyle when a gradient or pattern */
+      prologue %{
+/* prologue */
+#include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include "desktop/gui_internal.h"
+#include "desktop/gui_table.h"
+#include "netsurf/bitmap.h"
+#include "netsurf/misc.h"		/* gui_misc_table: deferred repaint */
+#include "netsurf/layout.h"		/* measureText() */
+#include "netsurf/plot_style.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "netsurf/plotters.h"		/* the text plotter, for fillText */
+#ifdef nskolibrios
+#include <emmintrin.h>			/* SSE2 span fills */
+#include "kolibrios/kolibri_cpu.h"
+#include "kolibrios/kolibri_time.h"
+#include "kolibrios/offscreen.h"	/* glyphs -> bitmap, for fillText */
+#else
+/* Other frontends build this file too: no runtime dispatch, generic path. */
+#define nsk_cpu_has_sse2 0
+#endif
+#include "utils/corestrings.h"
+/* It's a smidge naughty of us to read
+ * this particular header, but we're needing
+ * to redraw the node we represent
+ */
+#include "content/handlers/html/private.h"
+/* struct content_html_object, for the detached-<img> source lookup below:
+ * private.h only forward-declares it. */
+#include "content/handlers/html/html.h"
+/* content_get_bitmap() for drawImage()'s <img> source.  It lives in the
+ * public netsurf/content.h, not content/content.h -- and with only the
+ * latter included the compiler assumed `int content_get_bitmap()`, which on
+ * i386 happens to return in the same register a pointer would and so worked
+ * by luck rather than by declaration. */
+#include "netsurf/content.h"
+#include "content/handlers/html/box.h"
+#include "content/handlers/image/svg.h"	/* drawImage() of an SVG */
+#include "content/hlcache.h"
+/* the cleanup registry, unlinked from fini where only the runtime is known */
+#include "javascript/quickjs/qjs_internal.h"
+
+static void redraw_node(dom_node *node)
+{
+	struct box *box = NULL;
+	html_content *htmlc = NULL;
+	dom_exception exc;
+	dom_document *doc;
+
+	exc = dom_node_get_user_data(node,
+				     corestring_dom___ns_key_box_node_data,
+				     &box);
+	if (exc != DOM_NO_ERR || box == NULL) {
+		return;
+	}
+
+	exc = dom_node_get_owner_document(node, &doc);
+	if (exc != DOM_NO_ERR || doc == NULL) {
+		return;
+	}
+
+	exc = dom_node_get_user_data(doc,
+				     corestring_dom___ns_key_html_content_data,
+				     &htmlc);
+	if (exc != DOM_NO_ERR || htmlc == NULL) {
+		dom_node_unref(doc);
+		return;
+	}
+
+	html__redraw_a_box(htmlc, box);
+
+	dom_node_unref(doc);
+}
+
+/* ---- per-frame profiling ----
+ * Time split of a canvas frame, dumped to nsdbg once per deferred repaint
+ * (i.e. once per batch of drawing ops). The clock is the kernel's ns counter
+ * (26.10), same as kolibri_prof -- a couple of syscalls per fill and one log
+ * line per frame; C2D_PROF 0 compiles it all away.
+ *
+ * Off by default for exactly that reason: 2-3 kernel clock reads on EVERY
+ * fill()/fillRect() plus a log line per frame is a tax every canvas page
+ * paid, hunting or not (and under QEMU/v86 a syscall is the expensive part).
+ * Flip to 1 when hunting a canvas problem. */
+#define C2D_PROF 0
+
+#if C2D_PROF
+static uint64_t c2d_prof_raster_cyc, c2d_prof_dirty_cyc;
+static uint32_t c2d_prof_fills, c2d_prof_pixels;
+/* HUNTING google maps: the base-map raster tiles load (26 of them, 200 OK)
+ * and the canvas shows the labels drawn over them and nothing else. Count
+ * what a blit actually WRITES so a drawImage that runs its whole loop and
+ * lands nothing is distinguishable from one that never ran. */
+static uint32_t c2d_blit_written;
+/* Why c2d_source_bitmap() came back empty, for the C2DIMG nosrc line. */
+static char c2d_src_why[160];
+/* Per-frame tally of tile-sized blits, emitted on the next full-canvas wipe.
+ * A per-blit line cannot answer "does the LAST frame still draw tiles" --
+ * the budget is always spent by the time the interesting frame arrives. */
+static uint32_t c2d_fr_tiles, c2d_fr_flat, c2d_fr_blank;
+static uint32_t c2d_fr_wrote;
+
+/* Which drawing op last touched a given canvas bitmap.
+ *
+ * google maps blits one 256x256 canvas over the whole map every frame and
+ * that canvas is an opaque cream wash, though nothing visible ever draws
+ * into it: not drawImage (it is never a destination), not putImageData (never
+ * called), not a full-canvas fillRect. So record the op against the bitmap
+ * and let the blit report it -- a direct answer instead of another guess. */
+#define C2D_OPS 64
+static void *c2d_op_bm[C2D_OPS];
+static uint8_t c2d_op_kind[C2D_OPS];
+static uint32_t c2d_op_count[C2D_OPS];
+
+static void c2d_note_op(void *bm, uint8_t kind)
+{
+	int i, free_slot = -1;
+
+	if (bm == NULL)
+		return;
+	for (i = 0; i < C2D_OPS; i++) {
+		if (c2d_op_bm[i] == bm) {
+			c2d_op_kind[i] = kind;
+			c2d_op_count[i]++;
+			return;
+		}
+		if (c2d_op_bm[i] == NULL && free_slot < 0)
+			free_slot = i;
+	}
+	if (free_slot >= 0) {
+		c2d_op_bm[free_slot] = bm;
+		c2d_op_kind[free_slot] = kind;
+		c2d_op_count[free_slot] = 1;
+	}
+}
+
+static void c2d_last_op(void *bm, int *kind, unsigned long *count)
+{
+	int i;
+
+	*kind = -1;
+	*count = 0;
+	for (i = 0; i < C2D_OPS; i++) {
+		if (c2d_op_bm[i] == bm) {
+			*kind = c2d_op_kind[i];
+			*count = c2d_op_count[i];
+			return;
+		}
+	}
+}
+
+
+static void c2d_prof_dump(void)
+{
+	char b[160];
+	/* microseconds keep the numbers inside 32 bits for newlib's printf */
+	sprintf(b, "C2DPROF fills=%lu px=%lu raster=%luus dirty=%luus\n",
+		(unsigned long)c2d_prof_fills,
+		(unsigned long)c2d_prof_pixels,
+		(unsigned long)(c2d_prof_raster_cyc / 1000u),
+		(unsigned long)(c2d_prof_dirty_cyc / 1000u));
+	nsk_log(b);
+	c2d_prof_raster_cyc = c2d_prof_dirty_cyc = 0;
+	c2d_prof_fills = c2d_prof_pixels = 0;
+}
+#endif
+
+/**
+ * deal with events from the DOM for canvas node user data
+ *
+ * \param operation The DOM operation happening
+ * \param key The user data key
+ * \param data The user data (our bitmap)
+ * \param src The DOM node emitting the event (our <canvas>)
+ * \param dst The target DOM node if applicable
+ */
+static void
+canvas2d_user_data_handler(dom_node_operation operation,
+			   dom_string *key,
+			   void *data,
+			   struct dom_node *src,
+			   struct dom_node *dst)
+{
+	struct bitmap *newbitmap, *bitmap = (struct bitmap*)data, *oldbitmap = NULL;
+	int width, height;
+	size_t stride;
+
+	if (dom_string_isequal(key,corestring_dom___ns_key_canvas_node_data) == false || data == NULL) {
+		/* Not for us */
+		return;
+	}
+
+	switch (operation) {
+	case DOM_NODE_CLONED:
+		width = guit->bitmap->get_width(bitmap);
+		height = guit->bitmap->get_height(bitmap);
+		stride = guit->bitmap->get_rowstride(bitmap);
+		newbitmap = guit->bitmap->create(width, height,
+						 BITMAP_NONE);
+		if (newbitmap != NULL) {
+			if (guit->bitmap->get_rowstride(newbitmap) == stride) {
+				// Compatible bitmap, bung the data over
+				memcpy(guit->bitmap->get_buffer(newbitmap),
+				       guit->bitmap->get_buffer(bitmap),
+				       stride * height);
+				guit->bitmap->modified(newbitmap);
+			}
+		}
+		if (dom_node_set_user_data(dst,
+					   corestring_dom___ns_key_canvas_node_data,
+					   newbitmap, canvas2d_user_data_handler,
+					   &oldbitmap) == DOM_NO_ERR) {
+			if (oldbitmap != NULL)
+				guit->bitmap->destroy(oldbitmap);
+		}
+		break;
+
+	case DOM_NODE_RENAMED:
+	case DOM_NODE_IMPORTED:
+	case DOM_NODE_ADOPTED:
+		break;
+
+	case DOM_NODE_DELETED:
+		guit->bitmap->destroy(bitmap);
+		break;
+	default:
+		NSLOG(netsurf, INFO, "User data operation not handled.");
+		assert(0);
+	}
+}
+
+/**
+ * Give the canvas element an appropriately sized bitmap
+ *
+ * \param node The DOM node being inserted
+ * \param[out] bitmap_out The bitmap created
+ * \return NSERROR_OK on success else appropriate error code
+ */
+static nserror canvas2d_create_bitmap(dom_node *node, struct bitmap **bitmap_out)
+{
+	dom_exception exc;
+	dom_string *width_s = NULL, *height_s = NULL;
+	unsigned long width = 300, height = 150;
+	struct bitmap *bitmap, *oldbitmap = NULL;
+
+	exc = dom_element_get_attribute(node,
+					corestring_dom_width,
+					&width_s);
+	if (exc == DOM_NO_ERR && width_s != NULL) {
+		const char *ptr = (const char *)dom_string_data(width_s);
+		const char *endptr = ptr + dom_string_byte_length(width_s);
+		char * ended;
+		unsigned long width_n = strtoul(ptr, &ended, 10);
+
+		if (ended == endptr || strcasecmp(ended, "px") == 0) {
+			/* parsed it all */
+			width = width_n;
+		}
+
+		dom_string_unref(width_s);
+	}
+
+	exc = dom_element_get_attribute(node,
+					corestring_dom_height,
+					&height_s);
+	if (exc == DOM_NO_ERR && height_s != NULL) {
+		const char *ptr = (const char *)dom_string_data(height_s);
+		const char *endptr = ptr + dom_string_byte_length(height_s);
+		char * ended;
+		unsigned long height_n = strtoul(ptr, &ended, 10);
+
+		if (ended == endptr || strcasecmp(ended, "px") == 0) {
+			/* parsed it all */
+			height = height_n;
+		}
+
+		dom_string_unref(height_s);
+	}
+
+	bitmap = guit->bitmap->create(
+		(int)width, (int)height,
+		BITMAP_NONE);
+
+	if (bitmap == NULL) {
+		return NSERROR_NOMEM;
+	}
+
+	memset(guit->bitmap->get_buffer(bitmap),
+	       0, /* Transparent black */
+	       height * guit->bitmap->get_rowstride(bitmap));
+	guit->bitmap->modified(bitmap);
+#if C2D_PROF
+	/* HUNTING google maps: one 256x256 canvas nobody ever draws into is
+	 * blitted over the whole map every frame, and it is an opaque cream
+	 * wash instead of transparent black. Say what it looked like at
+	 * birth. */
+	{
+		static int budget = 80;
+
+		if (budget > 0) {
+			const uint8_t *q = guit->bitmap->get_buffer(bitmap);
+			char b[120];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "C2DNEW create bm=%p %lux%lu px0=%02x%02x%02x%02x\n",
+				 (void *) bitmap, width, height,
+				 q[0], q[1], q[2], q[3]);
+			nsk_log(b);
+		}
+	}
+#endif
+
+	exc = dom_node_set_user_data(node,
+				     corestring_dom___ns_key_canvas_node_data,
+				     bitmap,
+				     canvas2d_user_data_handler,
+				     &oldbitmap);
+
+	if (exc != DOM_NO_ERR) {
+		guit->bitmap->destroy(bitmap);
+		return NSERROR_DOM;
+	}
+
+	assert(oldbitmap == NULL);
+
+	if (bitmap_out != NULL)
+		*bitmap_out = bitmap;
+
+	return NSERROR_OK;
+}
+
+/**
+ * Handle subtree modified events for our canvas node
+ *
+ * If width or height has changed relative to our priv, then
+ * we need to recreate the bitmap and reset our cached width
+ * and height values in order to be safe.  Plus redraw ourselves.
+ *
+ * \param evt The event which occurred
+ * \param pw The private pointer for our canvas object
+ */
+static void
+canvas2d__handle_dom_event(dom_event *evt, void *pw)
+{
+	canvas_rendering_context2d_private_t *priv = pw;
+	dom_ulong width;
+	dom_ulong height;
+	dom_exception exc;
+	struct bitmap *newbitmap, *oldbitmap = NULL;
+	size_t stride;
+	dom_event_flow_phase phase;
+	
+	exc = dom_event_get_event_phase(evt, &phase);
+	assert(exc == DOM_NO_ERR);
+	/* If we're not being hit right now, we're not up for it */
+	if (phase != DOM_AT_TARGET) return;
+	
+	/* Rather than being complex about things, let's just work out
+	 * what the width and height are and hope nothing else matters
+	 */
+	
+	exc = dom_html_canvas_element_get_width(priv->canvas, &width);
+	if (exc != DOM_NO_ERR) return;
+	exc = dom_html_canvas_element_get_height(priv->canvas, &height);
+	if (exc != DOM_NO_ERR) return;
+	
+	if ((int)height == priv->height && (int)width == priv->width) return;
+	
+	/* Okay, we need to reallocate our bitmap and re-cache values */
+	
+	newbitmap = guit->bitmap->create(width, height, BITMAP_NONE);
+	stride = guit->bitmap->get_rowstride(newbitmap);
+
+	if (newbitmap != NULL) {
+		memset(guit->bitmap->get_buffer(newbitmap),
+		       0,
+		       stride * height);
+		guit->bitmap->modified(newbitmap);
+#if C2D_PROF
+		{
+			static int budget = 80;
+
+			if (budget > 0) {
+				char b[120];
+
+				budget--;
+				snprintf(b, sizeof(b),
+					 "C2DNEW resize bm=%p %lux%lu was=%dx%d\n",
+					 (void *) newbitmap,
+					 (unsigned long) width,
+					 (unsigned long) height,
+					 priv->width, priv->height);
+				nsk_log(b);
+			}
+		}
+#endif
+	}
+
+	if (dom_node_set_user_data(priv->canvas,
+				   corestring_dom___ns_key_canvas_node_data,
+				   newbitmap, canvas2d_user_data_handler,
+				   &oldbitmap) == DOM_NO_ERR) {
+		if (oldbitmap != NULL)
+			guit->bitmap->destroy(oldbitmap);
+	} else {
+		guit->bitmap->destroy(newbitmap);
+		/* We'll stick with the old, odd though that might be */
+		return;
+	}
+
+	/* Cache the new values */
+	priv->width = (int)width;
+	priv->height = (int)height;
+	priv->stride = stride;
+	priv->bitmap = newbitmap;
+}
+
+typedef struct {
+	uint8_t *ptr;
+	size_t stride;
+	ssize_t width;
+	ssize_t height;
+} raw_bitmap;
+
+typedef struct {
+	raw_bitmap src;
+	raw_bitmap dst;
+	/* These are relative to the destination top/left */
+	ssize_t dst_x;
+	ssize_t dst_y;
+	/* These are relative to the source top/left */
+	ssize_t x1;
+	ssize_t y1;
+	/* And these are +1, so a 1x1 copy will have x2==x1+1 etc */
+	ssize_t x2;
+	ssize_t y2;
+} copy_operation;
+
+/**
+ * Copy from src to dst
+ *
+ * \param op The copy operation to perform
+ * \return Whether the destination bitmap was altered
+ */
+static bool
+canvas2d__copy_bitmap_to_bitmap(copy_operation *op)
+{
+	/* Two independent origins and one shared size.  The previous version
+	 * folded them together -- it added dst_x to x1/x2 and then clipped
+	 * those against the DESTINATION width, which is only right when the
+	 * source origin is 0.  getImageData(x, y, w, h) is exactly the case
+	 * where it is not: the source rect starts at x,y and the destination
+	 * starts at 0, so clipping a source coordinate of 60 against a 1-wide
+	 * destination gave a width of -59 and the function copied nothing.
+	 * Every getImageData() with a non-zero offset returned transparent
+	 * black, which is silent -- the caller cannot tell "nothing was
+	 * copied" from "those pixels really are empty".
+	 *
+	 * putImageData() passes a source origin of 0, which is why the bug
+	 * survived: the one caller that exercised the offset logic did so
+	 * only through dst_x/dst_y. */
+	ssize_t sx = op->x1;		/* origin in the source */
+	ssize_t sy = op->y1;
+	ssize_t dx = op->dst_x;		/* origin in the destination */
+	ssize_t dy = op->dst_y;
+	ssize_t w = op->x2 - op->x1;
+	ssize_t h = op->y2 - op->y1;
+	uint8_t *src, *dst;
+
+	/* A source origin before the bitmap trims the leading pixels, and
+	 * moves the destination origin along by as many. */
+	if (sx < 0) { w += sx; dx -= sx; sx = 0; }
+	if (sy < 0) { h += sy; dy -= sy; sy = 0; }
+	/* ...and the same the other way for a negative destination origin. */
+	if (dx < 0) { w += dx; sx -= dx; dx = 0; }
+	if (dy < 0) { h += dy; sy -= dy; dy = 0; }
+
+	/* Then clip the size against both bitmaps. */
+	if (sx + w > op->src.width) w = op->src.width - sx;
+	if (sy + h > op->src.height) h = op->src.height - sy;
+	if (dx + w > op->dst.width) w = op->dst.width - dx;
+	if (dy + h > op->dst.height) h = op->dst.height - dy;
+
+	if (w < 1 || h < 1) {
+		return false;
+	}
+
+	src = op->src.ptr + (op->src.stride * sy) + (sx * 4);
+	dst = op->dst.ptr + (op->dst.stride * dy) + (dx * 4);
+
+	for (; h > 0; --h) {
+		memcpy(dst, src, (size_t)w * 4);
+		src += op->src.stride;
+		dst += op->dst.stride;
+	}
+	return true;
+}
+
+/*
+ * Software 2D drawing for the canvas: the stock binding only speaks
+ * ImageData, which leaves every real-world canvas page (fillRect, paths,
+ * arcs, strokes) drawing nothing.  Pixels are written straight into the
+ * canvas bitmap, which is NSFB_FMT_ABGR8888: bytes in memory are R,G,B,A
+ * (matches the ImageData memcpy above).
+ */
+
+#define C2D_DASH_MAX 16
+
+typedef struct c2d_color { uint8_t r, g, b, a; } c2d_color;
+
+/* globalCompositeOperation, parsed.  The Porter-Duff set only; the separable
+ * blend modes (multiply, screen, overlay, ...) parse to SRC_OVER and are
+ * composited normally, which is what they did before any of this existed.
+ *
+ * DST_IN is the one that had to work. The particle-trail idiom fades the
+ * previous frame by scaling the canvas's ALPHA rather than by painting over
+ * it -- `gco="destination-in"; fillStyle="rgba(0,0,0,0.92)"; fillRect(whole
+ * canvas)` -- and composited source-over instead, that fill is 92% opaque
+ * BLACK across the whole layer. ventusky.com draws its wind animation on a
+ * canvas over the temperature map, so the map (and the land, and the sea)
+ * disappeared under a black wash a second after it appeared. */
+enum c2d_comp_op {
+	C2D_OP_SRC_OVER = 0,
+	C2D_OP_DST_OVER,
+	C2D_OP_SRC_IN,
+	C2D_OP_DST_IN,
+	C2D_OP_SRC_OUT,
+	C2D_OP_DST_OUT,
+	C2D_OP_SRC_ATOP,
+	C2D_OP_DST_ATOP,
+	C2D_OP_XOR,
+	C2D_OP_COPY,
+	C2D_OP_LIGHTER
+};
+
+static int c2d_op_from_name(const char *s)
+{
+	if (s == NULL)
+		return C2D_OP_SRC_OVER;
+	if (strcmp(s, "source-over") == 0)		return C2D_OP_SRC_OVER;
+	if (strcmp(s, "destination-over") == 0)		return C2D_OP_DST_OVER;
+	if (strcmp(s, "source-in") == 0)		return C2D_OP_SRC_IN;
+	if (strcmp(s, "destination-in") == 0)		return C2D_OP_DST_IN;
+	if (strcmp(s, "source-out") == 0)		return C2D_OP_SRC_OUT;
+	if (strcmp(s, "destination-out") == 0)		return C2D_OP_DST_OUT;
+	if (strcmp(s, "source-atop") == 0)		return C2D_OP_SRC_ATOP;
+	if (strcmp(s, "destination-atop") == 0)		return C2D_OP_DST_ATOP;
+	if (strcmp(s, "xor") == 0)			return C2D_OP_XOR;
+	if (strcmp(s, "copy") == 0)			return C2D_OP_COPY;
+	if (strcmp(s, "lighter") == 0)			return C2D_OP_LIGHTER;
+	return C2D_OP_SRC_OVER;
+}
+
+typedef struct c2d_gstate {
+	double a, b, c, d, e, f;	/* transform matrix */
+	c2d_color fill;
+	c2d_color stroke;
+	double linewidth;
+
+	/* Text and paint state.  None of this used to be stored at all: the
+	 * getters and setters were generated stubs, so `ctx.font = '12px
+	 * sans'` was discarded and reading it back gave undefined.  A library
+	 * that saves the font, changes it, draws, and restores it therefore
+	 * restored undefined -- and measureText(), which has no meaning
+	 * without a font, could not be implemented while the font went
+	 * nowhere.  Being part of the gstate means save()/restore() carry it
+	 * for free, since those are a struct copy. */
+	char font[96];			/* the shorthand exactly as set */
+	int font_px;			/* parsed size */
+	bool font_bold;
+	bool font_italic;
+	char font_family[64];		/* first family named */
+	char text_align[16];
+	char text_baseline[16];
+	char line_cap[8];
+	char line_join[8];
+	double miter_limit;
+	double line_dash_offset;
+	double global_alpha;
+
+	/* Stored, reported, and -- for the Porter-Duff operators -- acted on
+	 * by the rasteriser (c2d_comp_px()).  The string is kept because the
+	 * getter must hand back what was assigned; comp_op is the parsed form
+	 * the pixel loops read.  Blend MODES (multiply, screen, ...) are
+	 * still stored-only and composite source-over. */
+	char composite[28];
+	int comp_op;
+	bool smoothing;
+	char smoothing_quality[8];
+	double shadow_blur;
+	double shadow_offset_x;
+	double shadow_offset_y;
+	char shadow_color[40];
+	double dash[C2D_DASH_MAX];
+	int ndash;
+
+	/* Bounding-rect clip, device space; see clip(). */
+	bool clip_on;
+	double clip_x0, clip_y0, clip_x1, clip_y1;
+} c2d_gstate;
+
+#define C2D_STACK_MAX 16
+#define C2D_STOPS_MAX 32
+
+typedef struct c2d_draw {
+	c2d_gstate st[C2D_STACK_MAX];
+	int sp;
+	/* Current path: device-space points; op 0 = moveto, 1 = lineto */
+	double *px, *py;
+	uint8_t *pop;
+	size_t pn, pa;
+	/* The current point in USER space.  Curves are specified relative to
+	 * it and the stored path is already transformed, so inverse-mapping
+	 * the last device point back would lose precision (and be undefined
+	 * for a singular matrix).  Tracked alongside instead. */
+	double cur_x, cur_y;
+	bool has_cur;
+	/* Linear-gradient fill (set when fillStyle was a gradient object) */
+	bool fill_is_grad;
+	double gx0, gy0, gx1, gy1;
+	/* Radial gradients ride the same stop table; the geometry is the two
+	 * circles rather than the two endpoints, so the radii live alongside
+	 * and grad_radial picks which reading of gx/gy applies. */
+	double gr0, gr1;
+	bool grad_radial;
+	int nstops;
+	double stop_off[C2D_STOPS_MAX];
+	c2d_color stop_col[C2D_STOPS_MAX];
+	/* Pattern fill.  Rides the same per-pixel path as the gradients --
+	 * fill_is_grad selects "ask for a colour per pixel", fill_is_pat then
+	 * says where that colour comes from.
+	 *
+	 * The tile is COPIED at the moment fillStyle is assigned rather than
+	 * held by pointer. A pattern outlives the assignment by definition
+	 * (that is what makes it reusable), and the source canvas or <img> can
+	 * be resized, redrawn or collected in between -- get_buffer() hands
+	 * back a pointer that a resize invalidates. */
+	uint8_t *pat_px;
+	int pat_w, pat_h;
+	bool pat_rep_x, pat_rep_y;
+	bool fill_is_pat;
+	/* pattern.setTransform(), as a plain matrix; identity by default. */
+	double pat_a, pat_b, pat_c, pat_d, pat_e, pat_f;
+} c2d_draw;
+
+/* A tile bigger than this is not a tile. The cap is on the COPY, so a page
+ * that hands createPattern() a full-page screenshot gets a pattern of the
+ * top-left corner rather than an allocation the size of the image. */
+#define C2D_PAT_MAX 1024
+
+static c2d_gstate *c2d_top(c2d_draw *d) { return &d->st[d->sp]; }
+
+/* The canvas defaults, applied to gstate 0 at construction. */
+#define C2D_DEFAULT_FONT "10px sans-serif"
+
+static void c2d_gstate_text_defaults(c2d_gstate *g)
+{
+	snprintf(g->font, sizeof(g->font), "%s", C2D_DEFAULT_FONT);
+	g->font_px = 10;
+	g->font_bold = false;
+	g->font_italic = false;
+	snprintf(g->font_family, sizeof(g->font_family), "sans-serif");
+	snprintf(g->text_align, sizeof(g->text_align), "start");
+	snprintf(g->text_baseline, sizeof(g->text_baseline), "alphabetic");
+	snprintf(g->line_cap, sizeof(g->line_cap), "butt");
+	snprintf(g->line_join, sizeof(g->line_join), "miter");
+	g->miter_limit = 10.0;
+	g->line_dash_offset = 0.0;
+	g->global_alpha = 1.0;
+	snprintf(g->composite, sizeof(g->composite), "source-over");
+	g->comp_op = C2D_OP_SRC_OVER;
+	g->smoothing = true;
+	snprintf(g->smoothing_quality, sizeof(g->smoothing_quality), "low");
+	g->shadow_blur = 0.0;
+	g->shadow_offset_x = 0.0;
+	g->shadow_offset_y = 0.0;
+	snprintf(g->shadow_color, sizeof(g->shadow_color),
+		 "rgba(0, 0, 0, 0)");
+	g->ndash = 0;
+}
+
+/**
+ * Parse the CSS `font` shorthand into the pieces measurement needs.
+ *
+ * Only the parts that change a measurement are read -- style, weight, size
+ * and the first family -- in whatever order they appear before the size,
+ * which is how the shorthand is actually written.  A size with no unit, or
+ * one in a unit this has no context to resolve (em, %), keeps the previous
+ * size rather than collapsing the text to nothing.
+ */
+static void c2d_parse_font(const char *s, c2d_gstate *g)
+{
+	const char *p = s;
+	bool bold = false, italic = false;
+	double size = 0.0;
+	const char *family = NULL;
+
+	while (*p != '\0') {
+		while (*p == ' ' || *p == '\t' || *p == ',') {
+			p++;
+		}
+		if (*p == '\0') {
+			break;
+		}
+
+		if (isdigit((unsigned char)*p) || *p == '.') {
+			char *end = NULL;
+			double v = strtod(p, &end);
+
+			if (end != NULL && end != p) {
+				double px = -1.0;
+
+				if (strncasecmp(end, "px", 2) == 0) {
+					px = v;
+				} else if (strncasecmp(end, "pt", 2) == 0) {
+					px = v * 96.0 / 72.0;
+				} else if (strncasecmp(end, "rem", 3) == 0 ||
+					   strncasecmp(end, "em", 2) == 0) {
+					px = v * 16.0;
+				} else if (*end == '%') {
+					px = v * 16.0 / 100.0;
+				}
+
+				/* A bare number here is the WEIGHT, not the
+				 * size: the shorthand is
+				 * `[style] [variant] [weight] [stretch]
+				 *  size[/line-height] family`, so `500 13px
+				 * Arial` names a size of 13px and a weight of
+				 * 500. Treating the 500 as the size and
+				 * `13px Arial` as the family -- which is what
+				 * this did, because any leading digit ended
+				 * the scan -- left the size at the 10px
+				 * default for every such string.
+				 *
+				 * docs.google.com draws the whole grid that
+				 * way. Every cell of the sheet, the title in
+				 * A1 included, came out in the same 10px
+				 * type: a 40px heading and an 11px cell were
+				 * indistinguishable, and the sheet looked
+				 * like a wall of tiny grey text. */
+				if (px < 0.0) {
+					if (v >= 600.0) {
+						bold = true;
+					}
+					p = end;
+					continue;
+				}
+
+				size = px;
+
+				/* Step over the unit, then over an optional
+				 * `/line-height`; what is left is the family
+				 * list. */
+				p = end;
+				while (*p != '\0' && *p != ' ' && *p != '/') {
+					p++;
+				}
+				if (*p == '/') {
+					p++;
+					while (*p != '\0' && *p != ' ') {
+						p++;
+					}
+				}
+				while (*p == ' ') {
+					p++;
+				}
+				if (*p != '\0') {
+					family = p;
+				}
+				break;
+			}
+		}
+
+		if (strncasecmp(p, "bold", 4) == 0) {
+			/* bold and bolder alike */
+			bold = true;
+		} else if (strncasecmp(p, "italic", 6) == 0 ||
+			   strncasecmp(p, "oblique", 7) == 0) {
+			italic = true;
+		}
+
+		while (*p != '\0' && *p != ' ' && *p != '\t') {
+			p++;
+		}
+	}
+
+	g->font_bold = bold;
+	g->font_italic = italic;
+	if (size > 0.0) {
+		g->font_px = (int)(size + 0.5);
+	}
+
+	if (family != NULL) {
+		size_t i = 0;
+
+		/* First family only, unquoted. */
+		while (*family == '"' || *family == '\'') {
+			family++;
+		}
+		while (family[i] != '\0' && family[i] != ',' &&
+		       family[i] != '"' && family[i] != '\'' &&
+		       i + 1 < sizeof(g->font_family)) {
+			i++;
+		}
+		while (i > 0 && family[i - 1] == ' ') {
+			i--;
+		}
+		memcpy(g->font_family, family, i);
+		g->font_family[i] = '\0';
+	}
+}
+
+/**
+ * Build the plot style measurement runs against.
+ *
+ * The front end measures with the same call the layout engine uses, so a
+ * canvas measurement and a laid-out one agree -- which is the point of
+ * measureText for anything that positions DOM over a canvas.
+ */
+static void c2d_font_style(const c2d_gstate *g, plot_font_style_t *fstyle)
+{
+	memset(fstyle, 0, sizeof(*fstyle));
+
+	fstyle->family = PLOT_FONT_FAMILY_SANS_SERIF;
+	if (strcasecmp(g->font_family, "serif") == 0 ||
+	    strcasecmp(g->font_family, "Times") == 0 ||
+	    strcasecmp(g->font_family, "Times New Roman") == 0 ||
+	    strcasecmp(g->font_family, "Georgia") == 0) {
+		fstyle->family = PLOT_FONT_FAMILY_SERIF;
+	} else if (strcasecmp(g->font_family, "monospace") == 0 ||
+		   strcasecmp(g->font_family, "Courier") == 0 ||
+		   strcasecmp(g->font_family, "Courier New") == 0 ||
+		   strcasecmp(g->font_family, "Consolas") == 0 ||
+		   strcasecmp(g->font_family, "monaco") == 0) {
+		fstyle->family = PLOT_FONT_FAMILY_MONOSPACE;
+	} else if (strcasecmp(g->font_family, "cursive") == 0) {
+		fstyle->family = PLOT_FONT_FAMILY_CURSIVE;
+	} else if (strcasecmp(g->font_family, "fantasy") == 0) {
+		fstyle->family = PLOT_FONT_FAMILY_FANTASY;
+	}
+
+	/* plot font sizes are points in PLOT_STYLE_SCALE fixed point. */
+	fstyle->size = (plot_style_fixed)((g->font_px > 0 ? g->font_px : 10) *
+					  72.0 / 96.0 * PLOT_STYLE_SCALE);
+	fstyle->weight = g->font_bold ? 700 : 400;
+	fstyle->flags = g->font_italic ? FONTF_ITALIC : FONTF_NONE;
+	fstyle->background = 0xffffffff;
+	fstyle->foreground = 0;
+}
+
+/* Parse a CSS color string: #rgb #rrggbb, rgb(), rgba(), hsl(), hsla().
+ * Returns false (leaving col untouched) on anything else. */
+static bool c2d_parse_color(const char *s, c2d_color *col)
+{
+	while (*s == ' ' || *s == '\t') s++;
+	if (*s == '#') {
+		unsigned v = 0; int n = 0;
+		s++;
+		while (isxdigit((unsigned char)s[n])) n++;
+		if (n == 3) {
+			v = (unsigned)strtoul(s, NULL, 16);
+			col->r = ((v >> 8) & 0xf) * 17;
+			col->g = ((v >> 4) & 0xf) * 17;
+			col->b = (v & 0xf) * 17;
+			col->a = 255;
+			return true;
+		} else if (n == 6) {
+			v = (unsigned)strtoul(s, NULL, 16);
+			col->r = (v >> 16) & 0xff;
+			col->g = (v >> 8) & 0xff;
+			col->b = v & 0xff;
+			col->a = 255;
+			return true;
+		}
+		return false;
+	}
+	if (strncasecmp(s, "rgb", 3) == 0) {
+		double r, g, b, a = 1.0;
+		const char *p = strchr(s, '(');
+		if (p == NULL) return false;
+		p++;
+		r = strtod(p, (char **)&p); while (*p == ',' || *p == ' ') p++;
+		g = strtod(p, (char **)&p); while (*p == ',' || *p == ' ') p++;
+		b = strtod(p, (char **)&p); while (*p == ',' || *p == ' ') p++;
+		if (*p != ')' && *p != '\0')
+			a = strtod(p, NULL);
+		if (r < 0) r = 0; if (r > 255) r = 255;
+		if (g < 0) g = 0; if (g > 255) g = 255;
+		if (b < 0) b = 0; if (b > 255) b = 255;
+		if (a < 0) a = 0; if (a > 1) a = 1;
+		col->r = (uint8_t)(r + 0.5);
+		col->g = (uint8_t)(g + 0.5);
+		col->b = (uint8_t)(b + 0.5);
+		col->a = (uint8_t)(a * 255.0 + 0.5);
+		return true;
+	}
+	if (strncasecmp(s, "hsl", 3) == 0) {
+		double h, sat, l, a = 1.0, c, x, m, r1, g1, b1;
+		int seg;
+		const char *p = strchr(s, '(');
+		if (p == NULL) return false;
+		p++;
+		h = strtod(p, (char **)&p);
+		while (*p == ',' || *p == ' ' || *p == 'd' || *p == 'e' || *p == 'g') p++;
+		sat = strtod(p, (char **)&p) / 100.0;
+		while (*p == '%' || *p == ',' || *p == ' ') p++;
+		l = strtod(p, (char **)&p) / 100.0;
+		while (*p == '%' || *p == ',' || *p == ' ' || *p == '/') p++;
+		if (*p != ')' && *p != '\0')
+			a = strtod(p, NULL);
+		h = fmod(h, 360.0); if (h < 0) h += 360.0;
+		if (sat < 0) sat = 0; if (sat > 1) sat = 1;
+		if (l < 0) l = 0; if (l > 1) l = 1;
+		c = (1.0 - fabs(2.0 * l - 1.0)) * sat;
+		x = c * (1.0 - fabs(fmod(h / 60.0, 2.0) - 1.0));
+		m = l - c / 2.0;
+		seg = (int)(h / 60.0) % 6;
+		switch (seg) {
+		case 0: r1 = c; g1 = x; b1 = 0; break;
+		case 1: r1 = x; g1 = c; b1 = 0; break;
+		case 2: r1 = 0; g1 = c; b1 = x; break;
+		case 3: r1 = 0; g1 = x; b1 = c; break;
+		case 4: r1 = x; g1 = 0; b1 = c; break;
+		default: r1 = c; g1 = 0; b1 = x; break;
+		}
+		col->r = (uint8_t)((r1 + m) * 255.0 + 0.5);
+		col->g = (uint8_t)((g1 + m) * 255.0 + 0.5);
+		col->b = (uint8_t)((b1 + m) * 255.0 + 0.5);
+		col->a = (uint8_t)(a * 255.0 + 0.5);
+		return true;
+	}
+	if (strcasecmp(s, "black") == 0)   { col->r = col->g = col->b = 0; col->a = 255; return true; }
+	if (strcasecmp(s, "white") == 0)   { col->r = col->g = col->b = 255; col->a = 255; return true; }
+	if (strcasecmp(s, "red") == 0)     { col->r = 255; col->g = col->b = 0; col->a = 255; return true; }
+	if (strcasecmp(s, "green") == 0)   { col->r = 0; col->g = 128; col->b = 0; col->a = 255; return true; }
+	if (strcasecmp(s, "blue") == 0)    { col->r = col->g = 0; col->b = 255; col->a = 255; return true; }
+	if (strcasecmp(s, "transparent") == 0) { col->r = col->g = col->b = col->a = 0; return true; }
+	return false;
+}
+
+static void c2d_color_css(c2d_color c, char *buf, size_t len)
+{
+	if (c.a == 255)
+		snprintf(buf, len, "#%02x%02x%02x", c.r, c.g, c.b);
+	else
+		snprintf(buf, len, "rgba(%d, %d, %d, %g)",
+			 c.r, c.g, c.b, (double)c.a / 255.0);
+}
+
+/* src-over blend of col onto one pixel (R,G,B,A byte order) */
+static inline void c2d_blend_px(uint8_t *p, c2d_color col)
+{
+	unsigned a = col.a, ia;
+	if (a == 255) {
+		p[0] = col.r; p[1] = col.g; p[2] = col.b; p[3] = 255;
+		return;
+	}
+	if (a == 0)
+		return;
+	ia = 255 - a;
+	p[0] = (uint8_t)((col.r * a + p[0] * ia) / 255);
+	p[1] = (uint8_t)((col.g * a + p[1] * ia) / 255);
+	p[2] = (uint8_t)((col.b * a + p[2] * ia) / 255);
+	p[3] = (uint8_t)(a + (p[3] * ia) / 255);
+}
+
+/**
+ * Porter-Duff composite of one straight-RGBA source pixel onto one straight-
+ * RGBA destination pixel.
+ *
+ * out_pm = Fa*src_pm + Fb*dst_pm, computed premultiplied and un-premultiplied
+ * on the way out, which is the only formulation that gets the destination-*
+ * operators right: they scale the DESTINATION's alpha, and a straight-alpha
+ * shortcut that leaves the colour channels alone stops being equivalent as
+ * soon as the source is not pure black.
+ *
+ * source-over is handled by the caller's fast paths and never arrives here.
+ */
+static inline void c2d_comp_px(uint8_t *p, unsigned sr, unsigned sg,
+			       unsigned sb, unsigned sa, int op)
+{
+	unsigned da = p[3];
+	unsigned fa, fb, oa;
+	unsigned sr_pm, sg_pm, sb_pm;
+	unsigned dr_pm, dg_pm, db_pm;
+	unsigned r, g, b;
+
+	switch (op) {
+	case C2D_OP_DST_OVER:	fa = 255 - da; fb = 255;	break;
+	case C2D_OP_SRC_IN:	fa = da;       fb = 0;		break;
+	case C2D_OP_DST_IN:	fa = 0;        fb = sa;		break;
+	case C2D_OP_SRC_OUT:	fa = 255 - da; fb = 0;		break;
+	case C2D_OP_DST_OUT:	fa = 0;        fb = 255 - sa;	break;
+	case C2D_OP_SRC_ATOP:	fa = da;       fb = 255 - sa;	break;
+	case C2D_OP_DST_ATOP:	fa = 255 - da; fb = sa;		break;
+	case C2D_OP_XOR:	fa = 255 - da; fb = 255 - sa;	break;
+	case C2D_OP_COPY:	fa = 255;      fb = 0;		break;
+	case C2D_OP_LIGHTER:	fa = 255;      fb = 255;	break;
+	default:		fa = 255;      fb = 255 - sa;	break;
+	}
+
+	sr_pm = sr * sa / 255; sg_pm = sg * sa / 255; sb_pm = sb * sa / 255;
+	dr_pm = p[0] * da / 255; dg_pm = p[1] * da / 255; db_pm = p[2] * da / 255;
+
+	oa = (sa * fa + da * fb) / 255;
+	if (oa > 255)
+		oa = 255;
+	if (oa == 0) {
+		p[0] = p[1] = p[2] = p[3] = 0;
+		return;
+	}
+
+	/* out_c = (Fa*src_pm + Fb*dst_pm) / out_a, all in 0..255. The factors
+	 * carry a x255 (they are Fa*255), and un-premultiplying wants a x255
+	 * as well, so the two cancel and the division by `oa` alone is it. */
+	r = (sr_pm * fa + dr_pm * fb) / oa;
+	g = (sg_pm * fa + dg_pm * fb) / oa;
+	b = (sb_pm * fa + db_pm * fb) / oa;
+
+	p[0] = (uint8_t)(r > 255 ? 255 : r);
+	p[1] = (uint8_t)(g > 255 ? 255 : g);
+	p[2] = (uint8_t)(b > 255 ? 255 : b);
+	p[3] = (uint8_t)oa;
+}
+
+/* ---- span fills ----
+ *
+ * Filling a horizontal run of pixels with one colour is the innermost loop of
+ * the whole 2D context: it runs for the per-frame full-canvas clear and for
+ * every scanline of every filled path. The bitmap is NSFB_FMT_ABGR8888, so
+ * bytes in memory are R,G,B,A and one pixel is a 32-bit word; rows start
+ * 4-byte aligned.
+ *
+ * Two implementations, chosen once per call on nsk_cpu_has_sse2 (see
+ * kolibri_cpu.c -- ColibriOS still runs on CPUs without SSE2, so this cannot
+ * be a build-time decision). The SSE2 versions carry the target attribute so
+ * only they are compiled with those instructions; gcc keeps them out of the
+ * generic callers. */
+
+static inline uint32_t c2d_pack(c2d_color col)
+{
+	return (uint32_t)col.r |
+	       ((uint32_t)col.g << 8) |
+	       ((uint32_t)col.b << 16) |
+	       ((uint32_t)col.a << 24);
+}
+
+/* --- opaque --- */
+
+static inline void c2d_span_solid_generic(uint8_t *row, int n, uint32_t pix)
+{
+	uint32_t *p32 = (uint32_t *)(void *)row;
+
+	/* rep stosl: the fastest simple fill without SSE, and QEMU's TCG has
+	 * a fast path for string ops, which is how this usually gets run. */
+	__asm__ __volatile__ ("rep stosl"
+			      : "+D"(p32), "+c"(n)
+			      : "a"(pix)
+			      : "memory");
+}
+
+#ifdef nskolibrios
+__attribute__((target("sse2")))
+static void c2d_span_solid_sse2(uint8_t *row, int n, uint32_t pix)
+{
+	__m128i v = _mm_set1_epi32((int)pix);
+
+	/* Reach a 16-byte boundary one pixel at a time, then four at a go. */
+	while (n > 0 && (((uintptr_t)row & 15) != 0)) {
+		*(uint32_t *)(void *)row = pix;
+		row += 4;
+		n--;
+	}
+	while (n >= 16) {
+		_mm_store_si128((__m128i *)(void *)row, v);
+		_mm_store_si128((__m128i *)(void *)(row + 16), v);
+		_mm_store_si128((__m128i *)(void *)(row + 32), v);
+		_mm_store_si128((__m128i *)(void *)(row + 48), v);
+		row += 64;
+		n -= 16;
+	}
+	while (n >= 4) {
+		_mm_store_si128((__m128i *)(void *)row, v);
+		row += 16;
+		n -= 4;
+	}
+	while (n-- > 0) {
+		*(uint32_t *)(void *)row = pix;
+		row += 4;
+	}
+}
+
+/* --- source-over with a constant alpha --- */
+
+__attribute__((target("sse2")))
+static void c2d_span_blend_sse2(uint8_t *row, int n, c2d_color col)
+{
+	/* src*a + dst*(255-a), four pixels at a time. Working 16-bit means
+	 * unpacking each 4-pixel group into two halves; the /255 is the usual
+	 * (x + 128 + ((x + 128) >> 8)) >> 8 approximation, which is exact for
+	 * every 8-bit input pair. */
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i c128 = _mm_set1_epi16(128);
+	__m128i src, sa, ia;
+	/* Alpha lane of the source is 255, not col.a: every lane is about to be
+	 * multiplied by col.a, and the destination alpha must come out as
+	 * a + dst_a*(255-a)/255 -- exactly what the scalar c2d_blend_px does.
+	 * Packing col.a here instead would square it. */
+	uint32_t spix = (uint32_t)col.r | ((uint32_t)col.g << 8) |
+			((uint32_t)col.b << 16) | 0xff000000u;
+
+	src = _mm_unpacklo_epi8(_mm_set1_epi32((int)spix), zero);
+	sa = _mm_set1_epi16((short)col.a);
+	ia = _mm_set1_epi16((short)(255 - col.a));
+
+	while (n >= 4) {
+		__m128i d = _mm_loadu_si128((const __m128i *)(const void *)row);
+		__m128i dlo = _mm_unpacklo_epi8(d, zero);
+		__m128i dhi = _mm_unpackhi_epi8(d, zero);
+		__m128i lo, hi, t;
+
+		lo = _mm_add_epi16(_mm_mullo_epi16(src, sa),
+				   _mm_mullo_epi16(dlo, ia));
+		t = _mm_add_epi16(lo, c128);
+		lo = _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
+
+		hi = _mm_add_epi16(_mm_mullo_epi16(src, sa),
+				   _mm_mullo_epi16(dhi, ia));
+		t = _mm_add_epi16(hi, c128);
+		hi = _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
+
+		_mm_storeu_si128((__m128i *)(void *)row,
+				 _mm_packus_epi16(lo, hi));
+		row += 16;
+		n -= 4;
+	}
+	while (n-- > 0) {
+		c2d_blend_px(row, col);
+		row += 4;
+	}
+}
+#endif /* nskolibrios */
+
+static inline void c2d_span(uint8_t *row, int n, c2d_color col, int op)
+{
+	/* Anything but source-over goes per-pixel: the operators that scale
+	 * the DESTINATION have to run even where the source is transparent
+	 * (that is the whole point of destination-in), so the col.a == 0
+	 * early-out below is not available either. */
+	if (op != C2D_OP_SRC_OVER) {
+		while (n-- > 0) {
+			c2d_comp_px(row, col.r, col.g, col.b, col.a, op);
+			row += 4;
+		}
+		return;
+	}
+#ifndef nskolibrios
+	/* No dispatch off ColibriOS: generic only. */
+	if (n <= 0 || col.a == 0)
+		return;
+	if (col.a != 255) {
+		while (n-- > 0) {
+			c2d_blend_px(row, col);
+			row += 4;
+		}
+		return;
+	}
+	c2d_span_solid_generic(row, n, c2d_pack(col));
+#else
+	if (n <= 0 || col.a == 0)
+		return;
+
+	if (col.a != 255) {
+		if (nsk_cpu_has_sse2) {
+			c2d_span_blend_sse2(row, n, col);
+		} else {
+			while (n-- > 0) {
+				c2d_blend_px(row, col);
+				row += 4;
+			}
+		}
+		return;
+	}
+
+	if (nsk_cpu_has_sse2)
+		c2d_span_solid_sse2(row, n, c2d_pack(col));
+	else
+		c2d_span_solid_generic(row, n, c2d_pack(col));
+#endif
+}
+
+/* Pattern colour at device point (x, y).
+ *
+ * Pattern space is DEVICE space, which is the same simplification the
+ * gradients above already make: a fill under a translated or scaled context
+ * tiles from the canvas origin rather than the user-space origin. The two
+ * agree wherever the transform is identity, which is where all but a handful
+ * of canvas fills happen; setTransform() on the pattern IS honoured, because
+ * the code that uses it is precisely the code that cares.
+ *
+ * Outside the tile on a non-repeating axis the answer is transparent, not
+ * black -- `no-repeat` is used to place a single image inside a shape, and
+ * getting the rest of the shape painted black would be worse than the old
+ * behaviour of not painting at all.
+ */
+static c2d_color c2d_pat_at(const c2d_draw *d, double x, double y)
+{
+	c2d_color clear = { 0, 0, 0, 0 };
+	const uint8_t *p;
+	double u = x, v = y;
+	int sx, sy;
+
+	if (d->pat_px == NULL || d->pat_w <= 0 || d->pat_h <= 0)
+		return clear;
+
+	/* Through the inverse of the pattern's own matrix. */
+	{
+		double det = d->pat_a * d->pat_d - d->pat_b * d->pat_c;
+
+		if (det != 0.0 && (d->pat_a != 1.0 || d->pat_b != 0.0 ||
+				   d->pat_c != 0.0 || d->pat_d != 1.0 ||
+				   d->pat_e != 0.0 || d->pat_f != 0.0)) {
+			double px = x - d->pat_e, py = y - d->pat_f;
+
+			u = (d->pat_d * px - d->pat_c * py) / det;
+			v = (d->pat_a * py - d->pat_b * px) / det;
+		}
+	}
+
+	sx = (int)floor(u);
+	sy = (int)floor(v);
+
+	if (d->pat_rep_x) {
+		sx %= d->pat_w;
+		if (sx < 0)
+			sx += d->pat_w;
+	} else if (sx < 0 || sx >= d->pat_w) {
+		return clear;
+	}
+
+	if (d->pat_rep_y) {
+		sy %= d->pat_h;
+		if (sy < 0)
+			sy += d->pat_h;
+	} else if (sy < 0 || sy >= d->pat_h) {
+		return clear;
+	}
+
+	p = d->pat_px + ((size_t)sy * d->pat_w + (size_t)sx) * 4;
+	{
+		c2d_color out;
+
+		out.r = p[0];
+		out.g = p[1];
+		out.b = p[2];
+		out.a = p[3];
+		return out;
+	}
+}
+
+/* Gradient (or pattern) color at device point (x,y) */
+static c2d_color c2d_grad_at(const c2d_draw *d, double x, double y)
+{
+	double dx = d->gx1 - d->gx0, dy = d->gy1 - d->gy0;
+	double len2 = dx * dx + dy * dy;
+	double t = 0.0;
+	int i;
+	c2d_color out = { 0, 0, 0, 255 };
+
+	if (d->fill_is_pat)
+		return c2d_pat_at(d, x, y);
+
+	if (d->nstops == 0)
+		return out;
+
+	if (d->grad_radial) {
+		/* The offset is where the point sits between the two circles.
+		 * Concentric circles -- which is what all but a handful of
+		 * radial gradients on the web are -- reduce to distance from
+		 * the centre over the radius difference, so that case is
+		 * taken directly rather than through the general two-circle
+		 * solve, which needs a quadratic. */
+		double ddx = x - d->gx1, ddy = y - d->gy1;
+		double dist = sqrt(ddx * ddx + ddy * ddy);
+		double dr = d->gr1 - d->gr0;
+
+		if (dx == 0.0 && dy == 0.0) {
+			t = (dr != 0.0) ? (dist - d->gr0) / dr : 0.0;
+		} else {
+			/* Offset focus: walk the ray from the inner circle's
+			 * centre and find the largest s with the point on the
+			 * interpolated circle. */
+			double px = x - d->gx0, py = y - d->gy0;
+			double a = dx * dx + dy * dy - dr * dr;
+			double b = px * dx + py * dy + d->gr0 * dr;
+			double c = px * px + py * py - d->gr0 * d->gr0;
+
+			if (a == 0.0) {
+				t = (b != 0.0) ? c / (2.0 * b) : 0.0;
+			} else {
+				double disc = b * b - a * c;
+
+				if (disc < 0.0)
+					return d->stop_col[d->nstops - 1];
+				disc = sqrt(disc);
+				t = (b + disc) / a;
+			}
+		}
+	} else if (len2 > 0) {
+		t = ((x - d->gx0) * dx + (y - d->gy0) * dy) / len2;
+	}
+	if (t <= d->stop_off[0])
+		return d->stop_col[0];
+	for (i = 1; i < d->nstops; i++) {
+		if (t <= d->stop_off[i]) {
+			double span = d->stop_off[i] - d->stop_off[i - 1];
+			double f = span > 0 ? (t - d->stop_off[i - 1]) / span : 0;
+			c2d_color c0 = d->stop_col[i - 1], c1 = d->stop_col[i];
+			out.r = (uint8_t)(c0.r + (c1.r - c0.r) * f);
+			out.g = (uint8_t)(c0.g + (c1.g - c0.g) * f);
+			out.b = (uint8_t)(c0.b + (c1.b - c0.b) * f);
+			out.a = (uint8_t)(c0.a + (c1.a - c0.a) * f);
+			return out;
+		}
+	}
+	return d->stop_col[d->nstops - 1];
+}
+
+/* Fill an axis-aligned device-space rect (blend=false forces overwrite,
+ * used by clearRect) */
+static void c2d_raster_rect(canvas_rendering_context2d_private_t *priv,
+			    int x0, int y0, int x1, int y1,
+			    c2d_color col, bool use_grad, bool blend)
+{
+	uint8_t *buf;
+	int x, y;
+	int op = (priv->draw != NULL && blend) ?
+			c2d_top(priv->draw)->comp_op : C2D_OP_SRC_OVER;
+
+	if (priv->bitmap == NULL)
+		return;
+	buf = guit->bitmap->get_buffer(priv->bitmap);
+	if (buf == NULL)
+		return;
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > priv->width) x1 = priv->width;
+	if (y1 > priv->height) y1 = priv->height;
+
+	/* The gstate clip, where one is armed.  Rect fills and blits honour
+	 * it; path fills do not (see clip()). */
+	if (priv->draw != NULL && c2d_top(priv->draw)->clip_on) {
+		const c2d_gstate *cg = c2d_top(priv->draw);
+
+		if (x0 < (int)cg->clip_x0) x0 = (int)cg->clip_x0;
+		if (y0 < (int)cg->clip_y0) y0 = (int)cg->clip_y0;
+		if (x1 > (int)(cg->clip_x1 + 1)) x1 = (int)(cg->clip_x1 + 1);
+		if (y1 > (int)(cg->clip_y1 + 1)) y1 = (int)(cg->clip_y1 + 1);
+		if (x0 >= x1 || y0 >= y1)
+			return;
+	}
+#if C2D_PROF
+	if (x1 > x0 && y1 > y0) {
+		c2d_prof_pixels += (uint32_t)((x1 - x0) * (y1 - y0));
+		c2d_note_op(priv->bitmap, blend ? 1 : 6);
+	}
+	/* HUNTING google maps: the base map draws and then goes away again.
+	 * A wipe of (nearly) the whole canvas is the event to line the tile
+	 * blits up against -- if nothing redraws after one, that is where
+	 * the picture is lost. */
+	if ((long)(x1 - x0) * (y1 - y0) * 10 >=
+	    (long) priv->width * priv->height * 9) {
+		static int budget = 120;
+
+		if (budget > 0) {
+			char b[220];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "C2DCLR cv=%dx%d rect=%d,%d-%d,%d "
+				 "rgba=%02x%02x%02x%02x blend=%d grad=%d\n",
+				 priv->width, priv->height, x0, y0, x1, y1,
+				 col.r, col.g, col.b, col.a,
+				 (int) blend, (int) use_grad);
+			nsk_log(b);
+		}
+		/* The frame that just ended, unbudgeted: one line each, so
+		 * the last frames before the picture goes away are always
+		 * in the log. */
+		if (priv->width > 600) {
+			char b[140];
+
+			snprintf(b, sizeof(b),
+				 "C2DFRAME cv=%dx%d tiles=%lu flat=%lu "
+				 "blank=%lu wrote=%lu\n",
+				 priv->width, priv->height,
+				 (unsigned long) c2d_fr_tiles,
+				 (unsigned long) c2d_fr_flat,
+				 (unsigned long) c2d_fr_blank,
+				 (unsigned long) c2d_fr_wrote);
+			nsk_log(b);
+			c2d_fr_tiles = c2d_fr_flat = c2d_fr_blank = 0;
+			c2d_fr_wrote = 0;
+		}
+	}
+#endif
+	for (y = y0; y < y1; y++) {
+		uint8_t *row = buf + (size_t)y * priv->stride + (size_t)x0 * 4;
+
+		if (!use_grad && blend) {
+			/* Flat opaque/alpha fill: one span, no per-pixel
+			 * branching. The common case (clearRect aside, every
+			 * fillRect a page issues). */
+			c2d_span(row, x1 - x0, col, op);
+			continue;
+		}
+
+		for (x = x0; x < x1; x++, row += 4) {
+			c2d_color c = use_grad ?
+				c2d_grad_at(priv->draw, x + 0.5, y + 0.5) : col;
+			if (blend && op != C2D_OP_SRC_OVER)
+				c2d_comp_px(row, c.r, c.g, c.b, c.a, op);
+			else if (blend)
+				c2d_blend_px(row, c);
+			else {
+				row[0] = c.r; row[1] = c.g;
+				row[2] = c.b; row[3] = c.a;
+			}
+		}
+	}
+}
+
+/* Transform a user-space point through the current matrix */
+static void c2d_xform(const c2d_gstate *g, double x, double y,
+		      double *ox, double *oy)
+{
+	*ox = g->a * x + g->c * y + g->e;
+	*oy = g->b * x + g->d * y + g->f;
+}
+
+static bool c2d_path_push(c2d_draw *d, double x, double y, uint8_t op)
+{
+	if (d->pn == d->pa) {
+		size_t na = d->pa ? d->pa * 2 : 64;
+		double *nx = realloc(d->px, na * sizeof(double));
+		double *ny = realloc(d->py, na * sizeof(double));
+		uint8_t *no = realloc(d->pop, na);
+		if (nx) d->px = nx;
+		if (ny) d->py = ny;
+		if (no) d->pop = no;
+		if (nx == NULL || ny == NULL || no == NULL)
+			return false;
+		d->pa = na;
+	}
+	d->px[d->pn] = x;
+	d->py[d->pn] = y;
+	d->pop[d->pn] = op;
+	d->pn++;
+	return true;
+}
+
+
+/* How many line segments to flatten a curve into.
+ *
+ * Off the control polygon's length in DEVICE space, so a curve keeps its
+ * smoothness under a scale transform and a tiny one does not cost 32
+ * segments. The same idea the arc() code already uses, with its ceiling. */
+static int c2d_curve_segments(const c2d_gstate *g, const double *ux,
+			      const double *uy, int n)
+{
+	double len = 0.0, px = 0.0, py = 0.0;
+	int i, segs;
+
+	for (i = 0; i < n; i++) {
+		double dx, dy;
+
+		c2d_xform(g, ux[i], uy[i], &dx, &dy);
+		if (i > 0) {
+			len += fabs(dx - px) + fabs(dy - py);
+		}
+		px = dx;
+		py = dy;
+	}
+
+	segs = (int)(len / 3.0);
+	if (segs < 4) segs = 4;
+	if (segs > 128) segs = 128;
+	return segs;
+}
+
+/* Start a subpath at the current point if the path is empty, so a curve or a
+ * lineTo issued without a moveTo behaves as the spec says rather than
+ * producing a stray moveto at the wrong end. */
+static void c2d_ensure_start(c2d_draw *d, const c2d_gstate *g)
+{
+	double dx, dy;
+
+	if (d->pn != 0 || !d->has_cur) {
+		return;
+	}
+	c2d_xform(g, d->cur_x, d->cur_y, &dx, &dy);
+	c2d_path_push(d, dx, dy, 0);
+}
+
+static void c2d_line_to_user(c2d_draw *d, const c2d_gstate *g,
+			     double x, double y)
+{
+	double dx, dy;
+
+	c2d_xform(g, x, y, &dx, &dy);
+	c2d_path_push(d, dx, dy, d->pn == 0 ? 0 : 1);
+	d->cur_x = x;
+	d->cur_y = y;
+	d->has_cur = true;
+}
+
+/* Even-odd scanline fill of an arbitrary point list (pairs of edges taken
+ * from consecutive points; each subpath is implicitly closed). */
+static void c2d_fill_points(canvas_rendering_context2d_private_t *priv,
+			    const double *px, const double *py,
+			    const uint8_t *pop, size_t pn,
+			    c2d_color col, bool use_grad)
+{
+	uint8_t *buf;
+	double miny = 1e30, maxy = -1e30;
+	int y0, y1, y;
+	double xs[128];
+	size_t i;
+	int op = (priv->draw != NULL) ?
+			c2d_top(priv->draw)->comp_op : C2D_OP_SRC_OVER;
+
+	if (priv->bitmap == NULL || pn < 3)
+		return;
+	buf = guit->bitmap->get_buffer(priv->bitmap);
+	if (buf == NULL)
+		return;
+
+	for (i = 0; i < pn; i++) {
+		if (py[i] < miny) miny = py[i];
+		if (py[i] > maxy) maxy = py[i];
+	}
+	y0 = (int)floor(miny); y1 = (int)ceil(maxy);
+	if (y0 < 0) y0 = 0;
+	if (y1 > priv->height) y1 = priv->height;
+
+	for (y = y0; y < y1; y++) {
+		double sy = y + 0.5;
+		int nx = 0, k;
+		size_t start = 0;
+		for (i = 0; i < pn; i++) {
+			size_t j;
+			if (pop[i] == 0)
+				start = i;
+			/* Edge from point i to its subpath successor */
+			j = (i + 1 < pn && pop[i + 1] != 0) ? i + 1 : start;
+			if (j == i)
+				continue;
+			{
+				double ay = py[i], by = py[j];
+				if ((ay <= sy && by > sy) ||
+				    (by <= sy && ay > sy)) {
+					double t = (sy - ay) / (by - ay);
+					if (nx < (int)(sizeof(xs)/sizeof(xs[0])))
+						xs[nx++] = px[i] +
+							t * (px[j] - px[i]);
+				}
+			}
+		}
+		/* insertion sort */
+		for (k = 1; k < nx; k++) {
+			double v = xs[k];
+			int m = k - 1;
+			while (m >= 0 && xs[m] > v) { xs[m+1] = xs[m]; m--; }
+			xs[m+1] = v;
+		}
+#if C2D_PROF
+		if (nx > 1)
+			c2d_note_op(priv->bitmap, 2);
+#endif
+		for (k = 0; k + 1 < nx; k += 2) {
+			int xa = (int)floor(xs[k] + 0.5);
+			int xb = (int)floor(xs[k+1] + 0.5);
+			int x;
+			uint8_t *row;
+			if (xa < 0) xa = 0;
+			if (xb > priv->width) xb = priv->width;
+			row = buf + (size_t)y * priv->stride + (size_t)xa * 4;
+#if C2D_PROF
+			if (xb > xa)
+				c2d_prof_pixels += (uint32_t)(xb - xa);
+#endif
+			if (!use_grad) {
+				c2d_span(row, xb - xa, col, op);
+				continue;
+			}
+			for (x = xa; x < xb; x++, row += 4) {
+				c2d_color c = c2d_grad_at(priv->draw,
+							  x + 0.5, sy);
+				if (op != C2D_OP_SRC_OVER)
+					c2d_comp_px(row, c.r, c.g, c.b, c.a,
+						    op);
+				else
+					c2d_blend_px(row, c);
+			}
+		}
+	}
+}
+
+/* Stroke one device-space segment as a filled quad of width lw */
+static void c2d_stroke_seg(canvas_rendering_context2d_private_t *priv,
+			   double x0, double y0, double x1, double y1,
+			   double lw, c2d_color col)
+{
+	double dx = x1 - x0, dy = y1 - y0;
+	double len = sqrt(dx * dx + dy * dy);
+	double nx, ny;
+	double qx[4], qy[4];
+	uint8_t qo[4] = { 0, 1, 1, 1 };
+
+	if (len < 1e-9) return;
+	if (lw < 1.0) lw = 1.0;
+	nx = -dy / len * lw * 0.5;
+	ny = dx / len * lw * 0.5;
+	qx[0] = x0 + nx; qy[0] = y0 + ny;
+	qx[1] = x1 + nx; qy[1] = y1 + ny;
+	qx[2] = x1 - nx; qy[2] = y1 - ny;
+	qx[3] = x0 - nx; qy[3] = y0 - ny;
+	c2d_fill_points(priv, qx, qy, qo, 4, col, false);
+}
+
+/* Deferred repaint, one per batch of drawing operations. */
+static void c2d_flush_dirty(void *p)
+{
+	canvas_rendering_context2d_private_t *priv = p;
+
+	priv->dirty_pending = 0;
+	redraw_node((dom_node *)(priv->canvas));
+#if C2D_PROF
+	c2d_prof_dump();
+#endif
+}
+
+/* Cleanup registry thunk: drop the deferred repaint when the owning
+ * thread dies. If the context wrapper is still pinned at that point its
+ * destructor never runs, and the armed c2d_flush_dirty would repaint a page
+ * that no longer exists (redraw_node into a freed box tree). */
+static void c2d_thread_cleanup(void *pw)
+{
+	canvas_rendering_context2d_private_t *priv = pw;
+
+	if (priv->dirty_pending) {
+		guit->misc->schedule(-1, c2d_flush_dirty, priv);
+		priv->dirty_pending = 0;
+	}
+}
+
+/* Argument conversion. A conversion that throws (a Symbol, a valueOf that
+ * throws) leaves its exception pending and answers NaN / 0; every caller
+ * reads its arguments first and then checks JS_HasException() once. */
+static double c2d_num(JSContext *ctx, JSValueConst v)
+{
+	double d;
+
+	if (JS_ToFloat64(ctx, &d, v) < 0) {
+		return NAN;
+	}
+	return d;
+}
+
+static int c2d_int(JSContext *ctx, JSValueConst v)
+{
+	int32_t i;
+
+	if (JS_ToInt32(ctx, &i, v) < 0) {
+		return 0;
+	}
+	return i;
+}
+
+/* Mark the canvas changed and get it repainted.
+ *
+ * Called once per drawing operation, which for an animated canvas means
+ * thousands of times per frame -- a page filling a 60x45 quad mesh issues
+ * ~2700 of these. Repainting is worth doing once, when the script stops
+ * drawing: redraw_node() walks up the box tree (box_coords) and broadcasts a
+ * redraw request through the content, and the frontend only coalesces the
+ * result at the very end. So flag it and let a zero-delay scheduler callback
+ * do the actual request after the current script callback returns. */
+static void c2d_dirty(canvas_rendering_context2d_private_t *priv)
+{
+	if (priv->bitmap != NULL)
+		guit->bitmap->modified(priv->bitmap);
+	if (priv->dirty_pending)
+		return;
+	if (guit->misc->schedule(0, c2d_flush_dirty, priv) == NSERROR_OK) {
+		priv->dirty_pending = 1;
+	} else {
+		/* No scheduler: fall back to repainting inline. */
+		redraw_node((dom_node *)(priv->canvas));
+	}
+}
+
+/* Defined below with the rest of the image plumbing; needed here because a
+ * pattern resolves its source at the moment it becomes the fillStyle. */
+static struct bitmap *c2d_source_bitmap(JSValueConst src, int *w, int *h);
+
+/* A CanvasGradient's geometry and stops. The object is a CanvasGradient
+ * (its class block is at the end of this file); these live here, with the
+ * colour parser addColorStop() needs. */
+struct c2d_grad {
+	bool radial;
+	double x0, y0, r0, x1, y1, r1;
+	int nstops;
+	double off[C2D_STOPS_MAX];
+	c2d_color col[C2D_STOPS_MAX];
+};
+
+struct c2d_grad *nsk_c2d_grad_new(void);
+void nsk_c2d_grad_free(struct c2d_grad *g);
+JSValue nsk_c2d_grad_add_stop(JSContext *ctx, struct c2d_grad *g,
+			      JSValueConst offset, JSValueConst color);
+
+struct c2d_grad *nsk_c2d_grad_new(void)
+{
+	return calloc(1, sizeof(struct c2d_grad));
+}
+
+void nsk_c2d_grad_free(struct c2d_grad *g)
+{
+	free(g);
+}
+
+/* addColorStop(offset, color): IndexSizeError for an offset outside 0..1,
+ * SyntaxError for a colour that does not parse. Stops are kept in offset
+ * order -- equal offsets in the order they were added, which is how a hard
+ * edge is written -- since the rasteriser walks them in order. */
+JSValue nsk_c2d_grad_add_stop(JSContext *ctx, struct c2d_grad *g,
+			      JSValueConst offset, JSValueConst color)
+{
+	double o;
+	c2d_color c = { 0, 0, 0, 255 };
+	int i;
+
+	if (JS_ToFloat64(ctx, &o, offset) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (!isfinite(o)) {
+		return JS_ThrowTypeError(ctx, "addColorStop: offset is not "
+					 "a finite number");
+	}
+	{
+		NSQ_CSTR(cs) = nsq_cstr(ctx, color);
+
+		if (cs.s == NULL) {
+			return JS_EXCEPTION;
+		}
+		if (o < 0.0 || o > 1.0) {
+			return nsq_throw_dom_named(ctx, "IndexSizeError",
+				"addColorStop: offset is outside 0..1");
+		}
+		if (!c2d_parse_color(cs.s, &c)) {
+			return nsq_throw_dom_named(ctx, "SyntaxError",
+				"addColorStop: the colour does not parse");
+		}
+	}
+	if (g == NULL || g->nstops >= C2D_STOPS_MAX) {
+		return JS_UNDEFINED;
+	}
+	for (i = g->nstops; i > 0 && g->off[i - 1] > o; i--) {
+		g->off[i] = g->off[i - 1];
+		g->col[i] = g->col[i - 1];
+	}
+	g->off[i] = o;
+	g->col[i] = c;
+	g->nstops++;
+	return JS_UNDEFINED;
+}
+
+/* Copy the tile out of a pattern into the draw state.
+ *
+ * The source is resolved HERE rather than in createPattern() so that a
+ * pattern built from a canvas that is still being drawn into picks up the
+ * finished tile -- building the pattern first and drawing the tile after is
+ * a perfectly ordinary order to write it in, and the other way round the
+ * pattern would be a snapshot of an empty canvas.
+ *
+ * Returns false if there is nothing to sample, leaving the previous fill
+ * style alone: a pattern whose image has not loaded is not a reason to paint
+ * the shape in whatever colour came before, but it is also not a reason to
+ * throw.
+ */
+static bool c2d_take_pattern(canvas_pattern_private_t *pat, c2d_draw *d)
+{
+	struct bitmap *bm;
+	const uint8_t *sbuf;
+	uint8_t *copy;
+	size_t sstride;
+	int sw = 0, sh = 0, w, h, y;
+
+	bm = c2d_source_bitmap(pat->image, &sw, &sh);
+	if (bm == NULL || sw <= 0 || sh <= 0)
+		return false;
+
+	sbuf = guit->bitmap->get_buffer(bm);
+	if (sbuf == NULL)
+		return false;
+	sstride = guit->bitmap->get_rowstride(bm);
+
+	w = sw > C2D_PAT_MAX ? C2D_PAT_MAX : sw;
+	h = sh > C2D_PAT_MAX ? C2D_PAT_MAX : sh;
+
+	copy = malloc((size_t)w * (size_t)h * 4);
+	if (copy == NULL)
+		return false;
+
+	for (y = 0; y < h; y++) {
+		memcpy(copy + (size_t)y * (size_t)w * 4,
+		       sbuf + (size_t)y * sstride,
+		       (size_t)w * 4);
+	}
+
+	free(d->pat_px);
+	d->pat_px = copy;
+	d->pat_w = w;
+	d->pat_h = h;
+	d->pat_rep_x = pat->rep_x;
+	d->pat_rep_y = pat->rep_y;
+	d->pat_a = pat->a; d->pat_b = pat->b; d->pat_c = pat->c;
+	d->pat_d = pat->d; d->pat_e = pat->e; d->pat_f = pat->f;
+	d->fill_is_pat = true;
+	return true;
+}
+
+/* Assign a fillStyle / strokeStyle value: (DOMString or CanvasGradient or
+ * CanvasPattern). A gradient's stops and a pattern's tile are copied into the
+ * draw state; anything else is a string, and a colour that does not parse is
+ * ignored, as the spec says. is_grad is NULL for the stroke, which paints
+ * colours only.
+ *
+ * Returns -1 with an exception pending, 0 when nothing changed, 1 for a
+ * colour, 2 for a gradient or pattern. */
+static int c2d_set_style(JSContext *ctx, JSValueConst v,
+			 canvas_rendering_context2d_private_t *priv,
+			 c2d_color *col, bool *is_grad)
+{
+	c2d_draw *d = priv->draw;
+	canvas_gradient_private_t *gp;
+	canvas_pattern_private_t *pp;
+
+	if (d == NULL)
+		return 0;
+
+	gp = nsq_unwrap(v, NSQ_CLASS_CANVAS_GRADIENT);
+	pp = nsq_unwrap(v, NSQ_CLASS_CANVAS_PATTERN);
+	if (gp != NULL || pp != NULL) {
+		if (is_grad == NULL)
+			return 0;
+		if (pp != NULL) {
+			if (!c2d_take_pattern(pp, d))
+				return 0;
+		} else {
+			struct c2d_grad *g = gp->grad;
+
+			if (g == NULL)
+				return 0;
+			d->fill_is_pat = false;
+			d->gx0 = g->x0; d->gy0 = g->y0; d->gr0 = g->r0;
+			d->gx1 = g->x1; d->gy1 = g->y1; d->gr1 = g->r1;
+			d->grad_radial = g->radial;
+			d->nstops = g->nstops;
+			memcpy(d->stop_off, g->off,
+			       sizeof(double) * (size_t)g->nstops);
+			memcpy(d->stop_col, g->col,
+			       sizeof(c2d_color) * (size_t)g->nstops);
+		}
+		*is_grad = true;
+		return 2;
+	}
+
+	{
+		NSQ_CSTR(str) = nsq_cstr(ctx, v);
+
+		if (str.s == NULL)
+			return -1;
+		if (!c2d_parse_color(str.s, col))
+			return 0;
+	}
+	if (is_grad != NULL) {
+		*is_grad = false;
+		d->fill_is_pat = false;
+	}
+	return 1;
+}
+
+/* prologue ends */
+
+/* ---- drawImage ----------------------------------------------------------
+ *
+ * The one canvas call that most pages reach for, and it did nothing: sprite
+ * sheets, thumbnail scaling, off-screen double buffering and "copy the video
+ * frame into a canvas" all drew a blank.
+ *
+ * Sources handled: another <canvas> (its context's bitmap) and an <img>
+ * (the fetched content's bitmap).  Anything else -- a video frame, an
+ * ImageBitmap -- has no bitmap to reach here and is a no-op.
+ *
+ * Drawing works backwards: take the destination rectangle through the
+ * current transform, walk the device pixels of its bounding box, and map
+ * each one back into source space.  That way an arbitrary affine -- a
+ * rotation, a flip from a negative scale -- comes out right, where a
+ * forward blit would only have handled translate and scale.  Sampling is
+ * nearest neighbour; imageSmoothingEnabled is recorded but not honoured.
+ */
+/**
+ * Composite a source bitmap onto the canvas through the current transform.
+ *
+ * Every device pixel of the transformed destination rectangle is mapped back
+ * into user space and from there into the source, which is what makes this
+ * work under rotation and skew rather than only under translate and scale.
+ * drawImage() has always done it this way; fillText() rasterises its glyphs
+ * to a bitmap and then comes through here, so text picks up the full
+ * transform for free.
+ *
+ * globalAlpha scales the source coverage, which drawImage() used to ignore.
+ *
+ * \param priv  the context
+ * \param src   source bitmap, premultiplied by nothing -- straight RGBA
+ * \param sw    source width in pixels
+ * \param sh    source height in pixels
+ * \param sx    left of the wanted region of the source, in source pixels
+ * \param sy    top of that region
+ * \param ssw   its width
+ * \param ssh   its height
+ * \param dx    destination rectangle, in USER space
+ * \param dy    ...
+ * \param dw    ...
+ * \param dh    ...
+ */
+/**
+ * Composite one source pixel onto one destination pixel.
+ *
+ * The composite tail shared by both pixel loops in c2d_blit(): the loops
+ * differ only in how they locate the source pixel, never in what they do
+ * with it.
+ *
+ * \param dpx     destination pixel, straight RGBA
+ * \param sp      source pixel, straight RGBA
+ * \param galpha  globalAlpha scaled to 0..255
+ * \param op        parsed globalCompositeOperation
+ */
+static inline void c2d_blit_px(uint8_t *dpx, const uint8_t *sp,
+			       unsigned galpha, int op)
+{
+	unsigned sa = sp[3];
+	bool destover = (op == C2D_OP_DST_OVER);
+
+	if (galpha != 255)
+		sa = (sa * galpha) / 255;
+
+	if (op != C2D_OP_SRC_OVER && !destover) {
+		c2d_comp_px(dpx, sp[0], sp[1], sp[2], sa, op);
+		return;
+	}
+
+	/* destination-over: the source goes UNDERNEATH what
+	 * is already there. google maps paints its
+	 * placeholder tile this way -- one 256x256 canvas
+	 * blitted over the whole grid after the real tiles,
+	 * to fill the cells that have no tile yet. Composited
+	 * source-over (which is all this ever did) it painted
+	 * the finished map out to a flat beige a few seconds
+	 * after it appeared. */
+	if (destover) {
+		unsigned da = dpx[3];
+		unsigned inv, oa;
+
+		if (da == 255 || sa == 0)
+			return;
+		if (da == 0) {
+			dpx[0] = sp[0];
+			dpx[1] = sp[1];
+			dpx[2] = sp[2];
+			dpx[3] = (uint8_t) sa;
+			return;
+		}
+		/* Straight (non-premultiplied) alpha:
+		 * out = dst over src. */
+		inv = 255 - da;
+		oa = da + (sa * inv) / 255;
+		if (oa == 0)
+			return;
+		dpx[0] = (uint8_t)(((unsigned) dpx[0] * da +
+			 (unsigned) sp[0] * sa * inv / 255) / oa);
+		dpx[1] = (uint8_t)(((unsigned) dpx[1] * da +
+			 (unsigned) sp[1] * sa * inv / 255) / oa);
+		dpx[2] = (uint8_t)(((unsigned) dpx[2] * da +
+			 (unsigned) sp[2] * sa * inv / 255) / oa);
+		dpx[3] = (uint8_t) oa;
+		return;
+	}
+
+	if (sa == 255) {
+#if C2D_PROF
+		c2d_blit_written++;
+#endif
+		dpx[0] = sp[0];
+		dpx[1] = sp[1];
+		dpx[2] = sp[2];
+		dpx[3] = 255;
+	} else if (sa != 0) {
+#if C2D_PROF
+		c2d_blit_written++;
+#endif
+		unsigned na = 255 - sa;
+
+		dpx[0] = (uint8_t)((sp[0] * sa + dpx[0] * na) / 255);
+		dpx[1] = (uint8_t)((sp[1] * sa + dpx[1] * na) / 255);
+		dpx[2] = (uint8_t)((sp[2] * sa + dpx[2] * na) / 255);
+		dpx[3] = (uint8_t)(sa + (dpx[3] * na) / 255);
+	}
+}
+
+static void c2d_blit(canvas_rendering_context2d_private_t *priv,
+		     struct bitmap *src, int sw, int sh,
+		     double sx, double sy, double ssw, double ssh,
+		     double dx, double dy, double dw, double dh)
+{
+	c2d_gstate *g;
+	double det, ia, ib, ic, id, ie, iff;
+	double cx[4], cy[4];
+	int bx0, by0, bx1, by1, x, y, i;
+	uint8_t *dst, *sbuf;
+	size_t dstride, sstride;
+	unsigned galpha;
+	int op;
+
+	if (priv->draw == NULL || priv->bitmap == NULL || src == NULL)
+		return;
+	if (sw <= 0 || sh <= 0 || ssw == 0 || ssh == 0 || dw == 0 || dh == 0)
+		return;
+
+	g = c2d_top(priv->draw);
+	det = g->a * g->d - g->b * g->c;
+	if (det == 0.0)
+		return;
+
+	galpha = (unsigned)(g->global_alpha * 255.0 + 0.5);
+	if (galpha > 255)
+		galpha = 255;
+	if (galpha == 0)
+		return;
+
+	op = g->comp_op;
+
+	/* Inverse of the current transform, so a device pixel can be mapped
+	 * back to user space and from there into the source. */
+	ia = g->d / det;
+	ib = -g->b / det;
+	ic = -g->c / det;
+	id = g->a / det;
+	ie = (g->c * g->f - g->d * g->e) / det;
+	iff = (g->b * g->e - g->a * g->f) / det;
+
+	c2d_xform(g, dx, dy, &cx[0], &cy[0]);
+	c2d_xform(g, dx + dw, dy, &cx[1], &cy[1]);
+	c2d_xform(g, dx + dw, dy + dh, &cx[2], &cy[2]);
+	c2d_xform(g, dx, dy + dh, &cx[3], &cy[3]);
+
+	bx0 = bx1 = (int)floor(cx[0]);
+	by0 = by1 = (int)floor(cy[0]);
+	for (i = 1; i < 4; i++) {
+		if (cx[i] < bx0) bx0 = (int)floor(cx[i]);
+		if (cx[i] > bx1) bx1 = (int)ceil(cx[i]);
+		if (cy[i] < by0) by0 = (int)floor(cy[i]);
+		if (cy[i] > by1) by1 = (int)ceil(cy[i]);
+	}
+	if (bx0 < 0) bx0 = 0;
+	if (by0 < 0) by0 = 0;
+	if (bx1 > priv->width) bx1 = priv->width;
+	if (by1 > priv->height) by1 = priv->height;
+
+	if (g->clip_on) {
+		if (bx0 < (int)g->clip_x0) bx0 = (int)g->clip_x0;
+		if (by0 < (int)g->clip_y0) by0 = (int)g->clip_y0;
+		if (bx1 > (int)(g->clip_x1 + 1)) bx1 = (int)(g->clip_x1 + 1);
+		if (by1 > (int)(g->clip_y1 + 1)) by1 = (int)(g->clip_y1 + 1);
+	}
+
+	if (bx0 >= bx1 || by0 >= by1)
+		return;
+
+	dst = guit->bitmap->get_buffer(priv->bitmap);
+	sbuf = guit->bitmap->get_buffer(src);
+	if (dst == NULL || sbuf == NULL)
+		return;
+	dstride = priv->stride;
+	sstride = guit->bitmap->get_rowstride(src);
+#if C2D_PROF
+	c2d_note_op(priv->bitmap, 3);
+#endif
+
+	/* Axis-aligned transform (no rotation or skew): ib and ic are
+	 * exactly 0, so ux depends on x alone and uy on y alone.  The very
+	 * same doubles the general loop below would grind out for every
+	 * pixel are evaluated once per column and once per row instead --
+	 * O(W+H) transform arithmetic rather than O(W*H), bit-identical
+	 * source picks.  This is nearly every drawImage a page makes; the
+	 * rotated and skewed ones fall through to the general loop. */
+	/* Unscaled: copy pixel for pixel, from an offset rounded to the pixel
+	 * grid, instead of sampling by a ratio.
+	 *
+	 * The ratio path lands exactly ON pixel boundaries when the
+	 * destination sits at a half pixel -- fx runs 0, 1/w, 2/w ... and
+	 * `fx * ssw` then comes back as 0.9999999999999999 as readily as as
+	 * 1.0 -- so a column of the source is picked twice and the next one
+	 * dropped, at whatever spacing the rounding error happens to fall.
+	 *
+	 * On a picture that is barely visible. On TEXT it is destruction: a
+	 * glyph is three or four pixels wide, so losing one column closes up
+	 * a letter and doubling one thickens it. docs.google.com centres its
+	 * cell text, `ox = x - width / 2` puts every odd-width string on a
+	 * half pixel, and "RV100" came out as "RW100" with the V collapsed
+	 * while "R100" beside it was clean. Which strings broke depended on
+	 * the parity of their measured width, which is why it looked
+	 * arbitrary.
+	 *
+	 * Rounding the destination to whole pixels costs at most half a pixel
+	 * of position -- invisible -- and the copy is then exact. */
+	if (g->b == 0.0 && g->c == 0.0 &&
+	    fabs((cx[1] - cx[0]) - ssw) < 1e-6 &&
+	    fabs((cy[3] - cy[0]) - ssh) < 1e-6) {
+		int offx = (int)floor(cx[0] + 0.5);
+		int offy = (int)floor(cy[0] + 0.5);
+		int sxi = (int)floor(sx + 0.5);
+		int syi = (int)floor(sy + 0.5);
+
+		for (y = by0; y < by1; y++) {
+			int spy = syi + (y - offy);
+			uint8_t *drow;
+			const uint8_t *srow;
+
+			if (spy < 0 || spy >= sh)
+				continue;
+			drow = dst + (size_t)y * dstride;
+			srow = sbuf + (size_t)spy * sstride;
+			for (x = bx0; x < bx1; x++) {
+				int spx = sxi + (x - offx);
+
+				if (spx < 0 || spx >= sw)
+					continue;
+				c2d_blit_px(drow + (size_t)x * 4,
+					    srow + (size_t)spx * 4,
+					    galpha, op);
+			}
+		}
+		return;
+	}
+
+	if (g->b == 0.0 && g->c == 0.0) {
+		int *col = malloc((size_t)(bx1 - bx0) * sizeof *col);
+
+		if (col != NULL) {
+			for (x = bx0; x < bx1; x++) {
+				double px = x + 0.5;
+				double ux = ia * px + ie;
+				double fx = (ux - dx) / dw;
+				int spx;
+
+				if (fx < 0.0 || fx >= 1.0) {
+					col[x - bx0] = -1;
+					continue;
+				}
+				spx = (int)(sx + fx * ssw);
+				col[x - bx0] =
+					(spx < 0 || spx >= sw) ? -1 : spx;
+			}
+			for (y = by0; y < by1; y++) {
+				double py = y + 0.5;
+				double uy = id * py + iff;
+				double fy = (uy - dy) / dh;
+				int spy;
+				uint8_t *drow;
+				const uint8_t *srow;
+
+				if (fy < 0.0 || fy >= 1.0)
+					continue;
+				spy = (int)(sy + fy * ssh);
+				if (spy < 0 || spy >= sh)
+					continue;
+				drow = dst + (size_t)y * dstride;
+				srow = sbuf + (size_t)spy * sstride;
+				for (x = bx0; x < bx1; x++) {
+					int spx = col[x - bx0];
+
+					if (spx < 0)
+						continue;
+					c2d_blit_px(drow + (size_t)x * 4,
+						    srow + (size_t)spx * 4,
+						    galpha, op);
+				}
+			}
+			free(col);
+			return;
+		}
+		/* malloc failed: the general loop copes. */
+	}
+
+	for (y = by0; y < by1; y++) {
+		uint8_t *drow = dst + (size_t)y * dstride;
+
+		for (x = bx0; x < bx1; x++) {
+			double px = x + 0.5, py = y + 0.5;
+			double ux = ia * px + ic * py + ie;
+			double uy = ib * px + id * py + iff;
+			double fx, fy;
+			int spx, spy;
+
+			/* Inside the destination rectangle, in user space? */
+			fx = (ux - dx) / dw;
+			fy = (uy - dy) / dh;
+			if (fx < 0.0 || fx >= 1.0 || fy < 0.0 || fy >= 1.0) {
+				continue;
+			}
+
+			spx = (int)(sx + fx * ssw);
+			spy = (int)(sy + fy * ssh);
+			if (spx < 0 || spx >= sw || spy < 0 || spy >= sh) {
+				continue;
+			}
+
+			c2d_blit_px(drow + (size_t)x * 4,
+				    sbuf + (size_t)spy * sstride +
+				    (size_t)spx * 4,
+				    galpha, op);
+		}
+	}
+}
+
+
+/* ---- text ----------------------------------------------------------------
+ *
+ * There is no glyph rasteriser at this layer, and no way to point the text
+ * plotter at an arbitrary buffer: it draws into whatever surface the redraw
+ * context names.  nsk_offscreen_raster_ss() exists for exactly that mismatch
+ * -- the SVG handler and the mask-image compositor already use it -- so the
+ * string is drawn into a bitmap of its own and composited from there.
+ *
+ * The raster asks for one sample per pixel: FreeType antialiases the glyphs
+ * itself, and supersampling on top of that is nine times the work for a
+ * blurrier result.
+ *
+ * A raster per call is the cost.  Text redrawn every frame -- a clock, a
+ * chart label -- pays it every frame; a cache keyed by (string, font, colour)
+ * would fix that and is the obvious next thing if it shows up in a profile.
+ */
+
+struct c2d_text_raster {
+	plot_font_style_t fstyle;
+	const char *text;
+	size_t len;
+	int baseline;			/* rows above the alphabetic baseline */
+};
+
+static void c2d_text_draw_cb(const struct redraw_context *ctx, void *pw,
+			     int width, int height)
+{
+	struct c2d_text_raster *tr = pw;
+
+	(void) width;
+	(void) height;
+
+	ctx->plot->text(ctx, &tr->fstyle, 0, tr->baseline, tr->text, tr->len);
+}
+
+/**
+ * Draw a string onto the canvas at a user-space anchor.
+ *
+ * \param priv    the context
+ * \param text    the string, not NUL terminated
+ * \param len     its length in bytes
+ * \param x       anchor x, in user space, before textAlign is applied
+ * \param y       anchor y, likewise before textBaseline
+ * \param col     colour to paint the glyphs
+ * \param maxw    maximum advance width in user units, or 0 for none
+ */
+static void c2d_draw_text(canvas_rendering_context2d_private_t *priv,
+			  const char *text, size_t len,
+			  double x, double y, c2d_color col, double maxw)
+{
+#ifdef nskolibrios
+	struct c2d_text_raster tr;
+	struct bitmap *bm;
+	c2d_gstate *g;
+	int width = 0, height;
+	double ascent, descent, ox, oy, dw;
+
+	if (priv->draw == NULL || text == NULL || len == 0 || col.a == 0)
+		return;
+
+	g = c2d_top(priv->draw);
+	c2d_font_style(g, &tr.fstyle);
+
+	/* The plotter takes an opaque colour and the coverage comes back as
+	 * alpha from the raster, so the source alpha is applied when the
+	 * bitmap is composited rather than here. */
+	tr.fstyle.foreground = (colour)((col.b << 16) | (col.g << 8) | col.r);
+	tr.fstyle.background = tr.fstyle.foreground;
+	tr.text = text;
+	tr.len = len;
+
+	if (guit->layout->width(&tr.fstyle, text, len, &width) != NSERROR_OK ||
+	    width <= 0)
+		return;
+
+	/* Same proportions measureText() reports, so a page that positions
+	 * from one and draws with the other stays consistent. */
+	ascent = (g->font_px > 0 ? g->font_px : 10) * 0.8;
+	descent = (g->font_px > 0 ? g->font_px : 10) * 0.2;
+	height = (int)(ascent + descent + 2.0);
+	if (height <= 0)
+		return;
+
+	tr.baseline = (int)(ascent + 0.5);
+
+	bm = nsk_offscreen_raster_ss(width, height, 1, c2d_text_draw_cb, &tr);
+	if (bm == NULL)
+		return;
+
+	/* textAlign shifts the anchor along the advance; textBaseline shifts
+	 * it across it.  "start"/"end" follow direction, which this port only
+	 * ever reports as ltr. */
+	ox = x;
+	if (strcasecmp(g->text_align, "center") == 0)
+		ox -= width / 2.0;
+	else if (strcasecmp(g->text_align, "right") == 0 ||
+		 strcasecmp(g->text_align, "end") == 0)
+		ox -= width;
+
+	oy = y - ascent;
+	if (strcasecmp(g->text_baseline, "top") == 0 ||
+	    strcasecmp(g->text_baseline, "hanging") == 0)
+		oy = y;
+	else if (strcasecmp(g->text_baseline, "middle") == 0)
+		oy = y - (ascent + descent) / 2.0;
+	else if (strcasecmp(g->text_baseline, "bottom") == 0 ||
+		 strcasecmp(g->text_baseline, "ideographic") == 0)
+		oy = y - (ascent + descent);
+
+	/* maxWidth squeezes the drawing rather than reflowing it, which is
+	 * what the spec asks for when the font cannot be condensed. */
+	dw = width;
+	if (maxw > 0.0 && dw > maxw)
+		dw = maxw;
+
+	c2d_blit(priv, bm, width, height, 0, 0, width, height,
+		 ox, oy, dw, (double)height);
+
+	guit->bitmap->destroy(bm);
+	c2d_dirty(priv);
+#else
+	/* No offscreen rasteriser on other front ends. */
+	(void) priv; (void) text; (void) len;
+	(void) x; (void) y; (void) col; (void) maxw;
+#endif
+}
+
+
+/* The bitmap behind one fetched object, rasterising it first if it is the
+ * kind that has no bitmap of its own.
+ *
+ * That is SVG. It is drawn through the plotters, so content_get_bitmap() on
+ * one answers NULL -- correct for layout, and the reason drawImage() of an
+ * SVG silently drew nothing for as long as this binding has existed. The QR
+ * on web.telegram.org/k is exactly that: qr-code-styling builds the code as
+ * an SVG, XMLSerializer's it into a data: URL, loads it as an Image and
+ * draws it onto a canvas, and the canvas came out empty.
+ *
+ * Rasterised at the picture's own intrinsic size, which is the size
+ * drawImage() scales from; the content caches it, so a page redrawing the
+ * same image every frame rasterises once.
+ */
+/* The SVG the last c2d_source_bitmap() found, if it found one.
+ *
+ * An SVG has no pixel grid of its own -- the bitmap above is one this code
+ * made -- so drawImage() is free to ask for another raster at the size it is
+ * about to draw, which is what a resolution-independent picture is for.
+ * Valid only until the next c2d_source_bitmap(). */
+static struct hlcache_handle *c2d_src_svg;
+
+static struct bitmap *c2d_object_bitmap(struct hlcache_handle *obj,
+					int *w, int *h)
+{
+	struct bitmap *bm;
+	lwc_string *mime;
+	int iw, ih;
+
+	if (obj == NULL) {
+		return NULL;
+	}
+
+	bm = content_get_bitmap(obj);
+	if (bm != NULL) {
+		*w = guit->bitmap->get_width(bm);
+		*h = guit->bitmap->get_height(bm);
+		return bm;
+	}
+
+	mime = content_get_mime_type(obj);
+	if (mime == NULL) {
+		return NULL;
+	}
+	{
+		const char *m = lwc_string_data(mime);
+		size_t mlen = lwc_string_length(mime);
+		bool is_svg = (mlen >= 9 && strncasecmp(m, "image/svg", 9) == 0);
+
+		lwc_string_unref(mime);
+		if (!is_svg) {
+			return NULL;
+		}
+	}
+
+	iw = content_get_width(obj);
+	ih = content_get_height(obj);
+
+	if (iw <= 0 || ih <= 0) {
+		return NULL;
+	}
+
+	bm = svg_get_raster(hlcache_handle_get_content(obj), iw, ih);
+	if (bm == NULL) {
+		return NULL;
+	}
+
+	c2d_src_svg = obj;
+	*w = guit->bitmap->get_width(bm);
+	*h = guit->bitmap->get_height(bm);
+	return bm;
+}
+
+static struct bitmap *c2d_source_bitmap(JSValueConst src, int *w, int *h)
+{
+	dom_node *node;
+	struct box *box = NULL;
+
+	c2d_src_svg = NULL;
+
+	node = nsq_to_node(src);
+	if (node == NULL) {
+		return NULL;
+	}
+#if C2D_PROF
+	snprintf(c2d_src_why, sizeof(c2d_src_why), "start");
+#endif
+
+	/* A <canvas> source: its 2d context owns the bitmap.  Reached
+	 * through the element rather than the context, because that is what
+	 * the caller passes. */
+	{
+		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+
+		dom_html_element_get_tag_type((dom_html_element *)node, &tag);
+
+		if (tag == DOM_HTML_ELEMENT_TYPE_CANVAS) {
+			struct bitmap *bm = NULL;
+
+			if (dom_node_get_user_data(node,
+					corestring_dom___ns_key_canvas_node_data,
+					&bm) == DOM_NO_ERR && bm != NULL) {
+				*w = guit->bitmap->get_width(bm);
+				*h = guit->bitmap->get_height(bm);
+				return bm;
+			}
+			return NULL;
+		}
+	}
+
+	/* An <img>: the box carries the fetched content. */
+	if (dom_node_get_user_data(node, corestring_dom___ns_key_box_node_data,
+				   &box) == DOM_NO_ERR &&
+	    box != NULL && box->object != NULL) {
+		struct bitmap *bm = c2d_object_bitmap(box->object, w, h);
+
+		if (bm != NULL) {
+			return bm;
+		}
+	}
+
+	/* A DETACHED <img> -- `new Image()`, or one built but never inserted
+	 * -- has no box at all, so the lookup above finds nothing and
+	 * drawImage() silently drew a blank.  That is the single most common
+	 * way a page gets a picture into a canvas: load into an Image, draw
+	 * it, read the pixels back.  The fetch itself works (the object is
+	 * tied to the element rather than to a box, which is what makes the
+	 * load event and naturalWidth answer), so the bitmap is right here in
+	 * the document's object list, keyed by node. */
+	{
+		html_content *htmlc = nsk_node_content(node);
+		struct content_html_object *o;
+
+		int seen = 0, withcontent = 0, laststatus = -1, lasttype = -1;
+		int lastkind = -1, lastbox = 0;
+		void *lastobj = NULL;
+
+		for (o = (htmlc != NULL) ? htmlc->object_list : NULL;
+		     o != NULL; o = o->next) {
+			struct bitmap *bm;
+
+			if (o->node == node) {
+				seen++;
+				lastobj = (void *) o;
+				lastkind = (int) o->kind;
+				lastbox = o->box != NULL;
+				if (o->content != NULL) {
+					withcontent++;
+					laststatus = (int)
+						content_get_status(o->content);
+					lasttype = (int)
+						content_get_type(o->content);
+				}
+			}
+			if (o->content == NULL || o->node != node) {
+				continue;
+			}
+			bm = c2d_object_bitmap(o->content, w, h);
+			if (bm != NULL) {
+				return bm;
+			}
+		}
+#if C2D_PROF
+		snprintf(c2d_src_why, sizeof(c2d_src_why),
+			 "htmlc=%d seen=%d cont=%d st=%d ty=%d kind=%d "
+			 "box=%d obj=%p node=%p",
+			 htmlc != NULL, seen, withcontent, laststatus,
+			 lasttype, lastkind, lastbox, lastobj,
+			 (void *) node);
+#endif
+	}
+
+	return NULL;
+}
+
+#if C2D_PROF
+/* HUNTING google maps: name a drawImage source in one short token --
+ * "canvas", "img:<tail of its src>", or why it resolved to nothing. */
+static void c2d_src_desc(JSValueConst src, char *out, size_t n)
+{
+	dom_node *node;
+	dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	dom_string *s = NULL;
+
+	snprintf(out, n, "?");
+
+	if (!JS_IsObject(src)) {
+		snprintf(out, n, "notobj");
+		return;
+	}
+	node = nsq_to_node(src);
+	if (node == NULL) {
+		snprintf(out, n, "nonode");
+		return;
+	}
+	dom_html_element_get_tag_type((dom_html_element *)node, &tag);
+	if (tag == DOM_HTML_ELEMENT_TYPE_CANVAS) {
+		snprintf(out, n, "canvas");
+		return;
+	}
+	if (dom_element_get_attribute((dom_element *) node,
+				      corestring_dom_src, &s) ==
+	    DOM_NO_ERR && s != NULL) {
+		const char *u = (const char *) dom_string_data(s);
+		size_t ul = dom_string_byte_length(s);
+
+		/* The HEAD, plus the length: every one of these is a data:
+		 * URL and they are indistinguishable at the tail. */
+		snprintf(out, n, "img[%u]:%.24s", (unsigned) ul, u);
+		dom_string_unref(s);
+		return;
+	}
+	snprintf(out, n, "tag%d", (int) tag);
+}
+#endif
+
+/* A new ImageData of width x height, transparent black. */
+static JSValue c2d_new_image_data(JSContext *ctx, int width, int height)
+{
+	JSValue img = nsq_image_data___new(ctx, width, height);
+	image_data_private_t *idpriv;
+
+	if (JS_IsException(img)) return img;
+	idpriv = nsq_unwrap(img, NSQ_CLASS_IMAGE_DATA);
+	if (idpriv == NULL || !JS_IsObject(idpriv->data)) {
+		/* the pixels could not be allocated */
+		JS_FreeValue(ctx, img);
+		return JS_ThrowRangeError(ctx, "ImageData: %d x %d is too big",
+					  width, height);
+	}
+	return img;
+}
+
+/* A new CanvasGradient with empty stops; *out is its geometry. */
+static JSValue c2d_new_gradient(JSContext *ctx, struct c2d_grad **out)
+{
+	JSValue grad = nsq_canvas_gradient___new(ctx);
+	canvas_gradient_private_t *gp;
+
+	if (JS_IsException(grad)) return grad;
+	gp = nsq_unwrap(grad, NSQ_CLASS_CANVAS_GRADIENT);
+	if (gp == NULL || gp->grad == NULL) {
+		JS_FreeValue(ctx, grad);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	*out = gp->grad;
+	return grad;
+}
+
+/* The six numbers of a DOMMatrix2DInit-shaped object: a..f, or failing each
+ * the m11/m12/m21/m22/m41/m42 spelling, identity where both are absent. */
+static int c2d_read_matrix(JSContext *ctx, JSValueConst o, double m[6])
+{
+	static const char *const ab[6] = { "a", "b", "c", "d", "e", "f" };
+	static const char *const mm[6] = { "m11", "m12", "m21", "m22",
+					   "m41", "m42" };
+	static const double id[6] = { 1, 0, 0, 1, 0, 0 };
+	int i;
+
+	for (i = 0; i < 6; i++) {
+		JSValue v = JS_GetPropertyStr(ctx, o, ab[i]);
+		int r = 0;
+
+		if (JS_IsUndefined(v)) {
+			v = JS_GetPropertyStr(ctx, o, mm[i]);
+		}
+		if (JS_IsException(v)) return -1;
+		if (JS_IsUndefined(v)) {
+			m[i] = id[i];
+		} else {
+			r = JS_ToFloat64(ctx, &m[i], v);
+		}
+		JS_FreeValue(ctx, v);
+		if (r < 0) return -1;
+	}
+	return 0;
+}
+
+%};
+};
+
+init CanvasRenderingContext2D(struct dom_html_canvas_element *canvas)
+%{
+	struct bitmap *bitmap;
+	dom_exception exc;
+
+	assert(canvas != NULL);
+
+	priv->canvas = canvas;
+	priv->dirty_pending = 0;
+	nsq_register_cleanup(ctx, c2d_thread_cleanup, priv);
+	dom_node_ref(canvas);
+	
+	exc = dom_event_listener_create(canvas2d__handle_dom_event,
+					priv,
+					&priv->listener);
+	assert(exc == DOM_NO_ERR);
+	
+	exc = dom_event_target_add_event_listener(
+		canvas,
+		corestring_dom_DOMSubtreeModified,
+		priv->listener,
+		false);
+	assert(exc == DOM_NO_ERR);
+	
+	exc = dom_node_get_user_data(canvas,
+				     corestring_dom___ns_key_canvas_node_data,
+				     &bitmap);
+	assert(exc == DOM_NO_ERR);
+	
+	if (bitmap == NULL) {
+		if (canvas2d_create_bitmap((dom_node *)canvas,
+					   &bitmap) != NSERROR_OK) {
+			priv->bitmap = NULL;
+			priv->width = -1;
+			priv->height = -1;
+			priv->stride = 0;
+			return;
+		}
+	}
+
+	assert(bitmap != NULL);
+	
+	priv->bitmap = bitmap;
+	priv->width = guit->bitmap->get_width(bitmap);
+	priv->height = guit->bitmap->get_height(bitmap);
+	priv->stride = guit->bitmap->get_rowstride(bitmap);
+
+	priv->draw = calloc(1, sizeof(*priv->draw));
+	if (priv->draw != NULL) {
+		c2d_gstate *g = &priv->draw->st[0];
+		g->a = 1; g->d = 1;
+		g->fill.a = 255;	/* black */
+		g->stroke.a = 255;
+		g->linewidth = 1.0;
+		c2d_gstate_text_defaults(g);
+	}
+%}
+
+fini CanvasRenderingContext2D()
+%{
+	dom_exception exc;
+	nsq_unregister_cleanup(rt, c2d_thread_cleanup, priv);
+	/* Drop any deferred repaint: it holds priv, which is about to go. */
+	if (priv->dirty_pending) {
+		guit->misc->schedule(-1, c2d_flush_dirty, priv);
+		priv->dirty_pending = 0;
+	}
+	if (priv->draw != NULL) {
+		free(priv->draw->px);
+		free(priv->draw->py);
+		free(priv->draw->pop);
+		free(priv->draw->pat_px);
+		free(priv->draw);
+	}
+	exc = dom_event_target_remove_event_listener(
+		priv->canvas,
+		corestring_dom_DOMSubtreeModified,
+		priv->listener,
+		false);
+	assert(exc == DOM_NO_ERR);
+	dom_event_listener_unref(priv->listener);
+	dom_node_unref(priv->canvas);
+%}
+
+getter CanvasRenderingContext2D::canvas()
+%{
+	return nsq_node(ctx, (dom_node *)priv->canvas);
+%}
+
+getter CanvasRenderingContext2D::width()
+%{
+	dom_exception exc;
+	dom_ulong width;
+	
+	exc = dom_html_canvas_element_get_width(priv->canvas, &width);
+	if (exc != DOM_NO_ERR) return JS_UNDEFINED;
+	
+	return JS_NewFloat64(ctx, (double)width);
+%}
+
+setter CanvasRenderingContext2D::width()
+%{
+	uint32_t width;
+
+	if (JS_ToUint32(ctx, &width, val) < 0) return JS_EXCEPTION;
+	dom_html_canvas_element_set_width(priv->canvas, width);
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::height()
+%{
+	dom_exception exc;
+	dom_ulong height;
+	
+	exc = dom_html_canvas_element_get_height(priv->canvas, &height);
+	if (exc != DOM_NO_ERR) return JS_UNDEFINED;
+	
+	return JS_NewFloat64(ctx, (double)height);
+%}
+
+setter CanvasRenderingContext2D::height()
+%{
+	uint32_t height;
+
+	if (JS_ToUint32(ctx, &height, val) < 0) return JS_EXCEPTION;
+	dom_html_canvas_element_set_height(priv->canvas, height);
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::createImageData()
+%{
+	/* (sw, sh), or (imagedata) for a blank one of the same size */
+	image_data_private_t *idpriv;
+	int width, height;
+
+	if (argc >= 2) {
+		width = c2d_int(ctx, argv[0]);
+		height = c2d_int(ctx, argv[1]);
+		if (JS_HasException(ctx)) return JS_EXCEPTION;
+		if (width == 0 || height == 0) {
+			return nsq_throw_dom_named(ctx, "IndexSizeError",
+				"createImageData: a dimension is zero");
+		}
+		/* the absolute magnitudes, per spec */
+		if (width < 0) width = -width;
+		if (height < 0) height = -height;
+	} else if ((idpriv = nsq_unwrap(argv[0], NSQ_CLASS_IMAGE_DATA)) !=
+			NULL) {
+		width = idpriv->width;
+		height = idpriv->height;
+	} else {
+		return JS_ThrowTypeError(ctx, "createImageData: expected "
+					 "an ImageData or a size");
+	}
+	return c2d_new_image_data(ctx, width, height);
+%}
+
+method CanvasRenderingContext2D::getImageData()
+%{
+	/* (sx, sy, sw, sh); a negative size counts back from the origin */
+	int x = c2d_int(ctx, argv[0]);
+	int y = c2d_int(ctx, argv[1]);
+	int width = c2d_int(ctx, argv[2]);
+	int height = c2d_int(ctx, argv[3]);
+	image_data_private_t *idpriv;
+	copy_operation copyop;
+	JSValue img;
+	uint8_t *px;
+	size_t len = 0;
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (width == 0 || height == 0) {
+		return nsq_throw_dom_named(ctx, "IndexSizeError",
+			"getImageData: a dimension is zero");
+	}
+	if (width < 0) { x += width; width = -width; }
+	if (height < 0) { y += height; height = -height; }
+	if (priv->bitmap == NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+			"getImageData: the canvas has no bitmap");
+	}
+
+	img = c2d_new_image_data(ctx, width, height);
+	if (JS_IsException(img)) return img;
+	idpriv = nsq_unwrap(img, NSQ_CLASS_IMAGE_DATA);
+	px = nsq_bytes(ctx, idpriv->data, &len);
+	if (px == NULL || len < (size_t)width * (size_t)height * 4u) {
+		JS_FreeValue(ctx, img);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+
+	/* Copy the pixel range out of ourselves */
+	copyop.src.ptr = guit->bitmap->get_buffer(priv->bitmap);
+	copyop.src.stride = priv->stride;
+	copyop.src.width = priv->width;
+	copyop.src.height = priv->height;
+
+	copyop.dst.ptr = px;
+	copyop.dst.stride = idpriv->width * 4;
+	copyop.dst.width = idpriv->width;
+	copyop.dst.height = idpriv->height;
+
+	/* Copying to top/left of the new image */
+	copyop.dst_x = 0;
+	copyop.dst_y = 0;
+
+	/* Copying from x,y for width,height */
+	copyop.x1 = x;
+	copyop.x2 = x + width;
+	copyop.y1 = y;
+	copyop.y2 = y + height;
+
+	/* Whether anything was written does not matter: what is outside the
+	 * canvas is transparent black, which the new image already is. */
+	(void)canvas2d__copy_bitmap_to_bitmap(&copyop);
+	return img;
+%}
+
+method CanvasRenderingContext2D::putImageData()
+%{
+	/* imgdata, x, y[, clipx, clipy, clipw, cliph] */
+	/* If provided, the clip coordinates are within the input image data */
+	/* We pretend the image is placed at x,y within ourselves, and then we
+	 * copy the clip rectangle (defaults to whole image)
+	 */
+	image_data_private_t *idpriv;
+	copy_operation copyop;
+	int dx, dy, x1, y1, w, h;
+	uint8_t *px;
+	size_t len = 0;
+
+	idpriv = nsq_unwrap(argv[0], NSQ_CLASS_IMAGE_DATA);
+	if (idpriv == NULL) {
+		return JS_ThrowTypeError(ctx, "putImageData: expected an "
+					 "ImageData");
+	}
+	dx = c2d_int(ctx, argv[1]);
+	dy = c2d_int(ctx, argv[2]);
+	if (argc >= 7) {
+		x1 = c2d_int(ctx, argv[3]);
+		y1 = c2d_int(ctx, argv[4]);
+		w = c2d_int(ctx, argv[5]);
+		h = c2d_int(ctx, argv[6]);
+	} else {
+		x1 = 0;
+		y1 = 0;
+		w = idpriv->width;
+		h = idpriv->height;
+	}
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	/* a negative dirty size counts back from its origin */
+	if (w < 0) { x1 += w; w = -w; }
+	if (h < 0) { y1 += h; h = -h; }
+
+	px = nsq_bytes(ctx, idpriv->data, &len);
+	if (px == NULL ||
+	    len < (size_t)idpriv->width * (size_t)idpriv->height * 4u) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+			"putImageData: the ImageData's buffer is detached");
+	}
+	if (priv->bitmap == NULL)
+		return JS_UNDEFINED;
+
+	/* Copying from the input ImageData object */
+	copyop.src.ptr = px;
+	copyop.src.stride = idpriv->width * 4;
+	copyop.src.width = idpriv->width;
+	copyop.src.height = idpriv->height;
+
+	/* Copying to ourselves */
+	copyop.dst.ptr = guit->bitmap->get_buffer(priv->bitmap);
+	copyop.dst.stride = priv->stride;
+	copyop.dst.width = priv->width;
+	copyop.dst.height = priv->height;
+
+	/* Pixel (x, y) of the image lands at (dx + x, dy + y): the dirty
+	 * rectangle picks which of them, not where they go. */
+	copyop.x1 = x1;
+	copyop.y1 = y1;
+	copyop.x2 = x1 + w;
+	copyop.y2 = y1 + h;
+	copyop.dst_x = dx + x1;
+	copyop.dst_y = dy + y1;
+
+#if C2D_PROF
+	{
+		static int budget = 60;
+
+		if (budget > 0) {
+			char b[140];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "C2DPUT cv=%dx%d bm=%p src=%dx%d at=%d,%d\n",
+				 priv->width, priv->height,
+				 (void *) priv->bitmap,
+				 (int) idpriv->width, (int) idpriv->height,
+				 (int) copyop.dst_x, (int) copyop.dst_y);
+			nsk_log(b);
+		}
+	}
+#endif
+#if C2D_PROF
+	c2d_note_op(priv->bitmap, 5);
+#endif
+	if (canvas2d__copy_bitmap_to_bitmap(&copyop)) {
+		/* Defer like every other drawing op: an animation loop that
+		 * blits several ImageData tiles per frame should still cost
+		 * one repaint, not one per tile. */
+		c2d_dirty(priv);
+	}
+
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::fillStyle()
+%{
+	char buf[32];
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	/* a gradient or pattern reads back as itself */
+	if (priv->draw->fill_is_grad && JS_IsObject(priv->fill_obj))
+		return JS_DupValue(ctx, priv->fill_obj);
+	c2d_color_css(c2d_top(priv->draw)->fill, buf, sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+
+setter CanvasRenderingContext2D::fillStyle()
+%{
+	bool grad;
+	int r;
+
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	grad = priv->draw->fill_is_grad;
+	r = c2d_set_style(ctx, val, priv, &c2d_top(priv->draw)->fill, &grad);
+	if (r < 0) return JS_EXCEPTION;
+	priv->draw->fill_is_grad = grad;
+	if (r > 0) {
+		JS_FreeValue(ctx, priv->fill_obj);
+		priv->fill_obj = (r == 2) ? JS_DupValue(ctx, val) : JS_UNDEFINED;
+	}
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::strokeStyle()
+%{
+	char buf[32];
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	c2d_color_css(c2d_top(priv->draw)->stroke, buf, sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+
+setter CanvasRenderingContext2D::strokeStyle()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	if (c2d_set_style(ctx, val, priv, &c2d_top(priv->draw)->stroke,
+			  NULL) < 0)
+		return JS_EXCEPTION;
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::lineWidth()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewFloat64(ctx, c2d_top(priv->draw)->linewidth);
+%}
+
+setter CanvasRenderingContext2D::lineWidth()
+%{
+	double w = c2d_num(ctx, val);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	if (w > 0)
+		c2d_top(priv->draw)->linewidth = w;
+	return JS_UNDEFINED;
+%}
+
+/* ---- text and paint state ----------------------------------------------
+ *
+ * Every one of these was a generated stub, so the value written was thrown
+ * away and the value read back was undefined.  The pattern that breaks is
+ * ordinary: save the current setting, change it, draw, put it back --
+ * putting back undefined, which then parses as nothing.  They live in the
+ * gstate, so save()/restore() carry them.
+ */
+getter CanvasRenderingContext2D::font()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->font);
+%}
+
+setter CanvasRenderingContext2D::font()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+	c2d_gstate *g;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	/* An unparseable value leaves the font unchanged, as the spec says. */
+	snprintf(g->font, sizeof(g->font), "%s", s);
+	c2d_parse_font(s, g);
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::textAlign()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->text_align);
+%}
+
+setter CanvasRenderingContext2D::textAlign()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	if (strcmp(s, "start") == 0 || strcmp(s, "end") == 0 ||
+	    strcmp(s, "left") == 0 || strcmp(s, "right") == 0 ||
+	    strcmp(s, "center") == 0) {
+		snprintf(c2d_top(priv->draw)->text_align,
+			 sizeof(c2d_top(priv->draw)->text_align), "%s", s);
+	}
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::textBaseline()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->text_baseline);
+%}
+
+setter CanvasRenderingContext2D::textBaseline()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	if (strcmp(s, "top") == 0 || strcmp(s, "hanging") == 0 ||
+	    strcmp(s, "middle") == 0 || strcmp(s, "alphabetic") == 0 ||
+	    strcmp(s, "ideographic") == 0 || strcmp(s, "bottom") == 0) {
+		snprintf(c2d_top(priv->draw)->text_baseline,
+			 sizeof(c2d_top(priv->draw)->text_baseline), "%s", s);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* One direction here, and "ltr" is the honest answer rather than "inherit":
+ * a caller reading it wants to know which way to lay glyphs out. */
+getter CanvasRenderingContext2D::direction()
+%{
+	return JS_NewString(ctx, "ltr");
+%}
+
+setter CanvasRenderingContext2D::direction()
+%{
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::lineCap()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->line_cap);
+%}
+
+setter CanvasRenderingContext2D::lineCap()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	if (strcmp(s, "butt") == 0 || strcmp(s, "round") == 0 ||
+	    strcmp(s, "square") == 0) {
+		snprintf(c2d_top(priv->draw)->line_cap,
+			 sizeof(c2d_top(priv->draw)->line_cap), "%s", s);
+	}
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::lineJoin()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->line_join);
+%}
+
+setter CanvasRenderingContext2D::lineJoin()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	if (strcmp(s, "miter") == 0 || strcmp(s, "round") == 0 ||
+	    strcmp(s, "bevel") == 0) {
+		snprintf(c2d_top(priv->draw)->line_join,
+			 sizeof(c2d_top(priv->draw)->line_join), "%s", s);
+	}
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::miterLimit()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewFloat64(ctx, c2d_top(priv->draw)->miter_limit);
+%}
+
+setter CanvasRenderingContext2D::miterLimit()
+%{
+	double v = c2d_num(ctx, val);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	if (v > 0) c2d_top(priv->draw)->miter_limit = v;
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::lineDashOffset()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewFloat64(ctx, c2d_top(priv->draw)->line_dash_offset);
+%}
+
+setter CanvasRenderingContext2D::lineDashOffset()
+%{
+	double v = c2d_num(ctx, val);
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (priv->draw == NULL || !isfinite(v)) return JS_UNDEFINED;
+	c2d_top(priv->draw)->line_dash_offset = v;
+	return JS_UNDEFINED;
+%}
+
+/* globalAlpha is stored and reported but not yet applied by the rasteriser;
+ * the fill and stroke colours carry their own alpha, which is where every
+ * translucent canvas in practice puts it.  Storing it still matters: reading
+ * back undefined broke the save/restore pattern above, and `ctx.globalAlpha
+ * = 1 - t` in a fade loop reads its own value back on the next frame. */
+getter CanvasRenderingContext2D::globalAlpha()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewFloat64(ctx, c2d_top(priv->draw)->global_alpha);
+%}
+
+setter CanvasRenderingContext2D::globalAlpha()
+%{
+	double v = c2d_num(ctx, val);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	if (v >= 0.0 && v <= 1.0) c2d_top(priv->draw)->global_alpha = v;
+	return JS_UNDEFINED;
+%}
+
+/* measureText().
+ *
+ * Measurement goes through the front end's own width call -- the same one
+ * the layout engine uses -- so a canvas measurement and a laid-out one agree.
+ * That is what the callers need it for: sizing a canvas to fit a label,
+ * truncating with an ellipsis, or positioning DOM over drawn text.
+ *
+ * The result is a TextMetrics. Its box fields are derived from the font
+ * size rather than measured per glyph: this port has no per-glyph extents to
+ * report, and the alternative was to leave them undefined.
+ */
+method CanvasRenderingContext2D::measureText()
+%{
+	size_t len = 0;
+	NSQ_CSTR(text_c) = nsq_cstr(ctx, argv[0]);
+	const char *text = text_c.s;
+	plot_font_style_t fstyle;
+	c2d_gstate *g;
+	int width = 0;
+	double ascent, descent;
+
+	if (text == NULL)
+		return JS_EXCEPTION;
+	len = text_c.len;
+
+	if (priv->draw == NULL || text == NULL) {
+		return JS_UNDEFINED;
+	}
+	g = c2d_top(priv->draw);
+	c2d_font_style(g, &fstyle);
+
+	if (len > 0 &&
+	    guit->layout->width(&fstyle, text, len, &width) != NSERROR_OK) {
+		width = 0;
+	}
+
+	/* Typical proportions for a Latin face; the front end exposes no
+	 * per-font metrics to this layer. */
+	ascent = g->font_px * 0.8;
+	descent = g->font_px * 0.2;
+
+	{
+		JSValue m = nsq_text_metrics___new(ctx);
+		text_metrics_private_t *tm;
+
+		if (JS_IsException(m)) return m;
+		tm = nsq_unwrap(m, NSQ_CLASS_TEXT_METRICS);
+		tm->width = width;
+		tm->ascent = ascent;
+		tm->descent = descent;
+		return m;
+	}
+%}
+
+method CanvasRenderingContext2D::save()
+%{
+	c2d_draw *d = priv->draw;
+	if (d == NULL) return JS_UNDEFINED;
+	if (d->sp + 1 < C2D_STACK_MAX) {
+		d->st[d->sp + 1] = d->st[d->sp];
+		d->sp++;
+	}
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::restore()
+%{
+	c2d_draw *d = priv->draw;
+	if (d == NULL) return JS_UNDEFINED;
+	if (d->sp > 0)
+		d->sp--;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::translate()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_gstate *g;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	g->e += g->a * x + g->c * y;
+	g->f += g->b * x + g->d * y;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::scale()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_gstate *g;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	g->a *= x; g->b *= x;
+	g->c *= y; g->d *= y;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::rotate()
+%{
+	double t = c2d_num(ctx, argv[0]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	double cs = cos(t), sn = sin(t);
+	c2d_gstate *g;
+	double a, b, c, d;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	a = g->a * cs + g->c * sn;
+	b = g->b * cs + g->d * sn;
+	c = g->a * -sn + g->c * cs;
+	d = g->b * -sn + g->d * cs;
+	g->a = a; g->b = b; g->c = c; g->d = d;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::beginPath()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	priv->draw->pn = 0;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::closePath()
+%{
+	c2d_draw *d = priv->draw;
+	size_t i, start = 0;
+	if (d == NULL || d->pn == 0) return JS_UNDEFINED;
+	for (i = 0; i < d->pn; i++)
+		if (d->pop[i] == 0)
+			start = i;
+	c2d_path_push(d, d->px[start], d->py[start], 1);
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::moveTo()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	double dx, dy;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	c2d_xform(c2d_top(priv->draw), x, y, &dx, &dy);
+	c2d_path_push(priv->draw, dx, dy, 0);
+	priv->draw->cur_x = x;
+	priv->draw->cur_y = y;
+	priv->draw->has_cur = true;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::lineTo()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	double dx, dy;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	c2d_xform(c2d_top(priv->draw), x, y, &dx, &dy);
+	c2d_path_push(priv->draw, dx, dy, priv->draw->pn == 0 ? 0 : 1);
+	priv->draw->cur_x = x;
+	priv->draw->cur_y = y;
+	priv->draw->has_cur = true;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::rect()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	double w = c2d_num(ctx, argv[2]);
+	double h = c2d_num(ctx, argv[3]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	double dx, dy;
+	c2d_gstate *g;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	c2d_xform(g, x, y, &dx, &dy);
+	c2d_path_push(priv->draw, dx, dy, 0);
+	c2d_xform(g, x + w, y, &dx, &dy);
+	c2d_path_push(priv->draw, dx, dy, 1);
+	c2d_xform(g, x + w, y + h, &dx, &dy);
+	c2d_path_push(priv->draw, dx, dy, 1);
+	c2d_xform(g, x, y + h, &dx, &dy);
+	c2d_path_push(priv->draw, dx, dy, 1);
+	c2d_xform(g, x, y, &dx, &dy);
+	c2d_path_push(priv->draw, dx, dy, 1);
+	priv->draw->cur_x = x;
+	priv->draw->cur_y = y;
+	priv->draw->has_cur = true;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::arc()
+%{
+	double cx = c2d_num(ctx, argv[0]);
+	double cy = c2d_num(ctx, argv[1]);
+	double r = c2d_num(ctx, argv[2]);
+	double a0 = c2d_num(ctx, argv[3]);
+	double a1 = c2d_num(ctx, argv[4]);
+	bool acw = argc > 5 ? (JS_ToBool(ctx, argv[5]) == 1) : false;
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	double span, step, t;
+	int segs, i;
+	c2d_gstate *g;
+	if (priv->draw == NULL || r < 0) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	span = a1 - a0;
+	if (!acw) {
+		while (span < 0) span += 2 * M_PI;
+		if (span > 2 * M_PI) span = 2 * M_PI;
+	} else {
+		while (span > 0) span -= 2 * M_PI;
+		if (span < -2 * M_PI) span = -2 * M_PI;
+	}
+	segs = (int)(fabs(span) * (r > 64 ? 32 : (r > 16 ? 24 : 12)) / M_PI);
+	if (segs < 2) segs = 2;
+	if (segs > 128) segs = 128;
+	step = span / segs;
+	for (i = 0, t = a0; i <= segs; i++, t += step) {
+		double dx, dy;
+		c2d_xform(g, cx + r * cos(t), cy + r * sin(t), &dx, &dy);
+		c2d_path_push(priv->draw, dx, dy,
+			      (priv->draw->pn == 0 && i == 0) ? 0 : 1);
+	}
+	priv->draw->cur_x = cx + r * cos(a0 + span);
+	priv->draw->cur_y = cy + r * sin(a0 + span);
+	priv->draw->has_cur = true;
+	return JS_UNDEFINED;
+%}
+
+/* ---- curves -------------------------------------------------------------
+ *
+ * The path is stored already flattened into device-space line segments (see
+ * c2d_path_push), so a curve is flattened in user space and pushed the same
+ * way arc() is.  None of these existed, which is why every rounded card,
+ * every donut chart and every signature pad drew a path with the curves
+ * simply missing -- the segments between them still drew, so the result was
+ * a polygon with holes rather than nothing, which reads as a rendering bug
+ * rather than a missing method.
+ */
+method CanvasRenderingContext2D::drawImage()
+%{
+	struct bitmap *src;
+	int sw = 0, sh = 0;
+	double sx, sy, ssw, ssh, dx, dy, dw, dh;
+	c2d_gstate *g;
+	double det, ia, ib, ic, id, ie, iff;
+	double cx[4], cy[4];
+	int bx0, by0, bx1, by1, x, y, i;
+	uint8_t *dst, *sbuf;
+	size_t dstride, sstride;
+
+	if (priv->draw == NULL || priv->bitmap == NULL) return JS_UNDEFINED;
+
+	src = c2d_source_bitmap(argv[0], &sw, &sh);
+#if C2D_PROF
+	{
+		static int budget = 1400;
+
+		if (src == NULL && budget > 0) {
+			char b[320], who[64];
+
+			budget--;
+			c2d_src_desc(argv[0], who, sizeof(who));
+			snprintf(b, sizeof(b),
+				 "C2DIMG nosrc %s why=[%s] cv=%dx%d\n",
+				 who, c2d_src_why,
+				 priv->width, priv->height);
+			nsk_log(b);
+		}
+	}
+#endif
+	if (src == NULL || sw <= 0 || sh <= 0) return JS_UNDEFINED;
+
+	/* The three argument forms: (img, dx, dy),
+	 * (img, dx, dy, dw, dh) and (img, sx, sy, sw, sh, dx, dy, dw, dh). */
+	if (argc >= 9) {
+		sx = c2d_num(ctx, argv[1]);
+		sy = c2d_num(ctx, argv[2]);
+		ssw = c2d_num(ctx, argv[3]);
+		ssh = c2d_num(ctx, argv[4]);
+		dx = c2d_num(ctx, argv[5]);
+		dy = c2d_num(ctx, argv[6]);
+		dw = c2d_num(ctx, argv[7]);
+		dh = c2d_num(ctx, argv[8]);
+	} else if (argc >= 5) {
+		sx = 0; sy = 0; ssw = sw; ssh = sh;
+		dx = c2d_num(ctx, argv[1]);
+		dy = c2d_num(ctx, argv[2]);
+		dw = c2d_num(ctx, argv[3]);
+		dh = c2d_num(ctx, argv[4]);
+	} else if (argc >= 3) {
+		sx = 0; sy = 0; ssw = sw; ssh = sh;
+		dx = c2d_num(ctx, argv[1]);
+		dy = c2d_num(ctx, argv[2]);
+		dw = sw; dh = sh;
+	} else {
+		return JS_UNDEFINED;
+	}
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (ssw == 0 || ssh == 0 || dw == 0 || dh == 0) return JS_UNDEFINED;
+
+	g = c2d_top(priv->draw);
+	det = g->a * g->d - g->b * g->c;
+	if (det == 0.0) return JS_UNDEFINED;
+
+	/* Inverse of the current transform, so a device pixel can be mapped
+	 * back to user space and from there into the source. */
+	ia = g->d / det;
+	ib = -g->b / det;
+	ic = -g->c / det;
+	id = g->a / det;
+	ie = (g->c * g->f - g->d * g->e) / det;
+	iff = (g->b * g->e - g->a * g->f) / det;
+
+	c2d_xform(g, dx, dy, &cx[0], &cy[0]);
+	c2d_xform(g, dx + dw, dy, &cx[1], &cy[1]);
+	c2d_xform(g, dx + dw, dy + dh, &cx[2], &cy[2]);
+	c2d_xform(g, dx, dy + dh, &cx[3], &cy[3]);
+
+	bx0 = bx1 = (int)floor(cx[0]);
+	by0 = by1 = (int)floor(cy[0]);
+	for (i = 1; i < 4; i++) {
+		if (cx[i] < bx0) bx0 = (int)floor(cx[i]);
+		if (cx[i] > bx1) bx1 = (int)ceil(cx[i]);
+		if (cy[i] < by0) by0 = (int)floor(cy[i]);
+		if (cy[i] > by1) by1 = (int)ceil(cy[i]);
+	}
+	if (bx0 < 0) bx0 = 0;
+	if (by0 < 0) by0 = 0;
+	if (bx1 > priv->width) bx1 = priv->width;
+	if (by1 > priv->height) by1 = priv->height;
+	if (bx0 >= bx1 || by0 >= by1) return JS_UNDEFINED;
+
+	/* An SVG source came in as a raster taken at the picture's INTRINSIC
+	 * size, and sampling that down to the destination throws away
+	 * whatever does not land on a source pixel centre. web.telegram.org/k
+	 * is where it shows: its chat wallpaper is a 1440x2960 doodle drawing
+	 * tiled into ~330px squares, so four source pixels in five were
+	 * dropped and the outlines came back broken and crawling. Take
+	 * another raster at the size it is actually going to appear -- which
+	 * is what a resolution-independent picture is for, costs less than
+	 * the intrinsic raster whenever the image is shrinking, and is cached
+	 * by the content for the next frame. */
+	if (c2d_src_svg != NULL && ssw != 0.0 && ssh != 0.0) {
+		double ex = cx[1] - cx[0], ey = cy[1] - cy[0];
+		double fx = cx[3] - cx[0], fy = cy[3] - cy[0];
+		double devw = sqrt(ex * ex + ey * ey);
+		double devh = sqrt(fx * fx + fy * fy);
+		double wantw = devw * ((double) sw / fabs(ssw));
+		double wanth = devh * ((double) sh / fabs(ssh));
+		int rw = (int) (wantw + 0.5);
+		int rh = (int) (wanth + 0.5);
+
+		if (rw >= 1 && rh >= 1 && rw <= 8192 && rh <= 8192 &&
+		    (rw != sw || rh != sh)) {
+			struct content *sc =
+				hlcache_handle_get_content(c2d_src_svg);
+			struct bitmap *rb = svg_get_raster(sc, rw, rh);
+
+			if (rb != NULL) {
+				double kx = (double) rw / (double) sw;
+				double ky = (double) rh / (double) sh;
+
+				sx *= kx; ssw *= kx;
+				sy *= ky; ssh *= ky;
+				src = rb;
+				sw = rw;
+				sh = rh;
+			} else {
+				/* svg_get_raster() frees the raster it holds
+				 * BEFORE it tries to make the new one, so a
+				 * failure here (an allocation that did not
+				 * come back) has already taken the bitmap
+				 * this function was handed: `src` is a
+				 * dangling pointer, not a usable fallback.
+				 * Ask for the intrinsic size again to get a
+				 * live one, and if even that fails there is
+				 * nothing left to draw from. */
+				src = svg_get_raster(sc, sw, sh);
+				if (src == NULL) {
+					return JS_UNDEFINED;
+				}
+			}
+		}
+	}
+
+	dst = guit->bitmap->get_buffer(priv->bitmap);
+	sbuf = guit->bitmap->get_buffer(src);
+	if (dst == NULL || sbuf == NULL) return JS_UNDEFINED;
+	(void) dst; (void) sbuf; (void) dstride; (void) sstride;
+	(void) ia; (void) ib; (void) ic; (void) id; (void) ie; (void) iff;
+	(void) x; (void) y;
+
+#if C2D_PROF
+	c2d_blit_written = 0;
+#endif
+	c2d_blit(priv, src, sw, sh, sx, sy, ssw, ssh, dx, dy, dw, dh);
+#if C2D_PROF
+	{
+		static int budget = 1400;
+
+		/* One-shot: dump the pixels of a settled 256x256 canvas
+		 * source. Every indirect measure so far (a centre pixel, a
+		 * 16x16 distinct-colour count, which op last touched it)
+		 * says "cream wash", and the next question -- is it truly
+		 * uniform, or is there faint content -- is only answerable
+		 * by looking at the bitmap itself. */
+		if (sw == 256 && sh == 256) {
+			static int seen, done;
+
+			if (!done && ++seen > 300) {
+				const uint8_t *sp =
+					guit->bitmap->get_buffer(src);
+				size_t sst = guit->bitmap->get_rowstride(src);
+
+				done = 1;
+				if (sp != NULL) {
+					FILE *f = fopen("/hd0/1/tile.raw", "wb");
+
+					if (f != NULL) {
+						int r;
+
+						for (r = 0; r < 256; r++)
+							fwrite(sp + (size_t) r * sst,
+							       1, 256 * 4, f);
+						fclose(f);
+					}
+					{
+						char b[100];
+
+						snprintf(b, sizeof(b),
+							 "C2DDUMP bm=%p stride=%u written\n",
+							 (void *) src,
+							 (unsigned) sst);
+						nsk_log(b);
+					}
+				}
+			}
+		}
+
+		/* Tally every tile-sized blit for the per-frame line above:
+		 * how many ran, how many had a source with four identical
+		 * sample points (a placeholder wash rather than a picture),
+		 * and how many landed nothing at all. */
+		if (sw >= 200 && sh >= 200) {
+			const uint8_t *sp = guit->bitmap->get_buffer(src);
+			size_t sst = guit->bitmap->get_rowstride(src);
+
+			c2d_fr_tiles++;
+			c2d_fr_wrote += c2d_blit_written;
+			if (c2d_blit_written == 0)
+				c2d_fr_blank++;
+			if (sp != NULL) {
+				/* Four samples was not an honest test: a
+				 * quarter-grid on a map tile lands on the
+				 * background more often than not, so a
+				 * perfectly good tile counted as a wash.
+				 * Walk a 16x16 grid and count how many
+				 * distinct colours it finds -- a placeholder
+				 * fill has one, a drawn tile has dozens. */
+				uint32_t seen[24];
+				int nseen = 0, ix, iy;
+
+				for (iy = 0; iy < 16; iy++) {
+					for (ix = 0; ix < 16; ix++) {
+						int px = ix * sw / 16;
+						int py = iy * sh / 16;
+						const uint8_t *q = sp +
+						  (size_t) py * sst +
+						  (size_t) px * 4;
+						uint32_t v =
+						  ((uint32_t) q[0] << 24) |
+						  ((uint32_t) q[1] << 16) |
+						  ((uint32_t) q[2] << 8) | q[3];
+						int j;
+
+						for (j = 0; j < nseen; j++)
+							if (seen[j] == v)
+								break;
+						if (j == nseen &&
+						    nseen < (int)(sizeof(seen) /
+								  sizeof(seen[0])))
+							seen[nseen++] = v;
+					}
+					if (nseen >= 4)
+						break;
+				}
+				if (nseen < 4)
+					c2d_fr_flat++;
+			}
+		}
+
+		/* Labels come through here in their thousands -- a glyph
+		 * atlas (an <img> ~1700x33) into a label-sized canvas -- and
+		 * would eat the whole budget. Only tile-shaped sources are
+		 * interesting: a 256x256 anything, or another canvas. */
+		if (budget > 0 && (sw >= 200 && sh >= 200)) {
+			char b[256], who[64];
+			int srckind;
+			unsigned long srccount;
+
+			c2d_last_op((void *) src, &srckind, &srccount);
+			const uint8_t *sp = guit->bitmap->get_buffer(src);
+			size_t sst = guit->bitmap->get_rowstride(src);
+			unsigned mid = 0;
+			c2d_gstate *gg = c2d_top(priv->draw);
+
+			budget--;
+			c2d_src_desc(argv[0], who, sizeof(who));
+			if (sp != NULL) {
+				const uint8_t *p = sp +
+					(size_t)(sh / 2) * sst +
+					(size_t)(sw / 2) * 4;
+				mid = ((unsigned)p[0] << 24) |
+				      ((unsigned)p[1] << 16) |
+				      ((unsigned)p[2] << 8) | p[3];
+			}
+			snprintf(b, sizeof(b),
+				 "C2DIMG %s s=%dx%d op=%d src=(%d,%d,%d,%d) "
+				 "d=(%d,%d,%d,%d) xf=(%d,%d,%d,%d) "
+				 "ga=%d clip=%d mid=%08x cv=%dx%d "
+				 "node=%p bm=%p srcbm=%p comp=%.20s srcop=%d/%lu wrote=%lu\n",
+				 who, sw, sh,
+				 (int) guit->bitmap->get_opaque(src),
+				 (int) sx, (int) sy, (int) ssw, (int) ssh,
+				 (int) dx, (int) dy, (int) dw, (int) dh,
+				 (int) (gg->a * 100), (int) (gg->d * 100),
+				 (int) gg->e, (int) gg->f,
+				 (int) (gg->global_alpha * 100),
+				 (int) gg->clip_on, mid,
+				 priv->width, priv->height,
+				 (void *) priv->canvas, (void *) priv->bitmap,
+				 (void *) src, gg->composite,
+				 srckind, srccount,
+				 (unsigned long) c2d_blit_written);
+			nsk_log(b);
+		}
+	}
+#endif
+
+	c2d_dirty(priv);
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::quadraticCurveTo()
+%{
+	double cpx = c2d_num(ctx, argv[0]);
+	double cpy = c2d_num(ctx, argv[1]);
+	double x = c2d_num(ctx, argv[2]);
+	double y = c2d_num(ctx, argv[3]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+	double ux[3], uy[3];
+	int segs, i;
+
+	if (d == NULL) return JS_UNDEFINED;
+	g = c2d_top(d);
+	if (!d->has_cur) {
+		d->cur_x = cpx;
+		d->cur_y = cpy;
+		d->has_cur = true;
+	}
+	c2d_ensure_start(d, g);
+
+	ux[0] = d->cur_x; uy[0] = d->cur_y;
+	ux[1] = cpx;      uy[1] = cpy;
+	ux[2] = x;        uy[2] = y;
+	segs = c2d_curve_segments(g, ux, uy, 3);
+
+	for (i = 1; i <= segs; i++) {
+		double t = (double)i / segs, mt = 1.0 - t;
+		double bx = mt * mt * ux[0] + 2 * mt * t * ux[1] + t * t * ux[2];
+		double by = mt * mt * uy[0] + 2 * mt * t * uy[1] + t * t * uy[2];
+
+		c2d_line_to_user(d, g, bx, by);
+	}
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::bezierCurveTo()
+%{
+	double x1 = c2d_num(ctx, argv[0]), y1 = c2d_num(ctx, argv[1]);
+	double x2 = c2d_num(ctx, argv[2]), y2 = c2d_num(ctx, argv[3]);
+	double x = c2d_num(ctx, argv[4]), y = c2d_num(ctx, argv[5]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+	double ux[4], uy[4];
+	int segs, i;
+
+	if (d == NULL) return JS_UNDEFINED;
+	g = c2d_top(d);
+	if (!d->has_cur) {
+		d->cur_x = x1;
+		d->cur_y = y1;
+		d->has_cur = true;
+	}
+	c2d_ensure_start(d, g);
+
+	ux[0] = d->cur_x; uy[0] = d->cur_y;
+	ux[1] = x1;       uy[1] = y1;
+	ux[2] = x2;       uy[2] = y2;
+	ux[3] = x;        uy[3] = y;
+	segs = c2d_curve_segments(g, ux, uy, 4);
+
+	for (i = 1; i <= segs; i++) {
+		double t = (double)i / segs, mt = 1.0 - t;
+		double a = mt * mt * mt, b = 3 * mt * mt * t;
+		double c = 3 * mt * t * t, e = t * t * t;
+
+		c2d_line_to_user(d, g,
+			a * ux[0] + b * ux[1] + c * ux[2] + e * ux[3],
+			a * uy[0] + b * uy[1] + c * uy[2] + e * uy[3]);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* arcTo() is the rounded-corner primitive: the arc of radius r tangent to
+ * both the line from the current point to (x1,y1) and the line from (x1,y1)
+ * to (x2,y2).  Degenerate inputs -- zero radius, or three collinear points
+ * -- are specified to draw a straight line to (x1,y1). */
+method CanvasRenderingContext2D::arcTo()
+%{
+	double x1 = c2d_num(ctx, argv[0]), y1 = c2d_num(ctx, argv[1]);
+	double x2 = c2d_num(ctx, argv[2]), y2 = c2d_num(ctx, argv[3]);
+	double r = c2d_num(ctx, argv[4]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+	double x0, y0;
+	double v0x, v0y, v1x, v1y, l0, l1, cosang, ang, tanlen, dist;
+	double t0x, t0y, t1x, t1y, cx, cy, a0, a1, span, step;
+	double cross;
+	int segs, i;
+
+	if (d == NULL || r < 0) return JS_UNDEFINED;
+	g = c2d_top(d);
+	if (!d->has_cur) {
+		d->cur_x = x1;
+		d->cur_y = y1;
+		d->has_cur = true;
+		c2d_ensure_start(d, g);
+		return JS_UNDEFINED;
+	}
+	c2d_ensure_start(d, g);
+
+	x0 = d->cur_x;
+	y0 = d->cur_y;
+
+	v0x = x0 - x1; v0y = y0 - y1;
+	v1x = x2 - x1; v1y = y2 - y1;
+	l0 = sqrt(v0x * v0x + v0y * v0y);
+	l1 = sqrt(v1x * v1x + v1y * v1y);
+
+	if (r == 0.0 || l0 == 0.0 || l1 == 0.0) {
+		c2d_line_to_user(d, g, x1, y1);
+		return JS_UNDEFINED;
+	}
+
+	v0x /= l0; v0y /= l0;
+	v1x /= l1; v1y /= l1;
+
+	cosang = v0x * v1x + v0y * v1y;
+	if (cosang > 1.0) cosang = 1.0;
+	if (cosang < -1.0) cosang = -1.0;
+	cross = v0x * v1y - v0y * v1x;
+	if (fabs(cross) < 1e-9) {
+		/* Collinear: no arc fits. */
+		c2d_line_to_user(d, g, x1, y1);
+		return JS_UNDEFINED;
+	}
+
+	ang = acos(cosang);
+	tanlen = r / tan(ang / 2.0);
+	dist = sqrt(r * r + tanlen * tanlen);
+
+	t0x = x1 + v0x * tanlen; t0y = y1 + v0y * tanlen;
+	t1x = x1 + v1x * tanlen; t1y = y1 + v1y * tanlen;
+
+	/* The centre lies along the angle bisector, `dist` from the corner. */
+	{
+		double bx = v0x + v1x, by = v0y + v1y;
+		double bl = sqrt(bx * bx + by * by);
+
+		if (bl == 0.0) {
+			c2d_line_to_user(d, g, x1, y1);
+			return JS_UNDEFINED;
+		}
+		cx = x1 + (bx / bl) * dist;
+		cy = y1 + (by / bl) * dist;
+	}
+
+	c2d_line_to_user(d, g, t0x, t0y);
+
+	a0 = atan2(t0y - cy, t0x - cx);
+	a1 = atan2(t1y - cy, t1x - cx);
+	span = a1 - a0;
+	while (span > M_PI) span -= 2 * M_PI;
+	while (span < -M_PI) span += 2 * M_PI;
+
+	segs = (int)(fabs(span) * (r > 64 ? 32 : (r > 16 ? 24 : 12)) / M_PI);
+	if (segs < 2) segs = 2;
+	if (segs > 128) segs = 128;
+	step = span / segs;
+
+	for (i = 1; i <= segs; i++) {
+		double t = a0 + step * i;
+
+		c2d_line_to_user(d, g, cx + r * cos(t), cy + r * sin(t));
+	}
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::ellipse()
+%{
+	double cx = c2d_num(ctx, argv[0]), cy = c2d_num(ctx, argv[1]);
+	double rx = c2d_num(ctx, argv[2]), ry = c2d_num(ctx, argv[3]);
+	double rot = c2d_num(ctx, argv[4]);
+	double a0 = c2d_num(ctx, argv[5]), a1 = c2d_num(ctx, argv[6]);
+	bool acw = argc > 7 ? (JS_ToBool(ctx, argv[7]) == 1) : false;
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+	double span, step, cr, sr;
+	int segs, i;
+
+	if (d == NULL || rx < 0 || ry < 0) return JS_UNDEFINED;
+	g = c2d_top(d);
+
+	span = a1 - a0;
+	if (!acw) {
+		while (span < 0) span += 2 * M_PI;
+		if (span > 2 * M_PI) span = 2 * M_PI;
+	} else {
+		while (span > 0) span -= 2 * M_PI;
+		if (span < -2 * M_PI) span = -2 * M_PI;
+	}
+
+	{
+		double rmax = rx > ry ? rx : ry;
+
+		segs = (int)(fabs(span) *
+			     (rmax > 64 ? 32 : (rmax > 16 ? 24 : 12)) / M_PI);
+	}
+	if (segs < 2) segs = 2;
+	if (segs > 128) segs = 128;
+	step = span / segs;
+	cr = cos(rot);
+	sr = sin(rot);
+
+	for (i = 0; i <= segs; i++) {
+		double t = a0 + step * i;
+		double ex = rx * cos(t), ey = ry * sin(t);
+		double px = cx + ex * cr - ey * sr;
+		double py = cy + ex * sr + ey * cr;
+		double dx, dy;
+
+		c2d_xform(g, px, py, &dx, &dy);
+		c2d_path_push(d, dx, dy, (d->pn == 0 && i == 0) ? 0 : 1);
+		d->cur_x = px;
+		d->cur_y = py;
+		d->has_cur = true;
+	}
+	return JS_UNDEFINED;
+%}
+
+/* ---- transforms ---------------------------------------------------------
+ *
+ * translate/scale/rotate were here; the three that compose or replace the
+ * matrix outright were not.  setTransform() in particular is how a redraw
+ * loop resets to a known state -- without it every frame's transform
+ * accumulated on the last one and the drawing walked off the canvas.
+ */
+method CanvasRenderingContext2D::transform()
+%{
+	double a = c2d_num(ctx, argv[0]), b = c2d_num(ctx, argv[1]);
+	double c = c2d_num(ctx, argv[2]), dd = c2d_num(ctx, argv[3]);
+	double e = c2d_num(ctx, argv[4]), f = c2d_num(ctx, argv[5]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_gstate *g;
+	double na, nb, nc, nd, ne, nf;
+
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+
+	na = g->a * a + g->c * b;
+	nb = g->b * a + g->d * b;
+	nc = g->a * c + g->c * dd;
+	nd = g->b * c + g->d * dd;
+	ne = g->a * e + g->c * f + g->e;
+	nf = g->b * e + g->d * f + g->f;
+
+	g->a = na; g->b = nb; g->c = nc; g->d = nd; g->e = ne; g->f = nf;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::setTransform()
+%{
+	c2d_gstate *g;
+
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+
+	g->a = c2d_num(ctx, argv[0]);
+	g->b = c2d_num(ctx, argv[1]);
+	g->c = c2d_num(ctx, argv[2]);
+	g->d = c2d_num(ctx, argv[3]);
+	g->e = c2d_num(ctx, argv[4]);
+	g->f = c2d_num(ctx, argv[5]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::resetTransform()
+%{
+	c2d_gstate *g;
+
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+
+	g->a = 1; g->b = 0; g->c = 0; g->d = 1; g->e = 0; g->f = 0;
+	return JS_UNDEFINED;
+%}
+
+/* ---- hit testing --------------------------------------------------------
+ *
+ * isPointInPath() against the flattened path, by the even-odd rule the
+ * rasteriser already fills with.  Charts use it for tooltips: with it
+ * undefined -- which is falsy -- nothing was ever under the pointer.
+ */
+method CanvasRenderingContext2D::isPointInPath()
+%{
+	double px = c2d_num(ctx, argv[0]);
+	double py = c2d_num(ctx, argv[1]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+	double dx, dy;
+	size_t i, start = 0;
+	bool inside = false;
+
+	if (d == NULL || d->pn < 3) {
+		return JS_NewBool(ctx, false);
+	}
+	g = c2d_top(d);
+	c2d_xform(g, px, py, &dx, &dy);
+
+	/* Crossing count, per subpath, each treated as implicitly closed. */
+	for (i = 0; i < d->pn; i++) {
+		size_t j;
+
+		if (d->pop[i] == 0) {
+			start = i;
+		}
+		/* j is the previous vertex in this subpath; for the first
+		 * vertex that is the subpath's last, which closes it. */
+		if (i == start) {
+			size_t k = i + 1;
+
+			while (k < d->pn && d->pop[k] != 0) {
+				k++;
+			}
+			j = k - 1;
+		} else {
+			j = i - 1;
+		}
+
+		if ((d->py[i] > dy) != (d->py[j] > dy) &&
+		    dx < (d->px[j] - d->px[i]) * (dy - d->py[i]) /
+			 (d->py[j] - d->py[i]) + d->px[i]) {
+			inside = !inside;
+		}
+	}
+
+	return JS_NewBool(ctx, inside);
+%}
+
+/* ---- line dash ----------------------------------------------------------
+ *
+ * Stored and reported but not yet drawn: libnsfb's plotters paint a dash
+ * pattern solid, and the canvas rasteriser here strokes its own segments.
+ * getLineDash() returning undefined broke the read-modify-write callers do
+ * -- save the pattern, clear it, draw, put it back -- on the very first
+ * line.
+ */
+method CanvasRenderingContext2D::setLineDash()
+%{
+	/* sequence<unrestricted double>: any iterable, but in practice an
+	 * array, so read it as an array-like. A negative or non-finite entry
+	 * makes the whole call a no-op; an odd count is doubled. */
+	double seg[C2D_DASH_MAX];
+	c2d_gstate *g;
+	int64_t n = 0;
+	uint32_t i, m;
+
+	if (!JS_IsObject(argv[0])) {
+		return JS_ThrowTypeError(ctx, "setLineDash: expected a "
+					 "sequence");
+	}
+	if (JS_GetLength(ctx, argv[0], &n) < 0) return JS_EXCEPTION;
+	m = (n > C2D_DASH_MAX) ? C2D_DASH_MAX : (uint32_t)(n < 0 ? 0 : n);
+	for (i = 0; i < m; i++) {
+		JSValue e = JS_GetPropertyUint32(ctx, argv[0], i);
+		int r = JS_ToFloat64(ctx, &seg[i], e);
+
+		JS_FreeValue(ctx, e);
+		if (r < 0) return JS_EXCEPTION;
+		if (!isfinite(seg[i]) || seg[i] < 0) return JS_UNDEFINED;
+	}
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	for (i = 0; i < m; i++) {
+		g->dash[i] = seg[i];
+	}
+	if ((m & 1) && m * 2 <= C2D_DASH_MAX) {
+		for (i = 0; i < m; i++) {
+			g->dash[m + i] = seg[i];
+		}
+		m *= 2;
+	}
+	g->ndash = (int)m;
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::getLineDash()
+%{
+	JSValue arr = JS_NewArray(ctx);
+	c2d_gstate *g;
+	int i;
+
+	if (JS_IsException(arr) || priv->draw == NULL) return arr;
+	g = c2d_top(priv->draw);
+	for (i = 0; i < g->ndash; i++) {
+		JS_SetPropertyUint32(ctx, arr, (uint32_t)i,
+				     JS_NewFloat64(ctx, g->dash[i]));
+	}
+	return arr;
+%}
+
+/* ---- remaining paint state ---------------------------------------------
+ *
+ * Stored and reported, not yet applied -- see the note on the gstate fields.
+ * The value surviving a round trip is the half that callers depend on.
+ */
+getter CanvasRenderingContext2D::globalCompositeOperation()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->composite);
+%}
+
+setter CanvasRenderingContext2D::globalCompositeOperation()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	snprintf(c2d_top(priv->draw)->composite,
+		 sizeof(c2d_top(priv->draw)->composite), "%s", s);
+	c2d_top(priv->draw)->comp_op = c2d_op_from_name(s);
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::imageSmoothingEnabled()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewBool(ctx, c2d_top(priv->draw)->smoothing);
+%}
+
+setter CanvasRenderingContext2D::imageSmoothingEnabled()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	c2d_top(priv->draw)->smoothing = (JS_ToBool(ctx, val) == 1);
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::imageSmoothingQuality()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->smoothing_quality);
+%}
+
+setter CanvasRenderingContext2D::imageSmoothingQuality()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	if (strcmp(s, "low") == 0 || strcmp(s, "medium") == 0 ||
+	    strcmp(s, "high") == 0) {
+		snprintf(c2d_top(priv->draw)->smoothing_quality,
+			 sizeof(c2d_top(priv->draw)->smoothing_quality),
+			 "%s", s);
+	}
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::shadowBlur()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewFloat64(ctx, c2d_top(priv->draw)->shadow_blur);
+%}
+
+setter CanvasRenderingContext2D::shadowBlur()
+%{
+	double v = c2d_num(ctx, val);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	if (v >= 0) c2d_top(priv->draw)->shadow_blur = v;
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::shadowOffsetX()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewFloat64(ctx, c2d_top(priv->draw)->shadow_offset_x);
+%}
+
+setter CanvasRenderingContext2D::shadowOffsetX()
+%{
+	double v = c2d_num(ctx, val);
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (priv->draw == NULL || !isfinite(v)) return JS_UNDEFINED;
+	c2d_top(priv->draw)->shadow_offset_x = v;
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::shadowOffsetY()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewFloat64(ctx, c2d_top(priv->draw)->shadow_offset_y);
+%}
+
+setter CanvasRenderingContext2D::shadowOffsetY()
+%{
+	double v = c2d_num(ctx, val);
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (priv->draw == NULL || !isfinite(v)) return JS_UNDEFINED;
+	c2d_top(priv->draw)->shadow_offset_y = v;
+	return JS_UNDEFINED;
+%}
+
+getter CanvasRenderingContext2D::shadowColor()
+%{
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	return JS_NewString(ctx, c2d_top(priv->draw)->shadow_color);
+%}
+
+setter CanvasRenderingContext2D::shadowColor()
+%{
+	NSQ_CSTR(s_c) = nsq_cstr(ctx, val);
+	const char *s = s_c.s;
+	c2d_color ignored;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->draw == NULL || s == NULL) return JS_UNDEFINED;
+	/* An unparseable colour is specified to be ignored, not stored. */
+	if (c2d_parse_color(s, &ignored)) {
+		snprintf(c2d_top(priv->draw)->shadow_color,
+			 sizeof(c2d_top(priv->draw)->shadow_color), "%s", s);
+	}
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::fill()
+%{
+	c2d_draw *d = priv->draw;
+#if C2D_PROF
+	uint64_t t0, t1, t2;
+#endif
+	if (d == NULL || d->pn < 3) return JS_UNDEFINED;
+#if C2D_PROF
+	t0 = nsk_mono_ns();
+#endif
+	c2d_fill_points(priv, d->px, d->py, d->pop, d->pn,
+			c2d_top(d)->fill, d->fill_is_grad);
+#if C2D_PROF
+	t1 = nsk_mono_ns();
+#endif
+	c2d_dirty(priv);
+#if C2D_PROF
+	t2 = nsk_mono_ns();
+	c2d_prof_raster_cyc += t1 - t0;
+	c2d_prof_dirty_cyc += t2 - t1;
+	c2d_prof_fills++;
+#endif
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::stroke()
+%{
+	c2d_draw *d = priv->draw;
+	size_t i;
+	if (d == NULL || d->pn < 2) return JS_UNDEFINED;
+	for (i = 0; i + 1 < d->pn; i++) {
+		if (d->pop[i + 1] == 0)
+			continue;	/* new subpath starts at i+1 */
+		c2d_stroke_seg(priv, d->px[i], d->py[i],
+			       d->px[i + 1], d->py[i + 1],
+			       c2d_top(d)->linewidth, c2d_top(d)->stroke);
+	}
+	c2d_dirty(priv);
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::fillRect()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	double w = c2d_num(ctx, argv[2]);
+	double h = c2d_num(ctx, argv[3]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+#if C2D_PROF
+	uint64_t t0;
+#endif
+	if (d == NULL || w <= 0 || h <= 0) return JS_UNDEFINED;
+#if C2D_PROF
+	t0 = nsk_mono_ns();
+#endif
+	g = c2d_top(d);
+	if (g->b == 0 && g->c == 0) {
+		/* Axis-aligned fast path */
+		double x0, y0, x1, y1;
+		c2d_xform(g, x, y, &x0, &y0);
+		c2d_xform(g, x + w, y + h, &x1, &y1);
+		if (x1 < x0) { double t = x0; x0 = x1; x1 = t; }
+		if (y1 < y0) { double t = y0; y0 = y1; y1 = t; }
+		c2d_raster_rect(priv, (int)floor(x0 + 0.5),
+				(int)floor(y0 + 0.5),
+				(int)floor(x1 + 0.5),
+				(int)floor(y1 + 0.5),
+				g->fill, d->fill_is_grad, true);
+	} else {
+		double qx[4], qy[4];
+		uint8_t qo[4] = { 0, 1, 1, 1 };
+		c2d_xform(g, x, y, &qx[0], &qy[0]);
+		c2d_xform(g, x + w, y, &qx[1], &qy[1]);
+		c2d_xform(g, x + w, y + h, &qx[2], &qy[2]);
+		c2d_xform(g, x, y + h, &qx[3], &qy[3]);
+		c2d_fill_points(priv, qx, qy, qo, 4, g->fill,
+				d->fill_is_grad);
+	}
+#if C2D_PROF
+	{
+		uint64_t t1 = nsk_mono_ns();
+		c2d_prof_raster_cyc += t1 - t0;
+		c2d_dirty(priv);
+		c2d_prof_dirty_cyc += nsk_mono_ns() - t1;
+		c2d_prof_fills++;
+	}
+#else
+	c2d_dirty(priv);
+#endif
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::strokeRect()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	double w = c2d_num(ctx, argv[2]);
+	double h = c2d_num(ctx, argv[3]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_gstate *g;
+	double px[5], py[5];
+	int i;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	c2d_xform(g, x, y, &px[0], &py[0]);
+	c2d_xform(g, x + w, y, &px[1], &py[1]);
+	c2d_xform(g, x + w, y + h, &px[2], &py[2]);
+	c2d_xform(g, x, y + h, &px[3], &py[3]);
+	px[4] = px[0]; py[4] = py[0];
+	for (i = 0; i < 4; i++)
+		c2d_stroke_seg(priv, px[i], py[i], px[i + 1], py[i + 1],
+			       g->linewidth, g->stroke);
+	c2d_dirty(priv);
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::clearRect()
+%{
+	double x = c2d_num(ctx, argv[0]);
+	double y = c2d_num(ctx, argv[1]);
+	double w = c2d_num(ctx, argv[2]);
+	double h = c2d_num(ctx, argv[3]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_gstate *g;
+	double x0, y0, x1, y1;
+	c2d_color clearc = { 0, 0, 0, 0 };
+	if (priv->draw == NULL || w <= 0 || h <= 0) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	c2d_xform(g, x, y, &x0, &y0);
+	c2d_xform(g, x + w, y + h, &x1, &y1);
+	if (x1 < x0) { double t = x0; x0 = x1; x1 = t; }
+	if (y1 < y0) { double t = y0; y0 = y1; y1 = t; }
+	c2d_raster_rect(priv, (int)floor(x0 + 0.5), (int)floor(y0 + 0.5),
+			(int)floor(x1 + 0.5), (int)floor(y1 + 0.5),
+			clearc, false, false);
+	c2d_dirty(priv);
+	return JS_UNDEFINED;
+%}
+
+/* fillText(text, x, y [, maxWidth])
+ *
+ * Text on a canvas used to draw nothing at all: the method was a generated
+ * stub, so a chart's axis labels, a game's score and every "your browser does
+ * not support canvas" fallback drawn INTO the canvas were simply absent, with
+ * no error to say so. */
+method CanvasRenderingContext2D::fillText()
+%{
+	size_t len = 0;
+	NSQ_CSTR(text_c) = nsq_cstr(ctx, argv[0]);
+	const char *text = text_c.s;
+	double x = c2d_num(ctx, argv[1]);
+	double y = c2d_num(ctx, argv[2]);
+	double maxw = (argc > 3) ? c2d_num(ctx, argv[3]) : 0.0;
+	if (text == NULL)
+		return JS_EXCEPTION;
+	len = text_c.len;
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+
+	if (priv->draw == NULL || text == NULL)
+		return JS_UNDEFINED;
+
+	c2d_draw_text(priv, text, (size_t)len, x, y,
+		      c2d_top(priv->draw)->fill, maxw);
+	return JS_UNDEFINED;
+%}
+
+/* strokeText paints the glyph shapes in the stroke colour rather than
+ * outlining them: the outline would need the glyph contours, and this layer
+ * only ever sees a rendered coverage mask.  Wrong for a thick lineWidth over
+ * a busy background, right for the overwhelmingly common use -- a caller that
+ * wants text and reached for the stroke spelling. */
+method CanvasRenderingContext2D::strokeText()
+%{
+	size_t len = 0;
+	NSQ_CSTR(text_c) = nsq_cstr(ctx, argv[0]);
+	const char *text = text_c.s;
+	double x = c2d_num(ctx, argv[1]);
+	double y = c2d_num(ctx, argv[2]);
+	double maxw = (argc > 3) ? c2d_num(ctx, argv[3]) : 0.0;
+	if (text == NULL)
+		return JS_EXCEPTION;
+	len = text_c.len;
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+
+	if (priv->draw == NULL || text == NULL)
+		return JS_UNDEFINED;
+
+	c2d_draw_text(priv, text, (size_t)len, x, y,
+		      c2d_top(priv->draw)->stroke, maxw);
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::createLinearGradient()
+%{
+	double x0 = c2d_num(ctx, argv[0]), y0 = c2d_num(ctx, argv[1]);
+	double x1 = c2d_num(ctx, argv[2]), y1 = c2d_num(ctx, argv[3]);
+	JSValue grad;
+	struct c2d_grad *g;
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (!isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) {
+		return JS_ThrowTypeError(ctx, "createLinearGradient: "
+					 "non-finite coordinate");
+	}
+	grad = c2d_new_gradient(ctx, &g);
+	if (JS_IsException(grad)) return grad;
+	g->x0 = x0; g->y0 = y0; g->x1 = x1; g->y1 = y1;
+	return grad;
+%}
+
+/* createRadialGradient(x0, y0, r0, x1, y1, r1)
+ *
+ * Same object as the linear one, with the radii and a flag; the fillStyle
+ * setter and the rasteriser both read one shape.  Radial gradients are how
+ * every glow, dial and sphere on a canvas is painted, and this used to be a
+ * stub -- so `ctx.fillStyle = ctx.createRadialGradient(...)` assigned
+ * undefined and the shape came out in whatever colour was set before. */
+method CanvasRenderingContext2D::createRadialGradient()
+%{
+	double x0 = c2d_num(ctx, argv[0]), y0 = c2d_num(ctx, argv[1]);
+	double r0 = c2d_num(ctx, argv[2]), x1 = c2d_num(ctx, argv[3]);
+	double y1 = c2d_num(ctx, argv[4]), r1 = c2d_num(ctx, argv[5]);
+	JSValue grad;
+	struct c2d_grad *g;
+
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	if (!isfinite(x0) || !isfinite(y0) || !isfinite(r0) ||
+	    !isfinite(x1) || !isfinite(y1) || !isfinite(r1)) {
+		return JS_ThrowTypeError(ctx, "createRadialGradient: "
+					 "non-finite argument");
+	}
+	if (r0 < 0 || r1 < 0) {
+		return nsq_throw_dom_named(ctx, "IndexSizeError",
+			"createRadialGradient: a radius is negative");
+	}
+	grad = c2d_new_gradient(ctx, &g);
+	if (JS_IsException(grad)) return grad;
+	g->radial = true;
+	g->x0 = x0; g->y0 = y0; g->r0 = r0;
+	g->x1 = x1; g->y1 = y1; g->r1 = r1;
+	return grad;
+%}
+
+/* currentTransform reports the matrix as a DOMMatrix-shaped plain object.
+ * There is no DOMMatrix binding to hand back, and a caller reading .a/.f off
+ * one -- which is all anybody does with it -- cannot tell the difference.
+ * Assigning any object with those six fields works too, so the
+ * save/read/modify/restore round trip a chart library does is honoured. */
+getter CanvasRenderingContext2D::currentTransform()
+%{
+	static const char *const names[12] = { "a", "b", "c", "d", "e", "f",
+		"m11", "m12", "m21", "m22", "m41", "m42" };
+	c2d_gstate *g;
+	double v[6];
+	JSValue m;
+	int i;
+
+	if (priv->draw == NULL)
+		return JS_UNDEFINED;
+
+	g = c2d_top(priv->draw);
+	v[0] = g->a; v[1] = g->b; v[2] = g->c;
+	v[3] = g->d; v[4] = g->e; v[5] = g->f;
+
+	/* a..f and the m11..m42 spelling of the same six, as DOMMatrix
+	 * answers both and libraries read either */
+	m = JS_NewObject(ctx);
+	if (JS_IsException(m)) return m;
+	for (i = 0; i < 12; i++) {
+		JS_SetPropertyStr(ctx, m, names[i],
+				  JS_NewFloat64(ctx, v[i % 6]));
+	}
+	return m;
+%}
+
+setter CanvasRenderingContext2D::currentTransform()
+%{
+	double m[6];
+	c2d_gstate *g;
+
+	if (!JS_IsObject(val)) return JS_UNDEFINED;
+	if (c2d_read_matrix(ctx, val, m) < 0) return JS_EXCEPTION;
+	if (priv->draw == NULL) return JS_UNDEFINED;
+	g = c2d_top(priv->draw);
+	g->a = m[0]; g->b = m[1]; g->c = m[2];
+	g->d = m[3]; g->e = m[4]; g->f = m[5];
+	return JS_UNDEFINED;
+%}
+
+/* ---- the tail of the 2D API ----------------------------------------------
+ */
+
+/* isPointInStroke: within half a linewidth of any path segment.  The same
+ * device-space path isPointInPath walks; distance to a segment instead of a
+ * crossing count. */
+method CanvasRenderingContext2D::isPointInStroke()
+%{
+	double px = c2d_num(ctx, argv[0]);
+	double py = c2d_num(ctx, argv[1]);
+	if (JS_HasException(ctx)) return JS_EXCEPTION;
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+	double dx, dy, half;
+	size_t i;
+	bool hit = false;
+
+	if (d == NULL || d->pn < 2) {
+		return JS_NewBool(ctx, false);
+	}
+	g = c2d_top(d);
+	c2d_xform(g, px, py, &dx, &dy);
+	half = (g->linewidth > 0 ? g->linewidth : 1.0) / 2.0;
+
+	for (i = 0; i + 1 < d->pn && !hit; i++) {
+		double x0, y0, x1, y1, vx, vy, wx, wy, t, len2, ddx, ddy;
+
+		if (d->pop[i + 1] == 0)
+			continue;	/* new subpath starts at i+1 */
+
+		x0 = d->px[i]; y0 = d->py[i];
+		x1 = d->px[i + 1]; y1 = d->py[i + 1];
+		vx = x1 - x0; vy = y1 - y0;
+		wx = dx - x0; wy = dy - y0;
+		len2 = vx * vx + vy * vy;
+		t = (len2 > 0) ? (wx * vx + wy * vy) / len2 : 0.0;
+		if (t < 0.0) t = 0.0;
+		if (t > 1.0) t = 1.0;
+		ddx = dx - (x0 + t * vx);
+		ddy = dy - (y0 + t * vy);
+		hit = (ddx * ddx + ddy * ddy) <= half * half;
+	}
+
+	return JS_NewBool(ctx, hit);
+%}
+
+/* Hit regions, commit() and scrollPathIntoView are from withdrawn drafts;
+ * drawFocusIfNeeded draws a focus ring this port's canvas never shows.
+ * All accepted no-ops: their absence threw, their presence draws nothing,
+ * and no living page can tell the difference. */
+method CanvasRenderingContext2D::addHitRegion()
+%{
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::removeHitRegion()
+%{
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::clearHitRegions()
+%{
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::commit()
+%{
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::scrollPathIntoView()
+%{
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::drawFocusIfNeeded()
+%{
+	return JS_UNDEFINED;
+%}
+
+/* clip() and resetClip().
+ *
+ * The rasterisers here write spans directly, so a full path clip would mean
+ * a coverage mask consulted on every write.  What is kept instead is the
+ * path's bounding rectangle, intersected across nested clips -- exact for
+ * the rectangular clips that dominate real usage (crop this image, confine
+ * this chart), an over-approximation for curved ones.  save()/restore()
+ * carry it, since it lives in the gstate. */
+method CanvasRenderingContext2D::clip()
+%{
+	c2d_draw *d = priv->draw;
+	c2d_gstate *g;
+	double x0, y0, x1, y1;
+	size_t i;
+
+	if (d == NULL || d->pn < 3)
+		return JS_UNDEFINED;
+
+	x0 = x1 = d->px[0];
+	y0 = y1 = d->py[0];
+	for (i = 1; i < d->pn; i++) {
+		if (d->px[i] < x0) x0 = d->px[i];
+		if (d->px[i] > x1) x1 = d->px[i];
+		if (d->py[i] < y0) y0 = d->py[i];
+		if (d->py[i] > y1) y1 = d->py[i];
+	}
+
+	g = c2d_top(d);
+	if (!g->clip_on) {
+		g->clip_x0 = x0; g->clip_y0 = y0;
+		g->clip_x1 = x1; g->clip_y1 = y1;
+		g->clip_on = true;
+	} else {
+		if (x0 > g->clip_x0) g->clip_x0 = x0;
+		if (y0 > g->clip_y0) g->clip_y0 = y0;
+		if (x1 < g->clip_x1) g->clip_x1 = x1;
+		if (y1 < g->clip_y1) g->clip_y1 = y1;
+	}
+
+	return JS_UNDEFINED;
+%}
+
+method CanvasRenderingContext2D::resetClip()
+%{
+	if (priv->draw != NULL)
+		c2d_top(priv->draw)->clip_on = false;
+	return JS_UNDEFINED;
+%}
+
+/* createPattern(image, repetition)
+ *
+ * The plain object the gradients use, with a different marker: the fillStyle
+ * setter recognises __nspat and copies the tile out of the source then. What
+ * is kept here is the source ELEMENT, not its pixels, because a pattern is
+ * routinely built before the canvas behind it has been drawn into.
+ *
+ * This used to return null on the grounds that the rasteriser could not tile
+ * -- true at the time, and the honest answer, but null is also what a page
+ * gets for an image that failed to load, so a page checking for that saw a
+ * broken image rather than a missing feature. The rasteriser can tile now.
+ *
+ * A null source is still null: that is the spec's answer for an unusable
+ * image and callers check it.
+ */
+method CanvasRenderingContext2D::createPattern()
+%{
+	canvas_pattern_private_t *pp;
+	JSValue pat;
+	bool rx, ry;
+
+	if (nsq_to_node(argv[0]) == NULL) {
+		return JS_ThrowTypeError(ctx, "createPattern: the image is "
+					 "not an image source");
+	}
+	/* [LegacyNullToEmptyString]: null and "" both mean "repeat" */
+	if (JS_IsNull(argv[1])) {
+		rx = ry = true;
+	} else {
+		NSQ_CSTR(r) = nsq_cstr(ctx, argv[1]);
+
+		if (r.s == NULL) return JS_EXCEPTION;
+		if (r.s[0] == '\0' || strcmp(r.s, "repeat") == 0) {
+			rx = ry = true;
+		} else if (strcmp(r.s, "repeat-x") == 0) {
+			rx = true; ry = false;
+		} else if (strcmp(r.s, "repeat-y") == 0) {
+			rx = false; ry = true;
+		} else if (strcmp(r.s, "no-repeat") == 0) {
+			rx = ry = false;
+		} else {
+			return nsq_throw_dom_named(ctx, "SyntaxError",
+				"createPattern: unknown repetition");
+		}
+	}
+
+	pat = nsq_canvas_pattern___new(ctx);
+	if (JS_IsException(pat)) return pat;
+	pp = nsq_unwrap(pat, NSQ_CLASS_CANVAS_PATTERN);
+	JS_FreeValue(ctx, pp->image);
+	pp->image = JS_DupValue(ctx, argv[0]);
+	pp->rep_x = rx;
+	pp->rep_y = ry;
+	return pat;
+%}
+
+
+/* ---- CanvasGradient, CanvasPattern, TextMetrics -------------------------
+ *
+ * Real interface objects: `instanceof CanvasGradient` is how chart libraries
+ * brand-check what they were handed before caching it as a fill, and the
+ * fillStyle setter recognises them by class, not by a marker property a page
+ * could forge or trip over.
+ */
+
+class CanvasGradient {
+	private struct c2d_grad *grad;
+};
+
+prologue CanvasGradient()
+%{
+/* in canvas_rendering_context2d.c, beside the colour parser */
+struct c2d_grad *nsk_c2d_grad_new(void);
+void nsk_c2d_grad_free(struct c2d_grad *g);
+JSValue nsk_c2d_grad_add_stop(JSContext *ctx, struct c2d_grad *g,
+			      JSValueConst offset, JSValueConst color);
+%}
+
+init CanvasGradient()
+%{
+	priv->grad = nsk_c2d_grad_new();
+%}
+
+fini CanvasGradient()
+%{
+	nsk_c2d_grad_free(priv->grad);
+%}
+
+method CanvasGradient::addColorStop()
+%{
+	return nsk_c2d_grad_add_stop(ctx, priv->grad, argv[0], argv[1]);
+%}
+
+class CanvasPattern {
+	private JSValue image;	/* the source element, read at fill time */
+	private bool rep_x;
+	private bool rep_y;
+	private double a;
+	private double b;
+	private double c;
+	private double d;
+	private double e;
+	private double f;
+};
+
+prologue CanvasPattern()
+%{
+#include <math.h>
+%}
+
+init CanvasPattern()
+%{
+	priv->rep_x = true;
+	priv->rep_y = true;
+	priv->a = 1;
+	priv->d = 1;
+%}
+
+/* setTransform(DOMMatrix2DInit): a..f or the m11..m42 spelling, identity for
+ * what is absent; a matrix with a non-finite entry is ignored, per spec. */
+method CanvasPattern::setTransform()
+%{
+	static const char *const ab[6] = { "a", "b", "c", "d", "e", "f" };
+	static const char *const mm[6] = { "m11", "m12", "m21", "m22",
+					   "m41", "m42" };
+	double m[6] = { 1, 0, 0, 1, 0, 0 };
+	int i;
+
+	if (!JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
+		if (!JS_IsObject(argv[0])) {
+			return JS_ThrowTypeError(ctx, "setTransform: expected "
+						 "a matrix");
+		}
+		for (i = 0; i < 6; i++) {
+			JSValue v = JS_GetPropertyStr(ctx, argv[0], ab[i]);
+			int r = 0;
+
+			if (JS_IsUndefined(v)) {
+				v = JS_GetPropertyStr(ctx, argv[0], mm[i]);
+			}
+			if (JS_IsException(v)) return v;
+			if (!JS_IsUndefined(v)) {
+				r = JS_ToFloat64(ctx, &m[i], v);
+			}
+			JS_FreeValue(ctx, v);
+			if (r < 0) return JS_EXCEPTION;
+		}
+	}
+	for (i = 0; i < 6; i++) {
+		if (!isfinite(m[i])) return JS_UNDEFINED;
+	}
+	priv->a = m[0]; priv->b = m[1]; priv->c = m[2];
+	priv->d = m[3]; priv->e = m[4]; priv->f = m[5];
+	return JS_UNDEFINED;
+%}
+
+class TextMetrics {
+	private double width;
+	private double ascent;
+	private double descent;
+};
+
+getter TextMetrics::width()
+%{
+	return JS_NewFloat64(ctx, priv->width);
+%}
+
+getter TextMetrics::actualBoundingBoxLeft()
+%{
+	return JS_NewFloat64(ctx, 0);
+%}
+
+getter TextMetrics::actualBoundingBoxRight()
+%{
+	return JS_NewFloat64(ctx, priv->width);
+%}
+
+getter TextMetrics::fontBoundingBoxAscent()
+%{
+	return JS_NewFloat64(ctx, priv->ascent);
+%}
+
+getter TextMetrics::fontBoundingBoxDescent()
+%{
+	return JS_NewFloat64(ctx, priv->descent);
+%}
+
+getter TextMetrics::actualBoundingBoxAscent()
+%{
+	return JS_NewFloat64(ctx, priv->ascent);
+%}
+
+getter TextMetrics::actualBoundingBoxDescent()
+%{
+	return JS_NewFloat64(ctx, priv->descent);
+%}
+
+getter TextMetrics::emHeightAscent()
+%{
+	return JS_NewFloat64(ctx, priv->ascent);
+%}
+
+getter TextMetrics::emHeightDescent()
+%{
+	return JS_NewFloat64(ctx, priv->descent);
+%}
+
+getter TextMetrics::hangingBaseline()
+%{
+	return JS_NewFloat64(ctx, priv->ascent * 0.62);
+%}
+
+getter TextMetrics::alphabeticBaseline()
+%{
+	return JS_NewFloat64(ctx, 0);
+%}
+
+getter TextMetrics::ideographicBaseline()
+%{
+	return JS_NewFloat64(ctx, -priv->descent);
+%}

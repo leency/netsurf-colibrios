@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MutationObserver: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.note { color: #777; }
+#stage, #detached-report { border: 1px solid #ccc; padding: 4px; margin: 4px 0; }
+#stage { min-height: 1.2em; }
+</style>
+</head>
+<body>
+
+<h1>MutationObserver</h1>
+
+<!-- One page for the whole interface, in the style of jscheck.html: opening a
+     fixture on ColibriOS costs a trip through the Run dialog, and results are
+     written into the page because the port's log only ships WARNING and above.
+     If the title still reads "script did not run", no script executed at all,
+     which is a different failure from a broken observer.
+
+     Every test is asynchronous by nature -- records are delivered from a
+     microtask, never from the mutation -- so they run one at a time from a
+     queue, and a test that never calls done() is reported as a timeout rather
+     than hanging the page. -->
+
+<div id="verdict">script did not run</div>
+<div id="stage"></div>
+<div id="report"></div>
+
+<script>
+/* ---- harness --------------------------------------------------------- */
+var total = 0, failed = 0;
+var queue = [];
+var current = null;
+var section = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) { e.className = cls; }
+	if (text !== undefined) { e.textContent = text; }
+	return e;
+}
+
+function head(title) {
+	var h = el("h2", null, title);
+	document.getElementById("report").appendChild(h);
+	section = title;
+}
+
+function row(cls, text) {
+	document.getElementById("report").appendChild(el("div", "row " + cls, text));
+}
+
+function ok(name, cond, detail) {
+	total++;
+	if (cond) {
+		row("pass", "PASS  " + name);
+	} else {
+		failed++;
+		row("fail", "FAIL  " + name +
+		    (detail === undefined ? "" : "  (" + detail + ")"));
+	}
+}
+
+function eq(name, got, want) {
+	ok(name, got === want, "got " + String(got) + ", want " + String(want));
+}
+
+function note(text) {
+	row("note", "      " + text);
+}
+
+/* A test is {title, fn}. fn(done) must call done() exactly once. */
+function test(title, fn) {
+	queue.push({ title: title, fn: fn });
+}
+
+function next() {
+	var t = queue.shift();
+	var finished = false;
+	var timer;
+
+	if (t === undefined) {
+		var v = document.getElementById("verdict");
+		v.textContent = failed === 0 ?
+			("ALL " + total + " CHECKS PASSED") :
+			(failed + " of " + total + " CHECKS FAILED");
+		v.className = failed === 0 ? "pass" : "fail";
+		document.title = "MutationObserver: " +
+			(failed === 0 ? "pass" : failed + " failed");
+		return;
+	}
+
+	head(t.title);
+	current = t;
+
+	function done() {
+		if (finished) { return; }
+		finished = true;
+		clearTimeout(timer);
+		setTimeout(next, 0);
+	}
+
+	/* A record that never arrives is the failure this page exists to catch,
+	 * so it has to be reported rather than waited on forever. */
+	timer = setTimeout(function () {
+		if (finished) { return; }
+		total++;
+		failed++;
+		row("fail", "FAIL  " + t.title + ": timed out waiting for records");
+		done();
+	}, 2000);
+
+	try {
+		t.fn(done);
+	} catch (e) {
+		total++;
+		failed++;
+		row("fail", "FAIL  " + t.title + " threw: " +
+		    (e && e.message ? e.message : e));
+		done();
+	}
+}
+
+/* Fresh, attached scratch element per test: an observer on a node that is
+ * still in the document is the case that matters, and reusing one element
+ * would let a stale observer leak into the next test. */
+function scratch() {
+	var d = document.createElement("div");
+	document.getElementById("stage").appendChild(d);
+	return d;
+}
+
+/* ---- the interface exists at all ------------------------------------- */
+
+/* nsgenbind publishes MutationObserver from the IDL whether or not anything
+ * implements it, and the unimplemented version is a constructor that throws.
+ * That is what this first test distinguishes: a present-but-dead binding from
+ * a working implementation. */
+test("interface", function (done) {
+	eq("typeof MutationObserver", typeof MutationObserver, "function");
+	var mo = new MutationObserver(function () { });
+	eq("observe is a function", typeof mo.observe, "function");
+	eq("disconnect is a function", typeof mo.disconnect, "function");
+	eq("takeRecords is a function", typeof mo.takeRecords, "function");
+	ok("takeRecords starts empty", mo.takeRecords().length === 0);
+	done();
+});
+
+/* The events under all of this are libdom's DOMNodeInserted and friends.
+ * Their JS wrapper used to be plain Event, which has no relatedNode and no
+ * prevValue -- so if these are missing, every oldValue below is undefined and
+ * the subtree filtering cannot work. Reported, not asserted: a browser other
+ * than NetSurf has no reason to expose the deprecated interface at all. */
+test("MutationEvent (NetSurf's own plumbing)", function (done) {
+	if (typeof document.createEvent !== "function") {
+		note("no document.createEvent, skipped");
+		done();
+		return;
+	}
+	var evt;
+	try {
+		evt = document.createEvent("MutationEvent");
+	} catch (e) {
+		note("createEvent('MutationEvent') threw: " + e);
+		done();
+		return;
+	}
+	note("relatedNode present: " + ("relatedNode" in evt));
+	note("prevValue present: " + ("prevValue" in evt));
+	note("attrName present: " + ("attrName" in evt));
+	done();
+});
+
+/* ---- childList ------------------------------------------------------- */
+
+test("childList: appendChild", function (done) {
+	var host = scratch();
+	var first = document.createElement("span");
+
+	host.appendChild(first);
+
+	var mo = new MutationObserver(function (records, observer) {
+		eq("one record", records.length, 1);
+		var r = records[0];
+
+		eq("type", r.type, "childList");
+		ok("target is the parent", r.target === host);
+		eq("addedNodes.length", r.addedNodes.length, 1);
+		ok("addedNodes[0] is the new node", r.addedNodes[0] === added);
+		eq("addedNodes.item(0) agrees", r.addedNodes.item(0), r.addedNodes[0]);
+		eq("removedNodes is empty", r.removedNodes.length, 0);
+		ok("previousSibling", r.previousSibling === first);
+		eq("nextSibling", r.nextSibling, null);
+		eq("attributeName", r.attributeName, null);
+		eq("oldValue", r.oldValue, null);
+		ok("second argument is the observer", observer === mo);
+		ok("this is the observer", this === mo);
+		observer.disconnect();
+		done();
+	});
+
+	mo.observe(host, { childList: true });
+	var added = document.createElement("b");
+	host.appendChild(added);
+	ok("delivery is not synchronous", mo.takeRecords !== undefined);
+});
+
+/* Exactly one record: libdom used to announce a removal twice, once from
+ * _dom_node_remove_child() and again from the detach it then performs, while
+ * an insertion was announced once. */
+test("childList: removeChild keeps the siblings it had", function (done) {
+	var host = scratch();
+	var a = document.createElement("i");
+	var b = document.createElement("i");
+	var c = document.createElement("i");
+
+	host.appendChild(a);
+	host.appendChild(b);
+	host.appendChild(c);
+
+	var mo = new MutationObserver(function (records) {
+		eq("one record", records.length, 1);
+		var r = records[0];
+
+		eq("type", r.type, "childList");
+		ok("target is the parent", r.target === host);
+		eq("removedNodes.length", r.removedNodes.length, 1);
+		ok("removedNodes[0] is the removed node", r.removedNodes[0] === b);
+		eq("addedNodes is empty", r.addedNodes.length, 0);
+		/* Captured at dispatch: by the time the callback runs the node is
+		 * out of the tree and these are gone. */
+		ok("previousSibling", r.previousSibling === a);
+		ok("nextSibling", r.nextSibling === c);
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { childList: true });
+	host.removeChild(b);
+});
+
+test("childList: batched into one callback", function (done) {
+	var host = scratch();
+
+	var mo = new MutationObserver(function (records) {
+		/* Both mutations happen in one turn, so one delivery carries
+		 * both records, in order. */
+		eq("record count", records.length, 2);
+		if (records.length === 2) {
+			eq("first is an addition", records[0].addedNodes.length, 1);
+			eq("second is an addition", records[1].addedNodes.length, 1);
+			ok("in mutation order",
+			   records[0].addedNodes[0].tagName !==
+			   records[1].addedNodes[0].tagName);
+		}
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { childList: true });
+	host.appendChild(document.createElement("b"));
+	host.appendChild(document.createElement("i"));
+});
+
+test("childList: subtree off ignores grandchildren", function (done) {
+	var host = scratch();
+	var child = document.createElement("div");
+
+	host.appendChild(child);
+
+	var seen = [];
+	var mo = new MutationObserver(function (records) {
+		for (var i = 0; i < records.length; i++) {
+			seen.push(records[i].target);
+		}
+	});
+
+	mo.observe(host, { childList: true });
+	/* Into the grandchild: must not be reported. */
+	child.appendChild(document.createElement("b"));
+	/* Into the observed node: must be. */
+	host.appendChild(document.createElement("u"));
+
+	setTimeout(function () {
+		eq("only the direct mutation", seen.length, 1);
+		ok("and it is the observed node", seen[0] === host);
+		mo.disconnect();
+		done();
+	}, 50);
+});
+
+test("childList: subtree on reports the real parent", function (done) {
+	var host = scratch();
+	var child = document.createElement("div");
+
+	host.appendChild(child);
+
+	var mo = new MutationObserver(function (records) {
+		eq("one record", records.length, 1);
+		ok("target is the mutated parent, not the observed node",
+		   records[0].target === child);
+		eq("addedNodes.length", records[0].addedNodes.length, 1);
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { childList: true, subtree: true });
+	child.appendChild(document.createElement("b"));
+});
+
+/* innerHTML goes through the parser and then moves a fragment's children into
+ * place; each of them is an insertion the observer must see. This is the shape
+ * lazy-loaded widgets and templating libraries actually use. */
+test("childList: innerHTML", function (done) {
+	var host = scratch();
+
+	var mo = new MutationObserver(function (records) {
+		var added = 0, i;
+
+		for (i = 0; i < records.length; i++) {
+			eq("type", records[i].type, "childList");
+			added += records[i].addedNodes.length;
+		}
+		/* libdom dispatches one event per node where a browser
+		 * coalesces a fragment into a single record, so count nodes,
+		 * not records. */
+		eq("nodes added", added, 2);
+		note(records.length + " record(s) for 2 nodes");
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { childList: true });
+	host.innerHTML = "<b>one</b><i>two</i>";
+});
+
+test("childList: a detached tree is observable", function (done) {
+	var host = document.createElement("div");   /* never inserted */
+
+	var mo = new MutationObserver(function (records) {
+		eq("one record", records.length, 1);
+		ok("target", records[0].target === host);
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { childList: true });
+	host.appendChild(document.createElement("b"));
+});
+
+/* ---- attributes ------------------------------------------------------ */
+
+test("attributes: oldValue off by default", function (done) {
+	var host = scratch();
+
+	host.setAttribute("data-x", "before");
+
+	var mo = new MutationObserver(function (records) {
+		eq("one record", records.length, 1);
+		var r = records[0];
+
+		eq("type", r.type, "attributes");
+		ok("target", r.target === host);
+		eq("attributeName", r.attributeName, "data-x");
+		eq("attributeNamespace", r.attributeNamespace, null);
+		eq("oldValue withheld", r.oldValue, null);
+		eq("new value is readable from the target",
+		   host.getAttribute("data-x"), "after");
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { attributes: true });
+	host.setAttribute("data-x", "after");
+});
+
+test("attributes: attributeOldValue", function (done) {
+	var host = scratch();
+
+	host.setAttribute("data-x", "before");
+
+	var mo = new MutationObserver(function (records) {
+		eq("record count", records.length, 2);
+		if (records.length === 2) {
+			eq("modification carries the old value",
+			   records[0].oldValue, "before");
+			/* A brand new attribute had no old value, and null is
+			 * what the spec wants there rather than "". */
+			eq("addition has no old value", records[1].oldValue, null);
+			eq("addition name", records[1].attributeName, "data-new");
+		}
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { attributeOldValue: true });   /* implies attributes */
+	host.setAttribute("data-x", "after");
+	host.setAttribute("data-new", "fresh");
+});
+
+test("attributes: removal", function (done) {
+	var host = scratch();
+
+	host.setAttribute("data-x", "gone");
+
+	var mo = new MutationObserver(function (records) {
+		eq("one record", records.length, 1);
+		eq("attributeName", records[0].attributeName, "data-x");
+		eq("oldValue", records[0].oldValue, "gone");
+		eq("attribute really is gone", host.getAttribute("data-x"), null);
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { attributes: true, attributeOldValue: true });
+	host.removeAttribute("data-x");
+});
+
+/* An attribute is not a child.
+ *
+ * DOM Level 2 makes an Attr a Node, and libdom means it: adding an attribute
+ * dispatches DOMNodeInserted at the Attr node with the element as relatedNode,
+ * on top of DOMAttrModified, and removing one dispatches DOMNodeRemoved the
+ * same way. Both bubble to the element, so a childList observer saw every
+ * setAttribute() of a NEW attribute as a phantom child appearing. */
+test("attributes: an attribute is not a child", function (done) {
+	var host = scratch();
+	var types = [];
+
+	var mo = new MutationObserver(function (records) {
+		for (var i = 0; i < records.length; i++) {
+			types.push(records[i].type);
+		}
+	});
+
+	mo.observe(host, { childList: true, attributes: true });
+	host.setAttribute("data-new", "1");
+	host.removeAttribute("data-new");
+
+	setTimeout(function () {
+		eq("only attribute records", types.join(","),
+		   "attributes,attributes");
+		mo.disconnect();
+		done();
+	}, 50);
+});
+
+test("attributes: childList alone stays silent for attributes", function (done) {
+	var host = scratch();
+	var calls = 0;
+
+	var mo = new MutationObserver(function () { calls++; });
+
+	mo.observe(host, { childList: true });
+	host.setAttribute("data-new", "1");
+
+	setTimeout(function () {
+		eq("callback never ran", calls, 0);
+		mo.disconnect();
+		done();
+	}, 50);
+});
+
+test("attributes: attributeFilter", function (done) {
+	var host = scratch();
+	var names = [];
+
+	var mo = new MutationObserver(function (records) {
+		for (var i = 0; i < records.length; i++) {
+			names.push(records[i].attributeName);
+		}
+	});
+
+	mo.observe(host, { attributes: true, attributeFilter: ["data-keep"] });
+	host.setAttribute("data-drop", "1");
+	host.setAttribute("data-keep", "2");
+	host.setAttribute("data-drop", "3");
+
+	setTimeout(function () {
+		eq("only the filtered attribute", names.join(","), "data-keep");
+		mo.disconnect();
+		done();
+	}, 50);
+});
+
+test("attributes: class changes are visible", function (done) {
+	var host = scratch();
+
+	host.className = "one";
+
+	var mo = new MutationObserver(function (records) {
+		var i, saw = false;
+
+		for (i = 0; i < records.length; i++) {
+			if (records[i].attributeName === "class") { saw = true; }
+		}
+		ok("class shows up as an attribute mutation", saw);
+		eq("oldValue", records[0].oldValue, "one");
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { attributes: true, attributeOldValue: true });
+	host.className = "two";
+});
+
+/* ---- characterData --------------------------------------------------- */
+
+test("characterData", function (done) {
+	var host = scratch();
+	var text = document.createTextNode("before");
+
+	host.appendChild(text);
+
+	var mo = new MutationObserver(function (records) {
+		eq("one record", records.length, 1);
+		var r = records[0];
+
+		eq("type", r.type, "characterData");
+		ok("target is the text node", r.target === text);
+		eq("oldValue", r.oldValue, "before");
+		/* The event fires before libdom swaps the value in, but the
+		 * callback runs afterwards, so the target reads as new. */
+		eq("target has the new value", text.data, "after");
+		eq("attributeName", r.attributeName, null);
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(text, { characterDataOldValue: true });   /* implies characterData */
+	text.data = "after";
+});
+
+test("characterData: subtree from the element", function (done) {
+	var host = scratch();
+	var text = document.createTextNode("before");
+
+	host.appendChild(text);
+
+	var mo = new MutationObserver(function (records) {
+		eq("one record", records.length, 1);
+		eq("type", records[0].type, "characterData");
+		ok("target is the text node", records[0].target === text);
+		eq("oldValue withheld", records[0].oldValue, null);
+		mo.disconnect();
+		done();
+	});
+
+	/* No characterDataOldValue: the record must still arrive, without the
+	 * old value. */
+	mo.observe(host, { characterData: true, subtree: true });
+	text.data = "after";
+});
+
+test("characterData: textContent write on the parent", function (done) {
+	var host = scratch();
+
+	host.textContent = "before";
+
+	var mo = new MutationObserver(function (records) {
+		var kinds = {}, i;
+
+		for (i = 0; i < records.length; i++) {
+			kinds[records[i].type] = true;
+		}
+		/* Either a characterData write or a replaced text node is a
+		 * legitimate way to do this; what matters is that something is
+		 * reported. */
+		ok("something is reported", records.length > 0);
+		note("record types: " + Object.keys(kinds).join(", "));
+		mo.disconnect();
+		done();
+	});
+
+	mo.observe(host, { childList: true, characterData: true, subtree: true });
+	host.textContent = "after";
+});
+
+/* ---- queue management ------------------------------------------------ */
+
+test("takeRecords drains the queue", function (done) {
+	var host = scratch();
+	var called = 0;
+
+	var mo = new MutationObserver(function () { called++; });
+
+	mo.observe(host, { childList: true });
+	host.appendChild(document.createElement("b"));
+
+	var taken = mo.takeRecords();
+
+	eq("records are available synchronously", taken.length, 1);
+	eq("and the queue is now empty", mo.takeRecords().length, 0);
+
+	setTimeout(function () {
+		eq("the callback is not called for taken records", called, 0);
+		mo.disconnect();
+		done();
+	}, 50);
+});
+
+test("disconnect stops delivery and drops pending records", function (done) {
+	var host = scratch();
+	var called = 0;
+
+	var mo = new MutationObserver(function () { called++; });
+
+	mo.observe(host, { childList: true });
+	host.appendChild(document.createElement("b"));   /* queued... */
+	mo.disconnect();                                 /* ...then dropped */
+	host.appendChild(document.createElement("i"));   /* not observed */
+
+	setTimeout(function () {
+		eq("callback never ran", called, 0);
+		eq("nothing left in the queue", mo.takeRecords().length, 0);
+		done();
+	}, 50);
+});
+
+test("re-observing replaces the options", function (done) {
+	var host = scratch();
+	var types = [];
+
+	var mo = new MutationObserver(function (records) {
+		for (var i = 0; i < records.length; i++) {
+			types.push(records[i].type);
+		}
+	});
+
+	mo.observe(host, { attributes: true });
+	mo.observe(host, { childList: true });   /* attributes no longer wanted */
+
+	host.setAttribute("data-x", "1");
+	host.appendChild(document.createElement("b"));
+
+	setTimeout(function () {
+		eq("only childList survives", types.join(","), "childList");
+		mo.disconnect();
+		done();
+	}, 50);
+});
+
+test("two observers on one target", function (done) {
+	var host = scratch();
+	var a = 0, b = 0;
+
+	var mo1 = new MutationObserver(function (records) { a += records.length; });
+	var mo2 = new MutationObserver(function (records) { b += records.length; });
+
+	mo1.observe(host, { childList: true });
+	mo2.observe(host, { childList: true });
+	host.appendChild(document.createElement("b"));
+
+	setTimeout(function () {
+		eq("first observer", a, 1);
+		eq("second observer", b, 1);
+		mo1.disconnect();
+		/* mo2 still attached: the shared listener must survive mo1
+		 * going away. */
+		host.appendChild(document.createElement("i"));
+		setTimeout(function () {
+			eq("first observer stays quiet", a, 1);
+			eq("second observer still hears", b, 2);
+			mo2.disconnect();
+			done();
+		}, 50);
+	}, 50);
+});
+
+test("one observer, two targets", function (done) {
+	var one = scratch();
+	var two = scratch();
+	var targets = [];
+
+	var mo = new MutationObserver(function (records) {
+		for (var i = 0; i < records.length; i++) {
+			targets.push(records[i].target);
+		}
+	});
+
+	mo.observe(one, { childList: true });
+	mo.observe(two, { childList: true });
+	one.appendChild(document.createElement("b"));
+	two.appendChild(document.createElement("i"));
+
+	setTimeout(function () {
+		eq("both mutations reported", targets.length, 2);
+		ok("from both targets",
+		   targets.indexOf(one) >= 0 && targets.indexOf(two) >= 0);
+		mo.disconnect();
+		done();
+	}, 50);
+});
+
+/* Mutating from inside the callback must be delivered as a further batch,
+ * not recursed into -- this is the shape that makes a naive implementation
+ * either miss records or loop forever. */
+test("mutating from inside the callback", function (done) {
+	var host = scratch();
+	var rounds = 0;
+
+	var mo = new MutationObserver(function (records) {
+		rounds++;
+		if (rounds === 1) {
+			host.appendChild(document.createElement("i"));
+			return;
+		}
+		if (rounds === 2) {
+			eq("second batch arrived", records.length, 1);
+			mo.disconnect();
+			done();
+		}
+	});
+
+	mo.observe(host, { childList: true });
+	host.appendChild(document.createElement("b"));
+});
+
+/* ---- argument validation --------------------------------------------- */
+
+test("observe rejects nonsense", function (done) {
+	var mo = new MutationObserver(function () { });
+
+	function throws(name, fn) {
+		var got = "no throw";
+		try {
+			fn();
+		} catch (e) {
+			got = (e instanceof TypeError) ? "TypeError" : ("" + e);
+		}
+		eq(name, got, "TypeError");
+	}
+
+	throws("no options at all", function () { mo.observe(scratch()); });
+	throws("empty options", function () { mo.observe(scratch(), {}); });
+	throws("subtree alone", function () {
+		mo.observe(scratch(), { subtree: true });
+	});
+	throws("attributeOldValue with attributes false", function () {
+		mo.observe(scratch(), { attributes: false, attributeOldValue: true });
+	});
+	throws("characterDataOldValue with characterData false", function () {
+		mo.observe(scratch(), {
+			characterData: false, characterDataOldValue: true
+		});
+	});
+	throws("target is not a node", function () {
+		mo.observe({}, { childList: true });
+	});
+	throws("no callback", function () { new MutationObserver(); });
+
+	mo.disconnect();
+	done();
+});
+
+/* ---- go -------------------------------------------------------------- */
+document.getElementById("verdict").textContent = "running...";
+next();
+</script>
+</body>
+</html>

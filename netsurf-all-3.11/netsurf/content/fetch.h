@@ -24,6 +24,7 @@
 #define _NETSURF_DESKTOP_FETCH_H_
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "utils/config.h"
 #include "utils/nsurl.h"
@@ -114,6 +115,16 @@ struct fetch_multipart_data {
 
 	char *rawfile; /**< Raw filename if file is true */
 	bool file; /**< Item is a file */
+
+	/**
+	 * Length of \a value in bytes, when it is not a C string.
+	 *
+	 * Zero everywhere a form submit builds these, and read only by the
+	 * ColibriOS multipart encoder for the one part kind whose value is
+	 * binary (NSK_MP_RAW_MEM -- an ArrayBuffer posted as the whole body).
+	 * Everything else keeps measuring \a value with strlen().
+	 */
+	size_t value_len;
 };
 
 /**
@@ -184,6 +195,17 @@ void fetch_abort(struct fetch *f);
 bool fetch_can_fetch(const nsurl *url);
 
 /**
+ * How many fetches are in flight, so the front end can say so.
+ *
+ * "Fetching" on its own tells the user nothing about whether a slow page is
+ * waiting on one stuck request or on eighty images.
+ *
+ * \param active Filled with the number of dispatched fetches, or NULL.
+ * \param queued Filled with the number waiting for a slot, or NULL.
+ */
+void fetch_get_counts(int *active, int *queued);
+
+/**
  * Change the callback function for a fetch.
  */
 void fetch_change_callback(struct fetch *fetch, fetch_callback callback, void *p);
@@ -192,6 +214,16 @@ void fetch_change_callback(struct fetch *fetch, fetch_callback callback, void *p
  * Get the HTTP response code.
  */
 long fetch_http_code(struct fetch *fetch);
+
+/**
+ * Is this fetch a verifiable transaction?
+ *
+ * Only browser_window document loads set LLCACHE_RETRIEVE_VERIFIABLE, so this
+ * is "the user navigated here", as opposed to a sub-resource, an XHR or any
+ * other fetch a page made for itself. Named for the cookie-policy term it
+ * comes from, but a fetcher may reasonably treat it as "this one is the page".
+ */
+bool fetch_is_verifiable(const struct fetch *fetch);
 
 
 /**
@@ -249,9 +281,73 @@ void fetch_remove_from_queues(struct fetch *fetch);
 void fetch_free(struct fetch *f);
 
 /**
+ * Run the fetchers immediately, outside the scheduler's ordering.
+ *
+ * For a caller that has just returned from a long stall and is about to fire
+ * timers that came due during it: the network happened first and must be
+ * delivered first. See the note on nsk_fetch_poll_now() in fetch.c.
+ */
+void nsk_fetch_poll_now(void);
+
+/**
  * set the http code of a fetch
  */
 void fetch_set_http_code(struct fetch *fetch, long http_code);
+
+/**
+ * Deliver every response on this fetch verbatim.
+ *
+ * A document navigation may have an error status turned into something the
+ * user can read: a 401 becomes the login page (about:query/auth), and a
+ * 4xx/5xx too short to be a page becomes an error report rather than a blank
+ * window. For a script-issued request the status IS the answer -- XHR 4.6.2
+ * and Fetch 5.5 give the caller the status and the body, and a fetch only
+ * fails on a NETWORK error -- so synthesising either would fire onerror and
+ * throw the response away. XHR calls this right after fetch_start().
+ *
+ * \param fetch  The fetch to mark.
+ */
+void fetch_set_verbatim_status(struct fetch *fetch);
+
+/**
+ * Callback for request-body progress, see fetch_set_upload_callback().
+ *
+ * \param pw     The fetch's callback private data (the p of fetch_start()).
+ * \param sent   Body bytes handed to the transport so far.
+ * \param total  Size of the whole body.
+ */
+typedef void (*fetch_upload_callback)(void *pw, uint64_t sent,
+		uint64_t total);
+
+/**
+ * Ask to be told how much of the request body has gone out.
+ *
+ * XHR's upload.onprogress is the one consumer: without this, nothing comes
+ * back while a body is going out, so an upload bar jumped 0 -> 100 when the
+ * response headers arrived. Reports come from the fetcher poll only, thinned
+ * out, and are not messages: they never advance or end the fetch.
+ *
+ * \param fetch  The fetch to watch.
+ * \param cb     Called with the fetch's private data, or NULL to stop.
+ */
+void fetch_set_upload_callback(struct fetch *fetch, fetch_upload_callback cb);
+
+/**
+ * Fetcher side of fetch_set_upload_callback().
+ *
+ * \param fetch  The fetch whose body is going out.
+ * \param sent   Body bytes handed to the transport so far.
+ * \param total  Size of the whole body.
+ */
+void fetch_report_upload(struct fetch *fetch, uint64_t sent, uint64_t total);
+
+/**
+ * Whether responses on this fetch must be delivered verbatim.
+ *
+ * \param fetch  The fetch to query.
+ * \return true if the caller reads the status itself.
+ */
+bool fetch_verbatim_status(const struct fetch *fetch);
 
 /**
  * set cookie data on a fetch
@@ -283,5 +379,49 @@ void fetch_set_cookie(struct fetch *fetch, const char *data);
  * \return NSERROR_OK on success or appropriate error code.
  */
 nserror fetch_fdset(fd_set *read_fd_set, fd_set *write_fd_set, fd_set *except_fd_set, int *maxfd);
+
+/**
+ * Poll the active fetchers once, synchronously.
+ *
+ * For code that needs an internal fetch (inline stylesheet compile) to
+ * complete inside the current call rather than on the scheduler.
+ */
+void fetch_sync_poll(void);
+
+/**
+ * Poll only the fetchers serving a host-less (local) fetch, synchronously.
+ *
+ * For the caller that is waiting on an inline <style> or a UA sheet and
+ * nothing else: polling the network fetchers as well cannot make that arrive
+ * any sooner, and costs a TLS drain of every open connection each time. The
+ * network poll is left to the timer, which this re-arms.
+ */
+void fetch_sync_poll_local(void);
+
+/**
+ * Is a fetcher poll already on the stack?
+ *
+ * A poll delivers, delivery runs client code, and client code can reach
+ * back here -- which is what fetch_sync_poll() exists for and what the
+ * fetchers' own re-entrancy handling covers. A caller that merely *would
+ * like* to pump the network (rather than needing an answer before it can
+ * continue) has no reason to add a level to that, and asks here first.
+ */
+bool fetch_poll_active(void);
+
+#ifdef _KOLIBRIOS
+/**
+ * Whether requests to this host share one multiplexed (HTTP/2) connection.
+ *
+ * The scheduler's per-host politeness limit is about not opening many TCP
+ * connections to one server; it is meaningless, and expensive, for an origin
+ * that is already answering on a single h2 connection.
+ *
+ * \param host     Host name, not necessarily NUL terminated.
+ * \param hostlen  Length of \a host.
+ * \return true iff a live h2 connection to \a host can take another stream.
+ */
+bool nsk_fetch_host_multiplexes(const char *host, size_t hostlen);
+#endif
 
 #endif

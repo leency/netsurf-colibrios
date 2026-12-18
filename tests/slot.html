@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The &lt;slot&gt; script API</title>
+<!--
+  The renderer already assigns light children to slots (html/shadow.c); this
+  page is about the SCRIPT side of the same assignment: slot.assignedNodes(),
+  slot.assignedElements(), node.assignedSlot, element.slot, slot.name and
+  `x instanceof HTMLSlotElement`.
+
+  A component reads its own light DOM this way inside connectedCallback, so a
+  missing method is not a cosmetic loss: the TypeError takes the whole
+  callback down and nothing renders.
+
+  All green = correct. Every red row is a failure; the row says what was
+  expected and what came back.
+-->
+<style>
+html, body { margin: 0; font: 15px/21px sans-serif; }
+#log { margin: 12px; border-collapse: collapse; }
+#log td { padding: 2px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+#log tr.pass td:first-child { color: green; font-weight: bold; }
+#log tr.fail td:first-child { color: red; font-weight: bold; }
+#log tr.fail { background: #fee; }
+.demo { display: block; margin: 12px; padding: 4px; border: 1px solid #ccc; }
+h2 { font-size: 14px; margin: 12px 12px 0; }
+</style>
+
+<h2>The components under test (their rendering is not what is being checked)</h2>
+
+<x-card class="demo" id="card">
+  <template shadowrootmode="open">
+    <div class="head"><slot name="title"></slot></div>
+    <div class="body"><slot></slot></div>
+    <div class="foot"><slot name="foot">no footer given</slot></div>
+  </template>
+  <h3 slot="title">Card title</h3>
+  loose text
+  <p id="p1">first paragraph</p>
+  <p id="p2" slot="">second paragraph, slot="" is the default slot</p>
+  <span id="nowhere" slot="missing">claimed by no slot: must not render</span>
+</x-card>
+
+<x-plain class="demo" id="plain">not a slot host at all</x-plain>
+
+<h2>Checks</h2>
+<table id="log"></table>
+
+<script>
+(function () {
+  var log = document.getElementById('log');
+  var passes = 0, fails = 0;
+
+  function row(ok, name, detail) {
+    var tr = document.createElement('tr');
+    var a = document.createElement('td');
+    var b = document.createElement('td');
+    var c = document.createElement('td');
+
+    tr.className = ok ? 'pass' : 'fail';
+    a.textContent = ok ? 'PASS' : 'FAIL';
+    b.textContent = name;
+    c.textContent = ok ? '' : String(detail);
+    tr.appendChild(a); tr.appendChild(b); tr.appendChild(c);
+    log.appendChild(tr);
+    if (ok) { passes++; } else { fails++; }
+  }
+
+  function is(name, got, want) {
+    row(got === want, name, 'got ' + describe(got) + ', want ' +
+        describe(want));
+  }
+
+  function describe(v) {
+    if (v === null) { return 'null'; }
+    if (v === undefined) { return 'undefined'; }
+    if (typeof v === 'object' && v.nodeType === 1) {
+      return '<' + String(v.nodeName).toLowerCase() +
+             (v.id ? ' id=' + v.id : '') + '>';
+    }
+    if (typeof v === 'object' && v.nodeType === 3) {
+      return 'text("' + String(v.data).replace(/\s+/g, ' ') + '")';
+    }
+    return String(v);
+  }
+
+  function ids(nodes) {
+    var out = [], i;
+
+    for (i = 0; i < nodes.length; i++) {
+      out.push(nodes[i].id || String(nodes[i].nodeName).toLowerCase());
+    }
+    return out.join(',');
+  }
+
+  try {
+    var host = document.getElementById('card');
+    var root = host.shadowRoot;
+
+    row(!!root, 'host.shadowRoot is the declarative root', root);
+    if (!root) { throw new Error('no shadow root; nothing else can run'); }
+
+    var titleSlot = root.querySelector('slot[name=title]');
+    var defSlot = root.querySelector('.body slot');
+    var footSlot = root.querySelector('slot[name=foot]');
+
+    row(!!titleSlot && !!defSlot && !!footSlot,
+        'the three slots are reachable through the root',
+        [titleSlot, defSlot, footSlot].map(describe).join(' '));
+
+    /* ---- the API exists at all -------------------------------------- */
+    is('typeof slot.assignedNodes', typeof titleSlot.assignedNodes,
+       'function');
+    is('typeof slot.assignedElements', typeof titleSlot.assignedElements,
+       'function');
+    is('slot instanceof HTMLSlotElement',
+       (typeof HTMLSlotElement === 'function') &&
+       (titleSlot instanceof HTMLSlotElement), true);
+    is('a non-slot is not an HTMLSlotElement',
+       (typeof HTMLSlotElement === 'function') &&
+       (host instanceof HTMLSlotElement), false);
+    is('slot.name', titleSlot.name, 'title');
+    is('an unnamed slot has name ""', defSlot.name, '');
+
+    /* ---- what each slot claims -------------------------------------- */
+    is('named slot: assignedElements', ids(titleSlot.assignedElements()),
+       'h3');
+    is('named slot: assignedNodes is the same one node',
+       titleSlot.assignedNodes().length, 1);
+
+    /* The default slot takes the text as well as the two paragraphs, in
+     * tree order, and neither the <template> nor the child claimed by a
+     * slot that does not exist. */
+    is('default slot: assignedElements', ids(defSlot.assignedElements()),
+       'p1,p2');
+    var defNodes = defSlot.assignedNodes();
+    var texts = 0, i;
+    for (i = 0; i < defNodes.length; i++) {
+      if (defNodes[i].nodeType === 3 &&
+          /\S/.test(defNodes[i].data)) { texts++; }
+    }
+    is('default slot: the loose text is assigned too', texts, 1);
+    is('default slot: no <template> among the nodes',
+       defNodes.filter ? defNodes.filter(function (n) {
+         return String(n.nodeName).toUpperCase() === 'TEMPLATE';
+       }).length : 0, 0);
+
+    /* ---- fallback content -------------------------------------------- */
+    is('unfilled slot: assignedNodes is empty',
+       footSlot.assignedNodes().length, 0);
+    is('unfilled slot: flatten gives the fallback content',
+       footSlot.assignedNodes({ flatten: true }).length, 1);
+    is('unfilled slot: assignedElements stays empty',
+       footSlot.assignedElements().length, 0);
+
+    /* ---- the other direction ----------------------------------------- */
+    is('assignedSlot of a named child',
+       host.querySelector('h3').assignedSlot, titleSlot);
+    is('assignedSlot of a default child',
+       document.getElementById('p1').assignedSlot, defSlot);
+    is('assignedSlot of slot="" is the default slot',
+       document.getElementById('p2').assignedSlot, defSlot);
+    is('assignedSlot of a child no slot claims',
+       document.getElementById('nowhere').assignedSlot, null);
+    is('assignedSlot outside any host',
+       document.getElementById('plain').assignedSlot, null);
+    /* Slottable -- the mixin that carries assignedSlot -- is included by
+       Element and Text only. A ShadowRoot is a DocumentFragment, so it has
+       no such property at all; Chrome answers undefined here too, and the
+       old `null` expectation failed everywhere. */
+    is('the shadow root has no assignedSlot of its own',
+       root.assignedSlot, undefined);
+
+    /* ---- element.slot reflection -------------------------------------- */
+    is('element.slot reads the attribute',
+       host.querySelector('h3').slot, 'title');
+    is('element.slot is "" when absent',
+       document.getElementById('p1').slot, '');
+    document.getElementById('p1').slot = 'title';
+    is('element.slot writes the attribute',
+       document.getElementById('p1').getAttribute('slot'), 'title');
+    is('and the assignment follows it',
+       document.getElementById('p1').assignedSlot, titleSlot);
+    is('...as does the slot itself',
+       ids(titleSlot.assignedElements()), 'h3,p1');
+    document.getElementById('p1').removeAttribute('slot');
+
+    /* ---- an unknown element that is not a slot ------------------------ */
+    var threw = false;
+    try {
+      document.getElementById('plain').assignedNodes();
+    } catch (e) {
+      threw = true;
+    }
+    is('assignedNodes on a non-slot throws', threw, true);
+  } catch (e) {
+    row(false, 'the test script itself threw', e && e.message);
+  }
+
+  row(fails === 0, 'TOTAL', fails + ' of ' + (passes + fails) + ' failed');
+  document.title = fails === 0 ? 'slot: all ' + passes + ' pass' :
+                                 'slot: ' + fails + ' FAILED';
+})();
+</script>

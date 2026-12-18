@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Media Source Extensions fixture</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  video { background: #222; border: 1px solid #888; width: 320px; height: 240px; }
+  button { font: 13px sans-serif; padding: 3px 10px; margin: 0 6px 6px 0; }
+  #status { font: 12px monospace; background: #eef; border: 1px solid #99c;
+            padding: 6px; margin: 8px 0; white-space: pre; }
+  #log { font: 12px monospace; white-space: pre; background: #f4f4f4;
+         border: 1px solid #ccc; padding: 6px; height: 260px; overflow: auto; }
+  #types { font: 12px monospace; white-space: pre; }
+</style>
+
+<h1>MediaSource fixture</h1>
+<p>30-second clip, 320x240 H.264 + AAC (a beep every second), fed to
+<code>MediaSource</code> the way a site's player does it: two
+SourceBuffers, fragmented MP4, segments appended a few seconds ahead of the
+playhead. The picture counts seconds in its top-left corner.</p>
+
+<video id="v"></video>
+<div>
+  <button id="play">play</button>
+  <button id="pause">pause</button>
+  <button id="seek">seek to 20 s</button>
+  <button id="low">switch to 160x120</button>
+  <button id="drop">remove 0..8 s</button>
+</div>
+<div id="status">starting...</div>
+<div id="log"></div>
+<h2>MediaSource.isTypeSupported</h2>
+<div id="types"></div>
+
+<script>
+(function () {
+  var v = document.getElementById('v');
+  var logEl = document.getElementById('log');
+  var statusEl = document.getElementById('status');
+  var files = {};
+  var ms, sbv, sba;
+  var queue = { v: [], a: [] };
+  var next = { v: 0, a: 0 };
+  var lowNext = -1;
+  var ended = false;
+  var t0 = Date.now();
+
+  function log(s) {
+    var line = ((Date.now() - t0) / 1000).toFixed(1) + 's  ' + s;
+    logEl.textContent += line + '\n';
+    logEl.scrollTop = logEl.scrollHeight;
+    try { console.log('MSETEST ' + s); } catch (e) { }
+  }
+
+  function rangesText(r) {
+    var out = [], i;
+    try {
+      for (i = 0; i < r.length; i++) {
+        out.push('[' + r.start(i).toFixed(2) + ',' + r.end(i).toFixed(2) + ')');
+      }
+    } catch (e) { return 'threw ' + e; }
+    return out.join(' ') || '(none)';
+  }
+
+  function status() {
+    statusEl.textContent =
+      'currentTime ' + (+v.currentTime).toFixed(2) +
+      '  readyState ' + v.readyState +
+      '  paused ' + v.paused + '  seeking ' + v.seeking +
+      '  ended ' + v.ended + '\n' +
+      'element buffered ' + rangesText(v.buffered) +
+      '  duration ' + v.duration + '\n' +
+      'MediaSource ' + (ms ? ms.readyState : '-') +
+      '  video sb ' + (sbv ? rangesText(sbv.buffered) : '-') +
+      '  audio sb ' + (sba ? rangesText(sba.buffered) : '-');
+  }
+
+  function load(name, done) {
+    var x = new XMLHttpRequest();
+    x.open('GET', name, true);
+    x.responseType = 'arraybuffer';
+    x.onload = function () {
+      if (!x.response || !x.response.byteLength) {
+        log('LOAD FAILED ' + name + ' status=' + x.status);
+        return;
+      }
+      done(new Uint8Array(x.response));
+    };
+    x.onerror = function () { log('LOAD FAILED ' + name); };
+    x.send();
+  }
+
+  /* init = everything up to the end of moov; then one piece per moof+mdat. */
+  function split(bytes) {
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var p = 0, init = null, segs = [], start = -1;
+    while (p + 8 <= bytes.length) {
+      var size = dv.getUint32(p);
+      var type = String.fromCharCode(bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]);
+      if (size < 8) break;
+      if (type === 'moov') init = bytes.subarray(0, p + size);
+      if (type === 'moof') start = p;
+      if (type === 'mdat' && start >= 0) { segs.push(bytes.subarray(start, p + size)); start = -1; }
+      p += size;
+    }
+    return { init: init, segs: segs };
+  }
+
+  function bufferedEnd(sb) {
+    var r = sb.buffered;
+    return r.length ? r.end(r.length - 1) : 0;
+  }
+
+  /* Keep about six seconds ahead of the playhead, like a player. */
+  function pump() {
+    if (!ms || ms.readyState !== 'open') return;
+    feed(sbv, 'v');
+    feed(sba, 'a');
+    if (!ended && next.v >= files.v.segs.length && next.a >= files.a.segs.length &&
+        !sbv.updating && !sba.updating) {
+      ended = true;
+      log('endOfStream()');
+      ms.endOfStream();
+    }
+  }
+
+  function feed(sb, k) {
+    var f = k === 'v' ? (lowNext >= 0 ? files.low : files.v) : files.a;
+    var piece;
+    if (sb.updating) return;
+    if (queue[k].length) {
+      piece = queue[k].shift();
+    } else {
+      if (next[k] >= files[k].segs.length) return;
+      if (bufferedEnd(sb) - v.currentTime > 6 && next[k] > 1) return;
+      piece = f.segs[next[k]];
+      next[k]++;
+    }
+    try {
+      sb.appendBuffer(piece);
+    } catch (e) {
+      log('appendBuffer threw ' + e.name + ': ' + e.message);
+    }
+  }
+
+  function start() {
+    if (!window.MediaSource) {
+      log('NO window.MediaSource');
+      return;
+    }
+    ms = new MediaSource();
+    log('MediaSource created, readyState ' + ms.readyState);
+    ms.addEventListener('sourceopen', function () {
+      log('sourceopen, readyState ' + ms.readyState);
+      URL.revokeObjectURL(v.src);
+      sbv = ms.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+      sba = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+      ms.duration = 30;
+      [sbv, sba].forEach(function (sb, i) {
+        var n = 0;
+        sb.addEventListener('updateend', function () {
+          n++;
+          if (n <= 3 || n % 5 === 0) log((i ? 'audio' : 'video') + ' updateend #' + n);
+          pump();
+        });
+        sb.addEventListener('error', function () { log((i ? 'audio' : 'video') + ' SourceBuffer error'); });
+      });
+      queue.v.push(files.v.init);
+      queue.a.push(files.a.init);
+      pump();
+    });
+    ms.addEventListener('sourceended', function () { log('sourceended'); });
+    ms.addEventListener('sourceclose', function () { log('sourceclose'); });
+    v.src = URL.createObjectURL(ms);
+    log('video.src = ' + v.src);
+  }
+
+  ['loadstart', 'durationchange', 'loadedmetadata', 'loadeddata', 'canplay',
+   'canplaythrough', 'play', 'playing', 'pause', 'waiting', 'seeking',
+   'seeked', 'ended', 'error', 'resize'].forEach(function (t) {
+    v.addEventListener(t, function () {
+      var extra = '';
+      if (t === 'loadedmetadata' || t === 'resize') extra = ' ' + v.videoWidth + 'x' + v.videoHeight;
+      if (t === 'error') extra = ' code=' + (v.error && v.error.code);
+      log('<video> ' + t + ' t=' + (+v.currentTime).toFixed(2) + ' rs=' + v.readyState + extra);
+    });
+  });
+  v.addEventListener('timeupdate', function () { pump(); });
+
+  document.getElementById('play').onclick = function () {
+    var p = v.play();
+    if (p && p.then) p.then(function () { log('play() resolved'); },
+                            function (e) { log('play() rejected ' + e); });
+  };
+  document.getElementById('pause').onclick = function () { v.pause(); };
+  document.getElementById('seek').onclick = function () {
+    /* A player drops what it was fetching and fetches from the target. */
+    sbv.abort(); sba.abort();
+    queue.v = []; queue.a = [];
+    next.v = 10; next.a = 10;
+    if (lowNext >= 0) lowNext = 10;
+    ended = false;
+    v.currentTime = 20;
+    log('currentTime = 20');
+    pump();
+  };
+  document.getElementById('low').onclick = function () {
+    if (!files.low) return;
+    lowNext = next.v;
+    queue.v.push(files.low.init);
+    log('switching to 160x120 from segment ' + next.v);
+    pump();
+  };
+  document.getElementById('drop').onclick = function () {
+    if (sbv.updating || sba.updating) { log('busy, try again'); return; }
+    sbv.remove(0, 8);
+    sba.remove(0, 8);
+    log('remove(0, 8)');
+  };
+
+  var types = [
+    'video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.4d401e"',
+    'video/mp4; codecs="avc1.4d401f"', 'video/mp4; codecs="avc1.640028"',
+    'video/mp4; codecs="avc1.4d401e"; width=640; height=360; framerate=30',
+    'video/mp4; codecs="avc1.4d401e"; width=1280; height=720',
+    'audio/mp4; codecs="mp4a.40.2"', 'audio/mp4; codecs="mp4a.40.5"',
+    'video/webm; codecs="vp9"', 'video/mp4; codecs="vp09.00.10.08"',
+    'video/mp4; codecs="av01.0.05M.08"', 'audio/webm; codecs="opus"',
+    'video/mp4; codecs="hev1.1.6.L93.B0"'
+  ];
+  document.getElementById('types').textContent = window.MediaSource ?
+    types.map(function (t) { return (MediaSource.isTypeSupported(t) ? 'yes  ' : 'no   ') + t; }).join('\n') :
+    'no MediaSource';
+
+  load('mse-v320.mp4', function (b) {
+    files.v = split(b);
+    log('video file: init ' + files.v.init.length + 'B, ' + files.v.segs.length + ' segments');
+    load('mse-a.mp4', function (b2) {
+      files.a = split(b2);
+      log('audio file: init ' + files.a.init.length + 'B, ' + files.a.segs.length + ' segments');
+      load('mse-v160.mp4', function (b3) {
+        files.low = split(b3);
+        start();
+      });
+    });
+  });
+
+  setInterval(status, 500);
+})();
+</script>

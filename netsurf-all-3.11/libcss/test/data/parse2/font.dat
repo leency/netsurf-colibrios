@@ -91,6 +91,13 @@
 | *
 |  font-style: normal
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: normal
 |  font-size: 10pt
 |  line-height: normal
@@ -156,6 +163,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: normal
 |  font-size: 10pt
 |  line-height: normal
@@ -169,6 +183,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: normal
 |  font-size: 10pt
 |  line-height: normal
@@ -182,6 +203,13 @@
 | *
 |  font-style: normal
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -195,6 +223,13 @@
 | *
 |  font-style: normal
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -208,6 +243,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -221,6 +263,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -234,6 +283,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -247,6 +303,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -260,6 +323,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -273,6 +343,13 @@
 | *
 |  font-style: italic
 |  font-variant: small-caps
+|  font-variant-caps: small-caps
+|  font-variant-ligatures: 0x0
+|  font-variant-numeric: 0x0
+|  font-variant-east-asian: 0x0
+|  font-variant-position: 0x0
+|  font-variant-emoji: 0x0
+|  font-variant-alternates: normal
 |  font-weight: bold
 |  font-size: 10pt
 |  line-height: normal
@@ -399,6 +476,13 @@
 #expected
 | *
 |  font-variant: inherit
+|  font-variant-caps: inherit
+|  font-variant-ligatures: inherit
+|  font-variant-numeric: inherit
+|  font-variant-east-asian: inherit
+|  font-variant-alternates: inherit
+|  font-variant-position: inherit
+|  font-variant-emoji: inherit
 #reset
 
 #data
@@ -473,6 +557,13 @@
 | *
 |  font-style: normal !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: normal !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -538,6 +629,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: normal !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -551,6 +649,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: normal !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -564,6 +669,13 @@
 | *
 |  font-style: normal !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -577,6 +689,13 @@
 | *
 |  font-style: normal !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -590,6 +709,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -603,6 +729,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -616,6 +749,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -629,6 +769,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -642,6 +789,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important
@@ -655,6 +809,13 @@
 | *
 |  font-style: italic !important
 |  font-variant: small-caps !important
+|  font-variant-caps: small-caps !important
+|  font-variant-ligatures: 0x0 !important
+|  font-variant-numeric: 0x0 !important
+|  font-variant-east-asian: 0x0 !important
+|  font-variant-position: 0x0 !important
+|  font-variant-emoji: 0x0 !important
+|  font-variant-alternates: normal !important
 |  font-weight: bold !important
 |  font-size: 10pt !important
 |  line-height: normal !important

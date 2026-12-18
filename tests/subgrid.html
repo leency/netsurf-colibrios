@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>subgrid: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; overflow-wrap: anywhere; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+.note { color: #666; margin: 0.3em 0 0.6em; }
+.cell { background: #dde; outline: 1px solid #99a; }
+
+/* ---- rows ------------------------------------------------------------ *
+ * The parent fixes two row heights. #rsub spans BOTH of them and takes
+ * them as its own track list, so its two children come out 30 and 70 -- the
+ * parent's numbers, not its own content's.
+ *
+ * Spanning every track is the shape subgrid is used in and the one this port
+ * reproduces exactly: it has no shared tracks, so it copies the parent's
+ * TEMPLATE and re-sizes it against the same extent. A subgrid narrower than
+ * its parent takes only the tracks it spans, re-sized against its own extent
+ * -- exact for one track, which is the case ibm.com's cards need; see
+ * tests/cardoutline.html. */
+#rowgrid {
+	display: grid;
+	grid-template-columns: 120px 120px;
+	grid-template-rows: 30px 70px;
+	width: 240px;
+}
+#rowgrid > div { background: #eee; }
+#rsub {
+	grid-column: 2;
+	grid-row: 1 / -1;
+	display: grid;
+	grid-template-rows: subgrid;
+}
+#rsub > div { background: #dde; }
+
+/* The control: identical, minus the subgrid. Two auto rows over a 100px
+   box, so each takes half. If this one also reported 30/70 the fixture
+   would be measuring the parent through the child rather than the track
+   list. */
+#rowgrid2 {
+	display: grid;
+	grid-template-columns: 120px 120px;
+	grid-template-rows: 30px 70px;
+	width: 240px;
+}
+#rplain {
+	grid-column: 2;
+	grid-row: 1 / -1;
+	display: grid;
+	grid-template-rows: 1fr 1fr;
+}
+
+/* Custom properties inherit, so the carrier the rewrite pass mints is
+   visible to every descendant. Only a DIRECT child may act on it: this
+   grandchild grid must keep its own auto rows. */
+#rowgrid3 {
+	display: grid;
+	grid-template-columns: 120px;
+	grid-template-rows: 30px 70px;
+	width: 120px;
+}
+#rmid { grid-row: 1 / -1; display: grid; grid-template-rows: subgrid; }
+#rdeep { display: grid; grid-template-rows: 1fr 1fr; height: 20px; }
+
+/* ---- columns --------------------------------------------------------- *
+ * The axis that already worked (samsung.com's review histogram), asserted
+ * so the shared helper cannot break it. Each row spans all three columns
+ * and borrows the template, so the cells line up down the page. */
+#colgrid {
+	display: grid;
+	grid-template-columns: 40px 100px 60px;
+	width: 200px;
+}
+#colgrid > div {
+	grid-column: 1 / -1;
+	display: grid;
+	grid-template-columns: subgrid;
+}
+#colgrid span { display: block; height: 8px; background: #dde; }
+</style>
+</head>
+<body>
+
+<!-- Regression fixture for `grid-template-rows/columns: subgrid`.
+
+     libcss has no `subgrid` value at all. css.c's rewrite pass leaves a
+     carrier custom property (--ns-subgrid-rows / --ns-subgrid-cols) behind
+     instead, and layout_grid.c borrows the parent's track list from it.
+     Until 2026-09-04 only the COLUMN carrier was ever read: the row one was
+     minted and dropped on the floor, so `grid-template-rows: subgrid` was a
+     declaration that did nothing -- and CSS.supports() said so, which is
+     what made discuss.codemirror.net serve its crawler HTML (Discourse
+     probes exactly that declaration). See tests/csssupports.html.
+
+     The sheet-level answer is deliberately still false: an
+     `@supports (grid-template-rows: subgrid)` block stays dropped, because
+     letting one through collapsed eBay's "Today's Deals" carousel. This
+     fixture is about the declaration, not the at-rule.
+
+     Measured in window.onload -- NetSurf defers layout, so an offset* read
+     during the parse returns 0, and a 0 satisfies most comparisons. -->
+
+<h1>subgrid</h1>
+
+<div id="verdict">script did not run</div>
+
+<h2>rows: a subgrid spanning both parent rows</h2>
+<div id="rowgrid">
+	<div></div>
+	<div id="rsub"><div id="ra"></div><div id="rb"></div></div>
+</div>
+
+<h2>rows: the same box without subgrid</h2>
+<div id="rowgrid2">
+	<div></div>
+	<div id="rplain"><div id="pa"></div><div id="pb"></div></div>
+</div>
+
+<h2>rows: a grandchild must not inherit the carrier</h2>
+<div id="rowgrid3">
+	<div id="rmid"><div id="rdeep"><div id="da"></div><div id="db"></div></div></div>
+</div>
+
+<h2>columns: three rows sharing one track list</h2>
+<div id="colgrid">
+	<div><span id="c11"></span><span id="c12"></span><span id="c13"></span></div>
+	<div><span id="c21"></span><span id="c22"></span><span id="c23"></span></div>
+</div>
+
+<div id="report"></div>
+
+<script>
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+/* The box tree is integer CSS px, so allow 1px of rounding slop. */
+function near(a, b) { return Math.abs(a - b) <= 1; }
+
+function eq(name, got, want) {
+	var good = near(got, want);
+	total++;
+	if (!good) failed++;
+	if (current) {
+		current.total++;
+		if (good) current.pass++;
+		renderCount(current);
+	}
+	row(good ? "pass" : "fail", (good ? "PASS  " : "FAIL  ") + name +
+		(good ? "  =" + got : "  got [" + got + "] want [" + want + "]"));
+}
+
+function ok(name, cond, detail) {
+	var good = (cond === true);
+	total++;
+	if (!good) failed++;
+	if (current) {
+		current.total++;
+		if (good) current.pass++;
+		renderCount(current);
+	}
+	row(good ? "pass" : "fail", (good ? "PASS  " : "FAIL  ") + name +
+		(detail === undefined ? "" : "  (" + detail + ")"));
+}
+
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+function h(id) { return document.getElementById(id).offsetHeight; }
+function w(id) { return document.getElementById(id).offsetWidth; }
+
+window.onload = function () {
+	var verdict;
+
+	section("the fixture laid out at all");
+	/* Without this, every height below is 0 and 0 == 0 passes a lot of
+	   comparisons that mean nothing. */
+	eq("the row grid is as tall as its tracks", h("rowgrid"), 100);
+	eq("the column grid is as wide as its tracks", w("colgrid"), 200);
+
+	section("grid-template-rows: subgrid");
+	probe("#rsub height", h("rsub"));
+	eq("the subgrid fills both parent rows", h("rsub"), 100);
+	/* The assertion: the child's tracks are the PARENT's, so its two
+	   children are 30 and 70 -- not 50 and 50, which is what two auto
+	   rows over a 100px box give. */
+	eq("its first row is the parent's first track", h("ra"), 30);
+	eq("its second row is the parent's second track", h("rb"), 70);
+
+	section("the same box without subgrid");
+	probe("#rplain height", h("rplain"));
+	eq("the control box is the same height", h("rplain"), 100);
+	eq("but its own 1fr rows split it evenly (first)", h("pa"), 50);
+	eq("...and (second)", h("pb"), 50);
+	/* Stated as a comparison too, so an engine whose fr rounding differs
+	   still reports the thing that matters. */
+	ok("subgrid and non-subgrid disagree", h("ra") !== h("pa"),
+	   h("ra") + " vs " + h("pa"));
+
+	section("the carrier does not reach a grandchild");
+	/* Custom properties inherit. #rdeep is a grid two levels down with
+	   its own 1fr rows and a 20px height; if it picked the carrier up it
+	   would be 30/70 like #rsub instead of 10/10. */
+	probe("#rdeep height", h("rdeep"));
+	eq("the grandchild keeps its own height", h("rdeep"), 20);
+	eq("and its own tracks (first)", h("da"), 10);
+	eq("and its own tracks (second)", h("db"), 10);
+
+	section("grid-template-columns: subgrid");
+	probe("row 1 cells", w("c11") + "," + w("c12") + "," + w("c13"));
+	probe("row 2 cells", w("c21") + "," + w("c22") + "," + w("c23"));
+	eq("row 1 borrows track 1", w("c11"), 40);
+	eq("row 1 borrows track 2", w("c12"), 100);
+	eq("row 1 borrows track 3", w("c13"), 60);
+	/* What subgrid is FOR: the cells line up between sibling rows. */
+	eq("row 2 lines up on track 1", w("c21"), w("c11"));
+	eq("row 2 lines up on track 2", w("c22"), w("c12"));
+	eq("row 2 lines up on track 3", w("c23"), w("c13"));
+
+	verdict = document.getElementById("verdict");
+	current = null;
+	verdict.textContent = failed === 0 ?
+		("PASS -- " + total + " checks") :
+		("FAILED -- " + failed + " of " + total + " checks");
+	verdict.className = failed === 0 ? "pass" : "fail";
+	document.title = (failed === 0 ? "PASS" : "FAIL") + ": subgrid";
+};
+</script>
+</body>
+</html>

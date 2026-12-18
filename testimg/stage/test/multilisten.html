@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>multiple listeners</title>
+<style>body{font:13px monospace;margin:10px}.bad{color:#a00;font-weight:bold}.ok{color:#060}</style>
+</head><body><div id="el">el</div><div id="out"></div>
+<script>
+var out=document.getElementById('out');
+function p(l,g,w){var d=document.createElement('div');
+ d.className=(String(g)===w)?'ok':'bad';
+ d.appendChild(document.createTextNode(l+' = '+g+'  (want '+w+')'));out.appendChild(d);}
+function fire(t,n){var e=document.createEvent('Event');e.initEvent(n,true,false);t.dispatchEvent(e);}
+
+var r=[];
+document.addEventListener('p1',function(){r.push('a');});
+document.addEventListener('p1',function(){r.push('b');});
+document.addEventListener('p1',function(){r.push('c');});
+fire(document,'p1');
+p('3 listeners on document',r.join(','),'a,b,c');
+
+var el=document.getElementById('el'), r2=[];
+el.addEventListener('p2',function(){r2.push('1');});
+el.addEventListener('p2',function(){r2.push('2');});
+fire(el,'p2');
+p('2 listeners on element',r2.join(','),'1,2');
+
+var r3=[];
+function keep(){r3.push('keep');}
+function drop(){r3.push('drop');}
+el.addEventListener('p3',keep);
+el.addEventListener('p3',drop);
+el.removeEventListener('p3',drop);
+fire(el,'p3');
+p('removeEventListener keeps the other',r3.join(','),'keep');
+</script></body></html>

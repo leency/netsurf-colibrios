@@ -1,0 +1,121 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>svg icon centering</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { font: 14px sans-serif }
+.row { margin: 8px; display: flex; gap: 12px; align-items: center }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; padding: 13px 11px; box-sizing: border-box;
+  border: 1px solid #345; text-align: center; background: #fff;
+}
+.ico { display: inline-block; width: 18px; height: 18px; line-height: 0 }
+.ref { outline: 1px dotted #c00 }
+</style>
+
+<!-- The microsoft.com scrollslider button shape: inline-flex button,
+     18x18 inline-block icon wrapper, svg with ONLY a viewBox.
+     Chrome: every glyph fills its 18x18 wrapper exactly (svg auto = 100%),
+     dead-centre. F8 this page: each <svg> box must be x0 y0 w18 h18. -->
+<div class="row">
+  <div class="btn"><span class="ico ref"><svg viewBox="0 0 24 24" fill="#234"><path d="M10.3 19.7a1 1 0 0 0 1.4-1.4L6.3 13H20a1 1 0 1 0 0-2H6.3l5.4-5.3a1 1 0 1 0-1.4-1.4l-7 7a1 1 0 0 0 0 1.4z"/></svg></span></div>
+  <span>btn &gt; ico &gt; svg(viewBox only)</span>
+</div>
+
+<div class="row">
+  <span class="ico ref"><svg viewBox="0 0 24 24" fill="#234"><circle cx="12" cy="12" r="10"/></svg></span>
+  <span>bare 18x18 ico, no button</span>
+</div>
+
+<div class="row">
+  <div style="width:18px;text-align:center" class="ref"><svg viewBox="0 0 24 24" fill="#234"><rect x="2" y="2" width="20" height="20"/></svg></div>
+  <span>18px block, text-align:center, auto svg</span>
+</div>
+
+<div class="row">
+  <div style="width:18px;text-align:center" class="ref"><svg viewBox="0 0 24 24" width="18" height="18" fill="#234"><rect x="2" y="2" width="20" height="20"/></svg></div>
+  <span>same but svg has width/height attrs (control)</span>
+</div>
+
+<!-- The variants below replicate HOW the site builds the same shape:
+     script-built DOM (the incremental re-box path, not the parser), a
+     Lit-style shadow root with the icon inside, and Lit's trailing
+     template whitespace after </svg>. The parser-built rows above render
+     centred; if a row below drifts right/up, the bug is in that path. -->
+<div class="row" id="jsrow"></div>
+<div class="row" id="shadowrow"></div>
+<div class="row">
+  <div class="btn"><span class="ico ref"><svg viewBox="0 0 24 24" fill="#234"><path d="M4 4h16v16H4z"/></svg>
+  </span></div>
+  <span>parser-built, but trailing newline after &lt;/svg&gt;</span>
+</div>
+<div class="row">
+  <div class="btn"><span style="display:inline-block;width:18px;height:18px" class="ref"><svg viewBox="0 0 24 24" fill="#234"><circle cx="12" cy="12" r="9"/></svg></span></div>
+  <span>no line-height:0 on the wrapper (site-like strut)</span>
+</div>
+
+<pre id="out"></pre>
+<script>
+/* JS-built copy of row 1: the boxes come from the incremental path. */
+(function () {
+  var row = document.getElementById('jsrow');
+  var btn = document.createElement('div'); btn.className = 'btn';
+  var ico = document.createElement('span'); ico.className = 'ico ref';
+  ico.innerHTML = '<svg viewBox="0 0 24 24" fill="#234">' +
+    '<path d="M10.3 19.7a1 1 0 0 0 1.4-1.4L6.3 13H20a1 1 0 1 0 0-2H6.3' +
+    'l5.4-5.3a1 1 0 1 0-1.4-1.4l-7 7a1 1 0 0 0 0 1.4z"/></svg>';
+  btn.appendChild(ico);
+  row.appendChild(btn);
+  var lbl = document.createElement('span');
+  lbl.textContent = 'JS-built btn > ico > svg';
+  row.appendChild(lbl);
+})();
+
+/* Lit-style: a custom element whose SHADOW holds the icon, with a <style>
+ * and the template's trailing whitespace after the svg. */
+(function () {
+  var row = document.getElementById('shadowrow');
+  var host = document.createElement('x-icobtn');
+  var root = host.attachShadow({mode: 'open'});
+  var ws = String.fromCharCode(10) + '          ';
+  root.innerHTML =
+    '<style>' +
+    '.b{display:inline-flex;align-items:center;justify-content:center;' +
+    'width:44px;height:44px;padding:13px 11px;box-sizing:border-box;' +
+    'border:1px solid #345;text-align:center;background:#fff}' +
+    '.i{display:inline-block;width:18px;height:18px}' +
+    '</style>' +
+    '<div class="b"><span class="i"><svg viewBox="0 0 24 24" fill="#234">' +
+    '<path d="M8 5v14l11-7z"/></svg>' + ws + '</span></div>';
+  row.appendChild(host);
+  var lbl = document.createElement('span');
+  lbl.textContent = 'shadow-built btn > ico > svg (+trailing ws)';
+  row.appendChild(lbl);
+})();
+
+/* Report used geometry, visible in the F10 screenshot.
+ *
+ * Measured twice. The parse row runs from this inline script, before any
+ * layout: an svg sized by a percentage (or by its parent's box) has no
+ * answer there and reads 0 in NetSurf, where Chrome lays out on demand.
+ * The load row is the one that says whether the icons are sized right. */
+function svgiconRow(tag) {
+  var out = [];
+  var svgs = document.querySelectorAll('svg');
+  var i, r, p;
+  for (i = 0; i < svgs.length; i++) {
+    r = svgs[i].getBoundingClientRect();
+    p = svgs[i].parentNode.getBoundingClientRect();
+    out.push('svg' + i + ': ' + Math.round(r.width) + 'x' +
+      Math.round(r.height) + ' @' + (r.left - p.left).toFixed(1) + ',' +
+      (r.top - p.top).toFixed(1));
+  }
+  return tag + ': ' + out.join(' | ');
+}
+document.getElementById('out').textContent =
+  svgiconRow('parse [before first layout]');
+window.addEventListener('load', function () {
+  document.getElementById('out').textContent += '\n' + svgiconRow('load ');
+});
+</script>

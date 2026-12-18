@@ -40,6 +40,22 @@ bool box_textarea_create_textarea(struct html_content *html,
 
 
 /**
+ * Re-read a form element's `placeholder` attribute into its live widget.
+ *
+ * The hint has no box of its own, so a re-box is not owed for it and a
+ * `placeholder` write is routinely proven to change nothing selectable.
+ * Called from the attribute-mutation path so a page that swaps or drops the
+ * hint after the field exists is followed.
+ *
+ * \param html    html content object
+ * \param box     box carrying the gadget, or NULL
+ * \param node    DOM node for the form element
+ */
+void box_textarea_update_placeholder(struct html_content *html,
+		struct box *box, struct dom_node *node);
+
+
+/**
  * Handle form textarea keypress input
  *
  * \param html    html content object

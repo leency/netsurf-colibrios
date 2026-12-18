@@ -1,0 +1,157 @@
+#data
+* { transition: opacity 3s linear 1s; }
+#errors
+#expected
+| *
+|  transition-property: opacity
+|  transition-duration: 3000ms
+|  transition-timing-function: linear
+|  transition-delay: 1000ms
+#reset
+
+#data
+* { -webkit-transition: opacity 3s linear 1s; }
+#errors
+#expected
+| *
+|  transition-property: opacity
+|  transition-duration: 3000ms
+|  transition-timing-function: linear
+|  transition-delay: 1000ms
+#reset
+
+#data
+* { transition: opacity 3s; }
+#errors
+#expected
+| *
+|  transition-property: opacity
+|  transition-duration: 3000ms
+|  transition-timing-function: ease
+|  transition-delay: 0ms
+#reset
+
+#data
+* { transition: 3s 1s; }
+#errors
+#expected
+| *
+|  transition-property: all
+|  transition-duration: 3000ms
+|  transition-timing-function: ease
+|  transition-delay: 1000ms
+#reset
+
+#data
+* { transition: opacity 3s linear 1s, transform 500ms ease-in-out 2s; }
+#errors
+#expected
+| *
+|  transition-property: opacity, transform
+|  transition-duration: 3000ms
+|  transition-timing-function: linear, ease-in-out
+|  transition-delay: 1000ms, 2000ms
+#reset
+
+#data
+* { transition: opacity 3s linear -1s; }
+#errors
+#expected
+| *
+|  transition-property: opacity
+|  transition-duration: 3000ms
+|  transition-timing-function: linear
+|  transition-delay: -1000ms
+#reset
+
+#data
+* { transition: opacity; }
+#errors
+#expected
+| *
+|  transition-property: opacity
+|  transition-duration: 0ms
+|  transition-timing-function: ease
+|  transition-delay: 0ms
+#reset
+
+#data
+* { transition: none; }
+#errors
+#expected
+| *
+|  transition-property: none
+|  transition-duration: 0ms
+|  transition-timing-function: ease
+|  transition-delay: 0ms
+#reset
+
+#data
+* { transition: all 2s steps(4, jump-start) 100ms; }
+#errors
+#expected
+| *
+|  transition-property: all
+|  transition-duration: 2000ms
+|  transition-timing-function: steps(4, jump-start)
+|  transition-delay: 100ms
+#reset
+
+#data
+* { transition: width 1s cubic-bezier(0.1, 0.7, 1, 0.1) 0s; }
+#errors
+#expected
+| *
+|  transition-property: width
+|  transition-duration: 1000ms
+|  transition-timing-function: cubic-bezier(0.100, 0.700, 1, 0.100)
+|  transition-delay: 0ms
+#reset
+
+#data
+* { transition: inherit; }
+#errors
+#expected
+| *
+|  transition-property: inherit
+|  transition-duration: inherit
+|  transition-timing-function: inherit
+|  transition-delay: inherit
+#reset
+
+#data
+* { transition-duration: 1s, 3s; transition-delay: 250ms; }
+#errors
+#expected
+| *
+|  transition-duration: 3000ms
+|  transition-delay: 250ms
+#reset
+
+#data
+* { transition: opacity 3s none 1s; }
+#errors
+#expected
+| *
+#reset
+
+#data
+* { transition: opacity 1s 2s 3s; }
+#errors
+#expected
+| *
+#reset
+
+#data
+* { transition: opacity -3s; }
+#errors
+#expected
+| *
+#reset
+
+#data
+* { transition: none, opacity 1s; }
+#errors
+#expected
+| *
+#reset

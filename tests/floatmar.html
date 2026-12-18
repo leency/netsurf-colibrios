@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>float y vs collapsed-through margin</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { margin:0; font:13px Arial, sans-serif }
+
+/* The shape korrespondent.net's header has: empty siblings that contribute
+   only a bottom margin, then a chain of auto-height blocks whose first child
+   is an inline container holding a float. layout_block_context() keeps box->y
+   (parent-relative) and cy (float-container-relative) in step, but the pending
+   margin only reaches cy for an inline container that is NOT the first child --
+   so the float lands as if the margin were not there, while non-floated content
+   beside it is placed correctly. */
+.spacer { height:0; margin-bottom:5px }
+
+.outer { background:#dde }          /* = .layout-header, auto height */
+.strip { background:#c60304; color:#fff }   /* = .header-red, auto height */
+
+/* first child of .strip, holds a float and a non-float control */
+.f     { float:left; width:120px; height:22px; background:#0a0; color:#fff }
+.ctrl  { display:block; width:120px; height:22px; margin:0 0 0 140px;
+	 background:#06c; color:#fff }
+
+/* = .unit-top-banner: an empty grid whose row gap is the only thing in it.
+   This port maps grid to a table, so it is the table path that decides how far
+   following content moves down. */
+.gridbanner { display:grid; grid-template-columns:1fr; gap:10px; width:0;
+	      margin:0 auto }
+.gridbanner > div { height:0 }
+</style>
+</head>
+<body>
+
+<div class="spacer"></div>
+<div class="spacer"></div>
+
+<div class="outer"><div class="strip">
+	<div class="f">float</div>
+	<span class="ctrl">not float</span>
+</div></div>
+
+<div style="padding:16px;font:14px Arial">
+<p><b>What to look for.</b> The green float and the blue block must have the
+same top edge, and both must sit inside the red strip. If the float is drawn
+higher than the blue block &mdash; sticking up out of the red &mdash; then the
+10px of margin from the two spacers above reached <code>box-&gt;y</code> but not
+<code>cy</code>.</p>
+
+<h3>same thing without the spacers</h3>
+</div>
+
+<div class="outer"><div class="strip">
+	<div class="f">float</div>
+	<span class="ctrl">not float</span>
+</div></div>
+
+<div style="padding:16px;font:14px Arial">
+<p>No margin to collapse here, so this pair is the control: green and blue
+should line up in both cases, and the two red strips should look identical.</p>
+
+<h3>inline container that is not the first child</h3>
+</div>
+
+<div class="spacer"></div>
+<div class="spacer"></div>
+
+<div class="outer"><div class="strip">
+	<div style="height:0"></div>
+	<div class="f">float</div>
+	<span class="ctrl">not float</span>
+</div></div>
+
+<div style="padding:16px;font:14px Arial">
+<p>Here an empty block precedes the inline container, so the container is no
+longer the first child and the pending margin does reach <code>cy</code>. If
+this one lines up while the first does not, that is the condition at
+layout.c:4929 confirmed.</p>
+
+<h3>empty grid with a row gap above the strip</h3>
+<p>This is the shape korrespondent.net actually has. The banner above its
+header is a <code>display:grid</code> with a gap and no content; this port maps
+grid to a table, and that box ends up with <code>height:0</code> while its row
+group sits a gap-height lower. Content after it still moves down, so
+<code>box-&gt;y</code> advances &mdash; the question is whether <code>cy</code>,
+which is what floats are placed against, advances with it.</p>
+</div>
+
+<div class="gridbanner"><div></div></div>
+
+<div class="outer"><div class="strip">
+	<div class="f">float</div>
+	<span class="ctrl">not float</span>
+</div></div>
+
+<div style="padding:16px;font:14px Arial">
+<p>Green and blue must still share a top edge. If the green float is drawn
+higher here and only here, the missing offset comes from the zero-height grid,
+not from margin collapsing.</p>
+</div>
+
+</body></html>

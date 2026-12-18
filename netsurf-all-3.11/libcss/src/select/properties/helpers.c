@@ -178,6 +178,60 @@ css_error css__cascade_border_width(uint32_t opv, css_style *style,
 	return CSS_OK;
 }
 
+/**
+ * Cascade a size property: a length, `auto` or `none`, or an intrinsic size.
+ *
+ * CSS Sizing 3/4 gives width, height and their min/max forms four keywords
+ * beyond the CSS 2.1 pair -- fit-content, min-content, max-content and
+ * stretch. All six properties number them identically, in the bytecode and in
+ * the computed style alike, so one cascade serves them all rather than six
+ * copies of the same switch differing only in the spelling of their constants.
+ *
+ * \param opv    Opcode and value
+ * \param style  Style being cascaded from
+ * \param state  Selection state
+ * \param fun    Setter for the property
+ * eturn CSS_OK on success, appropriate error otherwise
+ */
+css_error css__cascade_length_intrinsic(uint32_t opv, css_style *style,
+		css_select_state *state,
+		css_error (*fun)(css_computed_style *, uint8_t, css_fixed,
+				css_unit))
+{
+	/* The zeroth value is INHERIT for every one of these properties, and
+	 * the rest agree code for code -- see enum css_width_e and friends. */
+	uint16_t value = 0;
+	css_fixed length = 0;
+	uint32_t unit = UNIT_PX;
+
+	if (hasFlagValue(opv) == false) {
+		uint16_t bytecode = getValue(opv);
+
+		if (bytecode == WIDTH_SET || bytecode == WIDTH_FIT_CONTENT_LEN) {
+			value = (bytecode == WIDTH_SET) ? CSS_WIDTH_SET :
+					CSS_WIDTH_FIT_CONTENT_LEN;
+			length = *((css_fixed *) style->bytecode);
+			advance_bytecode(style, sizeof(length));
+			unit = *((uint32_t *) style->bytecode);
+			advance_bytecode(style, sizeof(unit));
+		} else if (bytecode <= WIDTH_STRETCH) {
+			/* WIDTH_AUTO is 0 and stands for `none` on the max-*
+			 * properties; the keywords run on from there in the
+			 * order the computed enums use. */
+			value = (uint16_t) (CSS_WIDTH_AUTO + bytecode);
+		}
+	}
+
+	unit = css__to_css_unit(unit);
+
+	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+			getFlagValue(opv))) {
+		return fun(state->computed, value, length, unit);
+	}
+
+	return CSS_OK;
+}
+
 css_error css__cascade_length_auto(uint32_t opv, css_style *style,
 		css_select_state *state,
 		css_error (*fun)(css_computed_style *, uint8_t, css_fixed,
@@ -406,6 +460,18 @@ css_error css__cascade_break_after_before_inside(uint32_t opv,
 		case BREAK_AFTER_AVOID_COLUMN:
 			value = CSS_BREAK_AFTER_AVOID_COLUMN;
 			break;
+		case BREAK_AFTER_RECTO:
+			value = CSS_BREAK_AFTER_RECTO;
+			break;
+		case BREAK_AFTER_VERSO:
+			value = CSS_BREAK_AFTER_VERSO;
+			break;
+		case BREAK_AFTER_REGION:
+			value = CSS_BREAK_AFTER_REGION;
+			break;
+		case BREAK_AFTER_AVOID_REGION:
+			value = CSS_BREAK_AFTER_AVOID_REGION;
+			break;
 		}
 	}
 
@@ -432,6 +498,15 @@ css_error css__cascade_counter_increment_reset(uint32_t opv, css_style *style,
 		case COUNTER_INCREMENT_NAMED:
 		{
 			uint32_t v = getValue(opv);
+
+			/* Upstream never set this, leaving every named
+			 * counter-increment/counter-reset computed as
+			 * INHERIT with an array hanging off it: the array
+			 * survived a straight css_select_style() but
+			 * css_computed_style_compose() then replaced it with
+			 * the parent's, so counters read as if they had never
+			 * been reset or incremented. */
+			value = CSS_COUNTER_INCREMENT_NAMED;
 
 			while (v != COUNTER_INCREMENT_NONE) {
 				css_computed_counter *temp;
@@ -505,3 +580,22 @@ css_error css__cascade_counter_increment_reset(uint32_t opv, css_style *style,
 	return CSS_OK;
 }
 
+
+/**
+ * Mark background-position as having been written by one of its longhands
+ *
+ * background-position-x/y write into the pair that CSS_PROP_BACKGROUND_POSITION
+ * owns, but the cascade records "was this set?" against the property id it
+ * cascaded. Without this the pair's slot still reads unset when the
+ * initial-value pass runs after the cascade, and that pass resets the pair to
+ * 0% 0% -- so a sprite sheet moved with `background-position-y: -972px` alone
+ * showed its first frame.
+ */
+void css__claim_background_position_pair(css_select_state *state)
+{
+	prop_state *pair = &state->props[CSS_PROP_BACKGROUND_POSITION]
+			[state->current_pseudo];
+
+	pair->set = 1;
+	pair->explicit_default = FLAG_VALUE__NONE;
+}

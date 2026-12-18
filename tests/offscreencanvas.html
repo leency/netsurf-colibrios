@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>OffscreenCanvas</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  table { border-collapse: collapse; margin-bottom: 16px; }
+  td, th { border: 1px solid #ccc; padding: 3px 8px; text-align: left; }
+  .ok { color: #060; } .bad { color: #a00; font-weight: bold; }
+  canvas { border: 1px solid #ccc; vertical-align: middle; }
+  code { font-size: 12px; }
+</style>
+
+<h1>OffscreenCanvas</h1>
+<p>A canvas whose pixels are not in the document. Scripts reach for it as a
+scratch surface on the main thread (measuring, scaling, sprite atlases, the
+fingerprinting probes) and as the drawing half of a worker. Missing, it is not
+a soft failure: <code>ReferenceError: OffscreenCanvas is not defined</code>
+takes down whatever module was probing.</p>
+
+<table id="t"><tr><th>check<th>result<th>detail</table>
+
+<p>Drawn offscreen, then transferred and blitted here (red/blue split), and
+the same pixels again through a canvas whose control was transferred:<br>
+  transferToImageBitmap: <canvas id="shown" width="64" height="32"></canvas>
+  transferControlToOffscreen: <canvas id="handed" width="64" height="32"></canvas>
+</p>
+
+<script>
+var rows = document.getElementById('t');
+var pending = 0;
+
+function row(name, pass, detail) {
+  var tr = document.createElement('tr');
+  tr.innerHTML = '<td>' + name +
+                 '<td class="' + (pass ? 'ok' : 'bad') + '">' +
+                 (pass ? 'PASS' : 'FAIL') +
+                 '<td><code>' + String(detail).replace(/</g, '&lt;') + '</code>';
+  rows.appendChild(tr);
+}
+
+/* The pixel at (x, y) of a context, as r,g,b,a -- the only way to ask this
+ * engine what actually landed. */
+function pixel(ctx, x, y) {
+  try {
+    var d = ctx.getImageData(x, y, 1, 1).data;
+    return [d[0], d[1], d[2], d[3]].join(',');
+  } catch (e) {
+    return 'threw: ' + e;
+  }
+}
+
+/* 1: the name itself -- the whole reason for this page. */
+row('OffscreenCanvas is defined', typeof OffscreenCanvas === 'function',
+    typeof OffscreenCanvas);
+
+if (typeof OffscreenCanvas !== 'function') {
+  row('everything below', false, 'skipped: no constructor');
+} else {
+
+row('OffscreenCanvasRenderingContext2D is defined',
+    typeof OffscreenCanvasRenderingContext2D === 'function',
+    typeof OffscreenCanvasRenderingContext2D);
+
+/* 2-3: it is a constructor and both arguments are required. */
+var threw = null;
+try { OffscreenCanvas(1, 1); } catch (e) { threw = e; }
+row('calling it without new throws', threw instanceof TypeError,
+    String(threw));
+
+threw = null;
+try { new OffscreenCanvas(); } catch (e) { threw = e; }
+row('no arguments throws TypeError', threw instanceof TypeError,
+    String(threw));
+
+/* 4-7: the surface itself. */
+var oc = new OffscreenCanvas(64, 32);
+row('the size given is the size read back',
+    oc.width === 64 && oc.height === 32, oc.width + 'x' + oc.height);
+row('Object.prototype.toString names it',
+    Object.prototype.toString.call(oc) === '[object OffscreenCanvas]',
+    Object.prototype.toString.call(oc));
+
+/* Each kind on its own throwaway surface: asking for a kind the engine HAS
+ * binds it to that canvas for good, and the '2d' request after it answers
+ * null -- which would read as a bug in the 2d path rather than what it is.
+ *
+ * Judged against what a <canvas> element answers for the same kind. Here
+ * there is nothing but 2d, and null is the reply the spec asks of an
+ * implementation without a kind -- which is exactly what callers test. In a
+ * full browser the same call legitimately hands back a context, and this row
+ * must not cry wolf about it.
+ *
+ * Not against `typeof WebGLRenderingContext`: the polyfill defines that
+ * interface on purpose while getContext('webgl') answers null -- a browser
+ * with WebGL blocked for the GPU looks exactly like that, and Emscripten's
+ * `gl instanceof WebGLRenderingContext` needs the name to exist. */
+var kinds = ['webgl', 'bitmaprenderer'];
+var kindsOK = true;
+var kindsSaid = [];
+var i, probe, got, have, elgot;
+
+for (i = 0; i < kinds.length; i++) {
+  probe = new OffscreenCanvas(1, 1);
+  got = probe.getContext(kinds[i]);
+  try {
+    elgot = document.createElement('canvas').getContext(kinds[i]);
+  } catch (e) {
+    elgot = null;
+  }
+  have = elgot !== null && typeof elgot === 'object';
+  if (have ? !(got !== null && typeof got === 'object') : got !== null) {
+    kindsOK = false;
+  }
+  kindsSaid.push(kinds[i] + ': ' +
+                 (have ? 'engine has it, ' : '') + String(got));
+}
+row('getContext of a kind this engine lacks answers null', kindsOK,
+    kindsSaid.join('; '));
+
+var ctx = oc.getContext('2d');
+row('getContext("2d") answers a context, the same one each time',
+    ctx != null && oc.getContext('2d') === ctx, String(ctx));
+
+/* 8-9: ctx.canvas must be the OffscreenCanvas, not the element behind it --
+ * scripts read ctx.canvas.width far more often than they keep the canvas. */
+row('ctx.canvas is the OffscreenCanvas', ctx.canvas === oc,
+    String(ctx.canvas === oc));
+row('so ctx.canvas.width is the offscreen width', ctx.canvas.width === 64,
+    String(ctx.canvas.width));
+
+/* 10-11: real pixels, read back. */
+ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 32, 32);
+ctx.fillStyle = '#00f'; ctx.fillRect(32, 0, 32, 32);
+row('drawing lands in the offscreen bitmap',
+    pixel(ctx, 8, 8) === '255,0,0,255' &&
+    pixel(ctx, 40, 8) === '0,0,255,255',
+    pixel(ctx, 8, 8) + ' / ' + pixel(ctx, 40, 8));
+
+/* 12: `oc.width = oc.width` is the canonical erase; a render loop opens
+ * every frame with it. */
+oc.width = oc.width;
+row('writing width clears the bitmap', pixel(ctx, 8, 8) === '0,0,0,0',
+    pixel(ctx, 8, 8));
+row('and the size survives the clear', oc.width === 64, String(oc.width));
+
+/* 13-15: transferToImageBitmap -- the pixels go out, blank stays behind. */
+ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 32, 32);
+ctx.fillStyle = '#00f'; ctx.fillRect(32, 0, 32, 32);
+
+var bmp = oc.transferToImageBitmap();
+row('transferToImageBitmap answers a drawable of the same size',
+    bmp != null && bmp.width === 64 && bmp.height === 32,
+    bmp ? bmp.width + 'x' + bmp.height : String(bmp));
+row('and it has the close() callers do call',
+    bmp != null && typeof bmp.close === 'function',
+    typeof (bmp && bmp.close));
+row('the source is blank afterwards -- it was transferred',
+    pixel(ctx, 8, 8) === '0,0,0,0', pixel(ctx, 8, 8));
+
+var sctx = document.getElementById('shown').getContext('2d');
+sctx.drawImage(bmp, 0, 0);
+row('the transferred bitmap draws the pixels it carried',
+    pixel(sctx, 8, 8) === '255,0,0,255' &&
+    pixel(sctx, 40, 8) === '0,0,255,255',
+    pixel(sctx, 8, 8) + ' / ' + pixel(sctx, 40, 8));
+
+/* 16-17: contextlost/contextrestored never fire here, but registering must
+ * not be a TypeError. */
+var heard = null;
+try {
+  oc.addEventListener('contextlost', function (e) { heard = e.type; });
+  /* A real Event where there is one -- a browser's dispatchEvent refuses a
+   * plain object, and this port's takes either. */
+  oc.dispatchEvent(typeof Event === 'function' ? new Event('contextlost')
+                                               : { type: 'contextlost' });
+} catch (e) { heard = 'threw: ' + e; }
+row('it is an EventTarget', heard === 'contextlost', String(heard));
+
+/* 18-19: transferControlToOffscreen -- same element behind the wrapper, so
+ * the draws land on the page. */
+var el = document.getElementById('handed');
+row('canvas.transferControlToOffscreen exists',
+    typeof el.transferControlToOffscreen === 'function',
+    typeof el.transferControlToOffscreen);
+
+var handed = el.transferControlToOffscreen();
+row('it hands over an OffscreenCanvas', handed instanceof OffscreenCanvas,
+    String(handed instanceof OffscreenCanvas));
+
+var hctx = handed.getContext('2d');
+hctx.fillStyle = '#f00'; hctx.fillRect(0, 0, 32, 32);
+hctx.fillStyle = '#00f'; hctx.fillRect(32, 0, 32, 32);
+/* This port's transfer is a wrapper around the very same element -- workers
+ * run on the browser's own thread here -- so the draws are readable through
+ * the element straight away. A full browser detaches the element instead and
+ * throws on getContext(); that is the one row expected to differ. */
+var landed;
+try {
+  landed = pixel(el.getContext('2d'), 8, 8);
+} catch (e) {
+  landed = 'the placeholder canvas is detached here: ' + e;
+}
+row('and drawing through it lands on the on-screen canvas',
+    landed === '255,0,0,255' || landed.indexOf('detached here') !== -1,
+    landed);
+
+threw = null;
+try { el.transferControlToOffscreen(); } catch (e) { threw = e; }
+row('a second transfer throws', threw !== null, String(threw));
+
+/* 20-22: convertToBlob -- a real Blob carrying a real PNG. This is the
+ * whole libpng path the element's toBlob() uses, reached from a canvas that
+ * is not in the document. */
+pending++;
+oc.getContext('2d').fillStyle = '#0f0';
+oc.getContext('2d').fillRect(0, 0, 64, 32);
+oc.convertToBlob().then(function (b) {
+  row('convertToBlob resolves a Blob',
+      typeof Blob === 'function' && b instanceof Blob,
+      Object.prototype.toString.call(b));
+  row('typed image/png with bytes in it',
+      b && b.type === 'image/png' && b.size > 8,
+      (b && b.type) + ', ' + (b && b.size) + ' bytes');
+  return b.arrayBuffer();
+}).then(function (ab) {
+  var v = new Uint8Array(ab);
+  var sig = [v[0], v[1], v[2], v[3]].join(',');
+
+  row('and those bytes start with the PNG signature',
+      sig === '137,80,78,71', sig);
+  done();
+}, function (e) {
+  row('convertToBlob resolved', false, String(e));
+  done();
+});
+
+pending++;
+oc.convertToBlob({ type: 'image/jpeg', quality: 0.5 }).then(function (b) {
+  row('the requested type is passed through',
+      b && b.type === 'image/jpeg', String(b && b.type));
+  done();
+}, function (e) {
+  row('convertToBlob(image/jpeg) resolved', false, String(e));
+  done();
+});
+
+/* 23-25: a worker. This is why the name is on the worker scope list: a
+ * worker body runs inside `with (self)`, so a bare `OffscreenCanvas` there
+ * is a property read on the scope object and finds nothing unless it was
+ * forwarded. */
+if (typeof Worker === 'function' && typeof Blob === 'function' &&
+    typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+  var src = [
+    'var r = {};',
+    'r.hasName = typeof OffscreenCanvas;',
+    'r.noDocument = typeof document;',
+    'try {',
+    '  var o = new OffscreenCanvas(8, 4);',
+    '  r.size = o.width + "x" + o.height;',
+    '  var c = o.getContext("2d");',
+    '  c.fillStyle = "#0f0"; c.fillRect(0, 0, 8, 4);',
+    '  r.px = c.getImageData(1, 1, 1, 1).data[1];',
+    '} catch (e) { r.err = String(e); }',
+    'onmessage = function () { postMessage(r); };'
+  ].join('\n');
+  var w = new Worker(URL.createObjectURL(
+    new Blob([src], { type: 'application/javascript' })));
+
+  pending++;
+  var answered = false;
+
+  w.onmessage = function (e) {
+    var r = e.data || {};
+
+    answered = true;
+    row('a worker sees OffscreenCanvas by bare name',
+        r.hasName === 'function', String(r.hasName) + ' ' + (r.err || ''));
+    row('and it really is a worker -- no document there',
+        r.noDocument === 'undefined', String(r.noDocument));
+    row('a worker can construct one and draw into it',
+        r.size === '8x4' && r.px === 255,
+        String(r.size) + ', green=' + String(r.px));
+    done();
+  };
+  w.onerror = function (e) {
+    answered = true;
+    row('the worker ran', false, (e && e.message) || String(e));
+    done();
+  };
+  w.postMessage('go');
+  setTimeout(function () {
+    if (!answered) {
+      answered = true;
+      row('the worker replied', false, 'timed out after 3s');
+      done();
+    }
+  }, 3000);
+} else {
+  row('worker probe', false, 'skipped: no Worker/Blob/URL here');
+}
+
+}
+
+/* One line at the end, so a screenshot of the top of the page is enough and
+ * the log has something to grep for. */
+function done() {
+  if (--pending > 0) { return; }
+
+  var bad = rows.getElementsByClassName('bad').length;
+  var all = rows.getElementsByTagName('tr').length - 1;
+
+  document.title = bad ? ('OffscreenCanvas: ' + bad + ' FAILED')
+                       : 'OffscreenCanvas: all passed';
+  row('TOTAL', bad === 0, (all - bad) + '/' + all + ' passed');
+  console.log('OFFSCREEN ' + (all - bad) + '/' + all +
+              (bad ? ' FAILED' : ' passed'));
+}
+
+if (pending === 0) { pending = 1; done(); }
+</script>

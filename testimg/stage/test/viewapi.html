@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>innerText + scrolling: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.note { color: #777; }
+
+/* Fixtures for innerText. The hidden ones must stay hidden: the whole point of
+ * innerText is that it reports what is rendered. */
+#it-ws { width: 20em; }
+#it-hidden { display: none; }
+#it-blocks div { margin: 0; }
+#it-sink { border: 1px solid #ccc; padding: 2px; }
+
+/* A tall page, so there is something to scroll. Each marker is a block so its
+ * offsetTop/getBoundingClientRect are meaningful (a non-replaced inline has a
+ * zero-width box in this port). */
+.spacer { height: 900px; background: #f4f4f4; }
+.marker { height: 40px; background: #dde; }
+
+/* An element with its own scrollbox. */
+#sc-box { width: 120px; height: 60px; overflow: auto; border: 1px solid #999; }
+#sc-inner { height: 400px; width: 300px; background: #eef; }
+</style>
+</head>
+<body>
+
+<h1>innerText + CSSOM-view scrolling</h1>
+
+<!-- Everything is measured from window.onload, never from an inline script:
+     this port defers layout, so an offset read at parse time comes back 0 --
+     and a 0 quietly satisfies most "is it small enough" checks.
+
+     Scroll assertions are relative rather than absolute: the front end clamps
+     scrolling to the document, and the viewport height is whatever the window
+     happens to be, so "the element is now near the top of the viewport" is the
+     honest thing to assert, not a pixel. -->
+
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<h2>innerText fixtures</h2>
+
+<div id="it-ws">one   two
+three</div>
+
+<div id="it-blocks"><div>alpha</div><div>beta</div></div>
+
+<div id="it-hidden">hidden text</div>
+
+<div id="it-script">visible<script>var itScriptRan = 1;</script><style>#nope{color:red}</style></div>
+
+<div id="it-br">line1<br>line2</div>
+
+<div id="it-sink">replaced later</div>
+
+<h2>scroll fixtures</h2>
+
+<div id="sc-box"><div id="sc-inner">scrollbox content</div></div>
+
+<div class="spacer">spacer</div>
+<div class="marker" id="m1">marker 1</div>
+<div class="spacer">spacer</div>
+<div class="marker" id="m2">marker 2</div>
+<div class="spacer">spacer</div>
+
+<script>
+/* ---- harness --------------------------------------------------------- */
+var total = 0, failed = 0;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) { e.className = cls; }
+	if (text !== undefined) { e.textContent = text; }
+	return e;
+}
+
+function head(title) {
+	document.getElementById("report").appendChild(el("h2", null, title));
+}
+
+function row(cls, text) {
+	document.getElementById("report").appendChild(el("div", "row " + cls, text));
+}
+
+function ok(name, cond, detail) {
+	total++;
+	if (cond) {
+		row("pass", "PASS  " + name);
+	} else {
+		failed++;
+		row("fail", "FAIL  " + name +
+		    (detail === undefined ? "" : "  (" + detail + ")"));
+	}
+}
+
+function eq(name, got, want) {
+	ok(name, got === want, "got " + JSON.stringify(got) +
+	   ", want " + JSON.stringify(want));
+}
+
+/* Scroll positions land on integers here and fractional pixels elsewhere, and
+ * a front end may clamp or round by a pixel; near() is for those. */
+function near(name, got, want, slack) {
+	var s = slack === undefined ? 2 : slack;
+
+	ok(name, Math.abs(got - want) <= s,
+	   "got " + got + ", want " + want + " +/-" + s);
+}
+
+function note(text) {
+	row("note", "      " + text);
+}
+
+function section(title, fn) {
+	head(title);
+	try {
+		fn();
+	} catch (e) {
+		total++;
+		failed++;
+		row("fail", "FAIL  " + title + " threw: " +
+		    (e && e.message ? e.message : e));
+	}
+}
+
+function byId(id) { return document.getElementById(id); }
+
+/* ---- innerText ------------------------------------------------------- */
+
+function runInnerText() {
+	section("innerText: reading", function () {
+		var ws = byId("it-ws");
+
+		ok("innerText exists", typeof ws.innerText === "string",
+		   "typeof is " + typeof ws.innerText);
+
+		/* The difference from textContent in one check: the source has a
+		 * run of spaces and a newline, and rendering collapses both. */
+		ok("whitespace is collapsed",
+		   ws.innerText.indexOf("   ") < 0);
+		ok("text is all there",
+		   ws.innerText.indexOf("one") >= 0 &&
+		   ws.innerText.indexOf("two") >= 0 &&
+		   ws.innerText.indexOf("three") >= 0);
+		ok("textContent keeps what innerText collapsed",
+		   ws.textContent.indexOf("   ") >= 0);
+
+		/* Block boundaries become line breaks. */
+		var blocks = byId("it-blocks");
+		ok("block boundary gives a newline",
+		   blocks.innerText.indexOf("\n") >= 0,
+		   JSON.stringify(blocks.innerText));
+		ok("textContent does not",
+		   blocks.textContent.indexOf("\n") < 0);
+		ok("<br> gives a newline",
+		   byId("it-br").innerText.indexOf("\n") >= 0,
+		   JSON.stringify(byId("it-br").innerText));
+
+		/* Not rendered, not reported. */
+		var scr = byId("it-script");
+		ok("script text is left out",
+		   scr.innerText.indexOf("itScriptRan") < 0,
+		   JSON.stringify(scr.innerText));
+		ok("style text is left out",
+		   scr.innerText.indexOf("color:red") < 0);
+		ok("the visible text is kept",
+		   scr.innerText.indexOf("visible") >= 0);
+		ok("textContent, by contrast, has the script source",
+		   scr.textContent.indexOf("itScriptRan") >= 0);
+
+		/* An element that is not rendered has no box; the spec falls back
+		 * to textContent there rather than reporting nothing. */
+		eq("display:none falls back to textContent",
+		   byId("it-hidden").innerText, "hidden text");
+	});
+
+	section("innerText: writing", function () {
+		var sink = byId("it-sink");
+
+		sink.innerText = "first\nsecond";
+
+		ok("the old children are gone",
+		   sink.textContent.indexOf("replaced") < 0);
+		ok("the text is in", sink.textContent.indexOf("first") >= 0 &&
+		   sink.textContent.indexOf("second") >= 0);
+
+		/* The one thing that makes this different from textContent: a
+		 * newline has to become a line break element, because the
+		 * newline itself would render as a space. */
+		var brs = sink.getElementsByTagName("br");
+
+		eq("a newline became one <br>", brs.length, 1);
+
+		/* And unlike innerHTML, markup is text. */
+		sink.innerText = "<b>bold?</b>";
+		eq("markup is not parsed", sink.getElementsByTagName("b").length, 0);
+		ok("markup is literal text",
+		   sink.textContent.indexOf("<b>") >= 0,
+		   JSON.stringify(sink.textContent));
+
+		sink.innerText = "done";
+		eq("plain assignment", sink.textContent, "done");
+	});
+}
+
+/* ---- scrolling ------------------------------------------------------- */
+
+function runScrolling() {
+	var root = document.documentElement;
+
+	section("page metrics", function () {
+		ok("documentElement.scrollHeight > clientHeight",
+		   root.scrollHeight > root.clientHeight,
+		   root.scrollHeight + " vs " + root.clientHeight);
+		note("scrollHeight " + root.scrollHeight +
+		     ", clientHeight " + root.clientHeight +
+		     ", innerHeight " + window.innerHeight);
+		ok("scrollWidth is positive", root.scrollWidth > 0,
+		   "" + root.scrollWidth);
+	});
+
+	section("window.scrollTo / scrollBy", function () {
+		window.scrollTo(0, 0);
+		near("scrolled to the top", window.scrollY, 0);
+
+		window.scrollTo(0, 300);
+		near("scrollTo(0, 300)", window.scrollY, 300);
+		near("documentElement.scrollTop agrees", root.scrollTop, 300);
+		near("pageYOffset agrees", window.pageYOffset, 300);
+
+		window.scrollBy(0, 100);
+		near("scrollBy(0, 100)", window.scrollY, 400);
+
+		window.scrollTo({ top: 200, behavior: "smooth" });
+		near("scrollTo({top}) form", window.scrollY, 200);
+
+		/* A missing coordinate leaves that axis alone. */
+		window.scrollTo({ left: 0 });
+		near("scrollTo({left}) left the vertical alone",
+		     window.scrollY, 200);
+
+		window.scrollTo(0, -50);
+		near("negative clamps to zero", window.scrollY, 0);
+	});
+
+	section("documentElement.scrollTop", function () {
+		root.scrollTop = 250;
+		near("assignment scrolls the page", window.scrollY, 250);
+		near("and reads back", root.scrollTop, 250);
+
+		root.scrollTop = 0;
+		near("back to the top", window.scrollY, 0);
+	});
+
+	section("scrollIntoView", function () {
+		var m2 = byId("m2");
+
+		window.scrollTo(0, 0);
+		m2.scrollIntoView();
+		near("default aligns the top of the element to the viewport",
+		     m2.getBoundingClientRect().top, 0, 4);
+
+		window.scrollTo(0, 0);
+		m2.scrollIntoView(false);
+		near("scrollIntoView(false) aligns the bottom",
+		     m2.getBoundingClientRect().bottom, window.innerHeight, 4);
+
+		window.scrollTo(0, 0);
+		m2.scrollIntoView({ block: "center" });
+		var r = m2.getBoundingClientRect();
+		near("block:center centres it",
+		     r.top + (r.height / 2), window.innerHeight / 2, 6);
+
+		/* nearest does nothing when the element is already on screen. */
+		byId("m1").scrollIntoView();
+		var before = window.scrollY;
+		byId("m1").scrollIntoView({ block: "nearest" });
+		near("block:nearest leaves a visible element alone",
+		     window.scrollY, before);
+
+		window.scrollTo(0, 0);
+	});
+
+	section("element scrollbox", function () {
+		var box = byId("sc-box");
+
+		ok("scrollHeight exceeds clientHeight in an overflow box",
+		   box.scrollHeight > box.clientHeight,
+		   box.scrollHeight + " vs " + box.clientHeight);
+
+		box.scrollTop = 100;
+		near("scrollTop is settable", box.scrollTop, 100, 4);
+		note("box.scrollTop reads " + box.scrollTop);
+
+		box.scrollTop = 0;
+		near("and resettable", box.scrollTop, 0);
+
+		/* An element with nothing to scroll reports zero and ignores
+		 * writes, rather than pretending to scroll. */
+		var plain = byId("it-br");
+
+		eq("a non-scrolling element reads 0", plain.scrollTop, 0);
+		plain.scrollTop = 50;
+		eq("and ignores a write", plain.scrollTop, 0);
+	});
+}
+
+/* Measure after layout, never from the inline script: this port defers layout,
+ * so every offset read at parse time is 0. */
+window.onload = function () {
+	var v = byId("verdict");
+
+	try {
+		runInnerText();
+		runScrolling();
+	} catch (e) {
+		total++;
+		failed++;
+		row("fail", "FAIL  harness threw: " + (e && e.message ? e.message : e));
+	}
+
+	v.textContent = failed === 0 ?
+		("ALL " + total + " CHECKS PASSED") :
+		(failed + " of " + total + " CHECKS FAILED");
+	v.className = failed === 0 ? "pass" : "fail";
+	document.title = "view api: " + (failed === 0 ? "pass" : failed + " failed");
+};
+</script>
+</body>
+</html>

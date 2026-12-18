@@ -1,0 +1,35 @@
+<!doctype html><meta charset=utf-8><title>ebay header repro</title>
+<!-- Three ebay.com masthead cases, numbers measured in Chrome 141.
+     1. .cats is width:1% (=2px) in a flex row; the button inside it
+        shrink-to-fits and overflows to the RIGHT, never to the left.
+     2. a <select> stretched by its flex row centres its label vertically. -->
+<style>
+body{font:14px sans-serif}
+.wrap{align-items:center;display:flex;justify-content:flex-start;min-width:205px;max-width:calc(205px + 16px - .25rem);outline:1px solid #ccc}
+.logo{width:117px;height:48px;background:#ddd;margin-left:16px;flex:none}
+.cats{display:block;margin-right:.5rem;max-width:100px;width:1%;outline:1px solid red}
+.target{display:flex;justify-content:flex-end;align-items:center}
+.title{display:flex;font-size:11px;line-height:.875rem;height:2.5rem;min-width:50px;flex-shrink:10;align-items:center}
+.bar{display:flex;align-items:stretch;width:400px;height:37px;outline:1px solid #ccc;margin-top:20px}
+.bar input{flex:1;border:0}
+.bar select{font-size:11px;line-height:1rem;padding:0 30px 0 15px;border:0;max-width:10rem}
+#out{white-space:pre;font:12px monospace;margin-top:20px}
+</style>
+<div class=wrap><div class=logo></div>
+<div class=cats><div class=fly><button class=target><span class=title>Shop by category</span><i style="width:12px;height:12px;background:#888;display:block"></i></button></div></div>
+</div>
+<div class=bar><input value="Search for anything"><select id=cat><option>All Categories</option></select></div>
+<div id=out></div>
+<script>
+onload=()=>{
+ const r=(s)=>document.querySelector(s).getBoundingClientRect();
+ const g=(s)=>s+': x='+Math.round(r(s).x)+' w='+Math.round(r(s).width)+' h='+Math.round(r(s).height);
+ const fail=[];
+ /* The button must not hang off the LEFT of .cats (it did: x=-63 relative). */
+ if (r('.target').x < r('.cats').x) fail.push('button overflows LEFT of .cats');
+ /* The select is stretched to the bar height. */
+ if (Math.round(r('#cat').height) !== 37) fail.push('select not stretched to 37');
+ out.textContent=[g('.wrap'),g('.logo'),g('.cats'),g('.target'),g('.title'),g('#cat'),
+   fail.length?('FAIL: '+fail.join('; ')):'PASS'].join('\n');
+};
+</script>

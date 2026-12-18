@@ -1,0 +1,43 @@
+/* HTML menu element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLMenuElement(struct dom_html_element *html_menu_element::html_element);
+
+getter HTMLMenuElement::compact();
+setter HTMLMenuElement::compact();
+
+prologue HTMLMenuElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLMenuElement::label()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "label");
+%}
+
+setter HTMLMenuElement::label()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "label", val);
+%}
+
+getter HTMLMenuElement::type()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "type");
+%}
+
+setter HTMLMenuElement::type()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "type", val);
+%}

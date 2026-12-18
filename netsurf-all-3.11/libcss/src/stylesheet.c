@@ -10,6 +10,7 @@
 #include <stdarg.h>
 
 #include "stylesheet.h"
+#include "customprop.h"
 #include "bytecode/bytecode.h"
 #include "parse/language.h"
 #include "parse/mq.h"
@@ -21,6 +22,31 @@
 static css_error _add_selectors(css_stylesheet *sheet, css_rule *rule);
 static css_error _remove_selectors(css_stylesheet *sheet, css_rule *rule);
 static size_t _rule_size(const css_rule *rule);
+
+/**
+ * First child of a conditional group rule (@media, @supports)
+ *
+ * \param rule  Rule to inspect
+ * \return First contained rule, or NULL if there are none or the rule is
+ *         not a conditional group rule
+ */
+static inline css_rule *_rule_first_child(const css_rule *rule)
+{
+	if (rule->type == CSS_RULE_MEDIA)
+		return ((const css_rule_media *) rule)->first_child;
+
+	if (rule->type == CSS_RULE_SUPPORTS)
+		return ((const css_rule_supports *) rule)->first_child;
+
+	/* @keyframes is not a conditional group rule -- its children are
+	 * keyframe blocks, not rulesets -- but it holds them in the same
+	 * shape, and the walkers that only want to reach every rule may as
+	 * well descend into it. */
+	if (rule->type == CSS_RULE_KEYFRAMES)
+		return ((const css_rule_keyframes *) rule)->first_child;
+
+	return NULL;
+}
 
 /**
  * Add a string to a stylesheet's string vector.
@@ -147,16 +173,23 @@ css_error css_stylesheet_create(const css_stylesheet_params *params,
 
 	sheet->inline_style = params->inline_style;
 
-	if (params->inline_style) {
-		error = css__parser_create_for_inline_style(params->charset,
-				(params->charset != NULL) ?
-				CSS_CHARSET_DICTATED : CSS_CHARSET_DEFAULT,
-				&sheet->parser);
-	} else {
-		error = css__parser_create(params->charset,
-				(params->charset != NULL) ?
-				CSS_CHARSET_DICTATED : CSS_CHARSET_DEFAULT,
-				&sheet->parser);
+	{
+		/* A charset that is only the referring document's encoding
+		 * must lose to the sheet's own BOM/@charset; REFERRED does
+		 * exactly that in css__charset_extract(). */
+		css_charset_source cs_source = CSS_CHARSET_DEFAULT;
+		if (params->charset != NULL)
+			cs_source = params->charset_is_fallback ?
+				CSS_CHARSET_REFERRED : CSS_CHARSET_DICTATED;
+
+		if (params->inline_style) {
+			error = css__parser_create_for_inline_style(
+					params->charset, cs_source,
+					&sheet->parser);
+		} else {
+			error = css__parser_create(params->charset, cs_source,
+					&sheet->parser);
+		}
 	}
 
 	if (error != CSS_OK) {
@@ -275,6 +308,23 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
 
 	css__selector_hash_destroy(sheet->selectors);
 
+	/* `:is()` / `:where()` arguments. They outlive the rules that
+	 * referenced them because a detail is copied by value whenever its
+	 * selector grows, so no single detail can own one. */
+	while (sheet->selector_lists != NULL) {
+		css_selector_list *list = sheet->selector_lists;
+		uint32_t i;
+
+		sheet->selector_lists = list->next;
+
+		for (i = 0; i < list->n_selectors; i++)
+			css__stylesheet_selector_destroy(sheet,
+					list->selectors[i]);
+
+		free(list->selectors);
+		free(list);
+	}
+
 	/* These three may have been destroyed when parsing completed */
 	if (sheet->parser_frontend != NULL)
 		css__language_destroy(sheet->parser_frontend);
@@ -284,6 +334,9 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
 
 	if (sheet->cached_style != NULL)
 		css__stylesheet_style_destroy(sheet->cached_style);
+
+	/* destroy retained custom property values */
+	css__custom_blobs_destroy(sheet);
 
 	/* destroy string vector */
 	for (index = 0; index < sheet->string_vector_c; index++) {
@@ -458,6 +511,56 @@ css_error css_stylesheet_register_import(css_stylesheet *parent,
 }
 
 /**
+ * Replace the sheet registered against a numbered @import rule
+ *
+ * \param parent  Parent stylesheet
+ * \param index   Index of the import rule, counting import rules from 0 in
+ *                the order the client was told about them
+ * \param import  Imported sheet
+ * \return CSS_OK on success,
+ *	   CSS_INVALID if \a parent has no import rule at \a index,
+ *	   appropriate error otherwise.
+ *
+ * css_stylesheet_register_import() fills the first import rule that has no
+ * sheet yet, which is all a client needs while it registers its imports in
+ * order. A client that stands a placeholder in for an import whose fetch has
+ * not finished has no such rule left to fill: it must be able to name the
+ * rule it wants to correct. Replacing the sheet leaves the rule where it is,
+ * so the imported rules keep their place in the cascade.
+ *
+ * Ownership of the imported stylesheet is retained by the client.
+ */
+css_error css_stylesheet_replace_import(css_stylesheet *parent,
+		uint32_t index, css_stylesheet *import)
+{
+	css_rule *r;
+	uint32_t n = 0;
+
+	if (parent == NULL || import == NULL)
+		return CSS_BADPARM;
+
+	for (r = parent->rule_list; r != NULL; r = r->next) {
+		css_rule_import *i = (css_rule_import *) r;
+
+		if (r->type != CSS_RULE_UNKNOWN &&
+				r->type != CSS_RULE_CHARSET &&
+				r->type != CSS_RULE_IMPORT)
+			break;
+
+		if (r->type != CSS_RULE_IMPORT)
+			continue;
+
+		if (n++ == index) {
+			i->sheet = import;
+
+			return CSS_OK;
+		}
+	}
+
+	return CSS_INVALID;
+}
+
+/**
  * Retrieve the language level of a stylesheet
  *
  * \param sheet	 The stylesheet to retrieve the language level of
@@ -614,6 +717,776 @@ css_error css_stylesheet_size(css_stylesheet *sheet, size_t *size)
 	*size = bytes;
 
 	return CSS_OK;
+}
+
+/* Defined below, next to the main feature walk that shares it. */
+static css_error scan_class_attr_pattern(const css_selector_detail *detail,
+		css_selector_feature feature, css_selector_feature_fn cb, void *pw);
+
+/**
+ * Report the names qualifying one compound as reaching a later sibling.
+ *
+ * Called for the LEFT operand of a + or ~, so that a client can tell a class
+ * that repositions its siblings' matches (`.open + .panel`) from one that
+ * cannot. Only the immediate compound is walked: a name further left is an
+ * ANCESTOR of the left operand, and everything a sibling combinator can
+ * reach from there already sits inside that ancestor's own subtree, which
+ * the client invalidates anyway.
+ *
+ * Functional-pseudo arguments are taken whole rather than picking out each
+ * argument's own subject -- `:is(.a .b) + .c` then names .a too. That is
+ * conservative in the safe direction and keeps this off the hot path.
+ */
+static css_error scan_sibling_lhs_features(const css_selector *s,
+		css_selector_feature_fn cb, void *pw)
+{
+	const css_selector_detail *detail;
+	css_error error;
+
+	if (s == NULL)
+		return CSS_OK;
+
+	for (detail = &s->data; detail != NULL;
+			detail = detail->next ? detail + 1 : NULL) {
+		css_selector_feature feature;
+		int32_t nth_a = 0, nth_b = 0;
+
+		if (detail->value_type == CSS_SELECTOR_DETAIL_VALUE_NTH) {
+			nth_a = detail->value.nth.a;
+			nth_b = detail->value.nth.b;
+		}
+
+		if (detail->value_type == CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
+		    detail->value.selectors != NULL) {
+			const css_selector_list *list = detail->value.selectors;
+			uint32_t i;
+
+			for (i = 0; i < list->n_selectors; i++) {
+				const css_selector *a;
+
+				for (a = list->selectors[i]; a != NULL;
+						a = a->combinator) {
+					error = scan_sibling_lhs_features(a,
+							cb, pw);
+					if (error != CSS_OK)
+						return error;
+				}
+			}
+		}
+
+		switch ((css_selector_type) detail->type) {
+		case CSS_SELECTOR_CLASS:
+			feature = CSS_SELECTOR_FEATURE_CLASS_SIBLING;
+			break;
+		case CSS_SELECTOR_ID:
+			feature = CSS_SELECTOR_FEATURE_ID_SIBLING;
+			break;
+		case CSS_SELECTOR_ATTRIBUTE:
+		case CSS_SELECTOR_ATTRIBUTE_EQUAL:
+		case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+		case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+		case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+		case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
+		case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
+			feature = CSS_SELECTOR_FEATURE_ATTRIBUTE_SIBLING;
+			break;
+		default:
+			continue;
+		}
+
+		error = cb(pw, feature, detail->qname.name, nth_a, nth_b);
+		if (error != CSS_OK)
+			return error;
+
+		/* A `[class...]` here is the selector that made every class
+		 * change in a document sibling-reaching; report its pattern
+		 * so the client can ask whether THIS one moved. */
+		if (feature == CSS_SELECTOR_FEATURE_ATTRIBUTE_SIBLING) {
+			error = scan_class_attr_pattern(detail,
+				CSS_SELECTOR_FEATURE_CLASS_ATTR_PATTERN_SIBLING,
+				cb, pw);
+			if (error != CSS_OK)
+				return error;
+		}
+	}
+
+	return CSS_OK;
+}
+
+/**
+ * Report the names a `:has()` argument mentions, as
+ * CSS_SELECTOR_FEATURE_HAS_ATOM: element types, classes, ids and attribute
+ * names, from every compound in the argument's combinator chains, recursing
+ * through `:is()`/`:where()`. A compound that a name test cannot cover -- a
+ * bare universal, `:not()`, any other pseudo -- reports a NULL name instead:
+ * the client must then treat every subtree as potentially matching.
+ *
+ * What this buys: `:has()` looks DOWN, so a subtree edit can change an
+ * ANCESTOR's match -- but only when the subtree could intersect the
+ * argument. A removed subtree containing none of the reported names cannot
+ * have participated in any `:has()` match, and the client may keep every
+ * cached selection outside it.
+ */
+static bool scan_has_pseudo_is_state(lwc_string *name)
+{
+	static const char *state[] = {
+		"hover", "active", "focus", "focus-within", "focus-visible",
+		/* Positional pseudos qualifying an argument compound
+		 * (`.deleted:last-child`): the compound's OTHER atoms
+		 * already name what can intersect the subtree, and pure
+		 * repositioning among elements outside it is the sibling
+		 * invalidation's business. Treating them as unbounded shut
+		 * the whole gate on every design-system sheet. */
+		"first-child", "last-child", "only-child",
+		"first-of-type", "last-of-type", "only-of-type",
+		"nth-child", "nth-last-child",
+		"nth-of-type", "nth-last-of-type",
+		/* :empty flips only on the edited node's DIRECT parent,
+		 * which the client's own :empty handling already covers
+		 * (NetSurf's removal path refuses the fast answer whenever
+		 * the parent could become empty). Gm3's text fields carry
+		 * `:has(.helper-line:empty)` off-subject, and this one name
+		 * was what kept the whole sheet unbounded. */
+		"empty",
+	};
+	size_t i, len = lwc_string_length(name);
+	const char *s = lwc_string_data(name);
+
+	for (i = 0; i < sizeof(state) / sizeof(state[0]); i++) {
+		if (strlen(state[i]) == len &&
+		    memcmp(s, state[i], len) == 0)
+			return true;
+	}
+	return false;
+}
+
+/**
+ * Does this compound carry `:hover` or `:active`?
+ *
+ * Only the compound's OWN details are read: the state has to sit on the
+ * element the atoms will name, not somewhere else in the chain.
+ *
+ * NOT the focus family, although the client's focus walk asks the same
+ * question. Folding :focus / :focus-within / :focus-visible into this report
+ * was tried (2026-09-11) and made things worse: the carrier sets are one
+ * union with one "unbounded" bit, so a single focus rule whose carrier
+ * compound names no class, id or type flips it -- and then EVERY element
+ * answers STRONG for the hover walk too. On r/KolibriOS the hover walk's
+ * `gated=` fell from 2..10 to 0 on every pass and the whole-document drops
+ * it had stopped came back. Focus carriers need a set of their own.
+ */
+static bool scan_compound_has_hover(const css_selector *s)
+{
+	const css_selector_detail *detail;
+
+	for (detail = &s->data; detail != NULL;
+			detail = detail->next ? detail + 1 : NULL) {
+		lwc_string *name = detail->qname.name;
+		size_t len;
+
+		/* `:not(:hover)` is a hover mention, not a hover carrier: the
+		 * compound matches when the state is ABSENT. */
+		if (detail->negate)
+			continue;
+		if (detail->type != CSS_SELECTOR_PSEUDO_CLASS || name == NULL)
+			continue;
+
+		len = lwc_string_length(name);
+		if ((len == 5 &&
+		     memcmp(lwc_string_data(name), "hover", 5) == 0) ||
+		    (len == 6 &&
+		     memcmp(lwc_string_data(name), "active", 6) == 0))
+			return true;
+	}
+
+	return false;
+}
+
+/**
+ * Report the names a `:hover` carrier compound requires of its element.
+ *
+ * Classes and ids are the report (CSS_SELECTOR_FEATURE_HOVER_ATOM): those
+ * name the element a rule actually means. A compound qualified by nothing
+ * but an element type reports that type instead, as the separate and much
+ * weaker CSS_SELECTOR_FEATURE_HOVER_ATOM_TAG -- one `div:hover a` in a
+ * sheet must not make every `<div>` on the page a carrier.
+ *
+ * A compound with neither (`*:hover .x`, a bare `:hover .x`, or one
+ * qualified only by an attribute -- which names an ATTRIBUTE, not a value,
+ * and would narrow nothing) is the NULL "unbounded" report.
+ */
+static css_error scan_hover_carrier_atoms(const css_selector *s,
+		css_selector_feature_fn cb, void *pw)
+{
+	const css_selector_detail *detail;
+	lwc_string *tag = NULL;
+	css_error error;
+	bool named = false;
+
+	for (detail = &s->data; detail != NULL;
+			detail = detail->next ? detail + 1 : NULL) {
+		lwc_string *name = detail->qname.name;
+
+		/* A simple `:not()` argument is stored as an ordinary detail of
+		 * the compound with `negate` set, so without this the class in
+		 * `div:not(.line):hover` would be reported as a name the carrier
+		 * REQUIRES -- the exact opposite -- and would hide the `div`
+		 * that the compound does require. */
+		if (detail->negate)
+			continue;
+
+		switch ((css_selector_type) detail->type) {
+		case CSS_SELECTOR_ELEMENT:
+			if (name != NULL &&
+			    !(lwc_string_length(name) == 1 &&
+			      lwc_string_data(name)[0] == '*'))
+				tag = name;
+			break;
+		case CSS_SELECTOR_CLASS:
+		case CSS_SELECTOR_ID:
+			if (name == NULL)
+				break;
+			error = cb(pw, CSS_SELECTOR_FEATURE_HOVER_ATOM,
+				   name, 0, 0);
+			if (error != CSS_OK)
+				return error;
+			named = true;
+			break;
+		default:
+			break;
+		}
+	}
+
+	if (named)
+		return CSS_OK;
+
+	return cb(pw, tag != NULL ?
+			CSS_SELECTOR_FEATURE_HOVER_ATOM_TAG :
+			CSS_SELECTOR_FEATURE_HOVER_ATOM,
+		  tag, 0, 0);
+}
+
+/**
+ * Is this pseudo-class one whose truth can change with no DOM mutation
+ * behind it -- the pointer moving, the focus moving, a control being
+ * checked, disabled or edited?
+ *
+ * Reported as CSS_SELECTOR_FEATURE_HAS_STATE when it appears inside a
+ * `:has()` argument. Deliberately NOT the same list as
+ * scan_has_pseudo_is_state(): that one also covers the positional family
+ * and `:empty`, which are structural -- an element's state changing cannot
+ * flip either, so naming them here would only cost the client conservatism
+ * on the question it is actually asking.
+ *
+ * `:not(:checked)` arrives here as an ordinary detail of the compound with
+ * `negate` set, and is a checkedness mention exactly as the plain form is:
+ * the caller reports by name and does not consult negate.
+ */
+static bool scan_has_pseudo_is_dynamic_state(lwc_string *name)
+{
+	static const char *state[] = {
+		"hover", "active",
+		"focus", "focus-within", "focus-visible",
+		"checked", "indeterminate", "default",
+		"disabled", "enabled",
+		"valid", "invalid", "required", "optional",
+		"in-range", "out-of-range",
+		"user-valid", "user-invalid",
+		"read-only", "read-write", "placeholder-shown", "autofill",
+		"target", "target-within",
+		"link", "visited", "any-link", "local-link",
+		"defined",
+		"open", "modal", "popover-open", "fullscreen",
+		"playing", "paused", "muted", "seeking", "buffering",
+		"stalled", "current", "past", "future",
+	};
+	size_t i, len = lwc_string_length(name);
+	const char *s = lwc_string_data(name);
+
+	for (i = 0; i < sizeof(state) / sizeof(state[0]); i++) {
+		if (strlen(state[i]) == len &&
+		    memcmp(s, state[i], len) == 0)
+			return true;
+	}
+	return false;
+}
+
+static css_error scan_has_argument_atoms(const css_selector *selector,
+		css_selector_feature feature,
+		css_selector_feature_fn cb, void *pw)
+{
+	const css_selector *s;
+	const css_selector_detail *detail;
+	css_error error;
+
+	for (s = selector; s != NULL; s = s->combinator) {
+		bool named = false, unbounded = false;
+
+		for (detail = &s->data; detail != NULL;
+				detail = detail->next ? detail + 1 : NULL) {
+			lwc_string *name = detail->qname.name;
+
+			switch ((css_selector_type) detail->type) {
+			case CSS_SELECTOR_ELEMENT:
+				/* The universal element ("*") qualifies every
+				 * compound; alone it says nothing a name can
+				 * test, and the !named fallback below covers
+				 * that. */
+				if (name != NULL &&
+				    !(lwc_string_length(name) == 1 &&
+				      lwc_string_data(name)[0] == '*')) {
+					error = cb(pw, feature, name, 0, 0);
+					if (error != CSS_OK)
+						return error;
+					named = true;
+				}
+				break;
+			case CSS_SELECTOR_CLASS:
+			case CSS_SELECTOR_ID:
+			case CSS_SELECTOR_ATTRIBUTE:
+			case CSS_SELECTOR_ATTRIBUTE_EQUAL:
+			case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+			case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+			case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+			case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
+			case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
+				error = cb(pw, feature, name, 0, 0);
+				if (error != CSS_OK)
+					return error;
+				named = true;
+				break;
+			case CSS_SELECTOR_PSEUDO_CLASS:
+				/* Which STATE this argument can see, before
+				 * the atom question below decides whether it
+				 * bounds a subtree. The two are independent:
+				 * `button:disabled` is bounded by `button`
+				 * for a mutation and sees `disabled` for a
+				 * state change. */
+				if (name != NULL &&
+				    scan_has_pseudo_is_dynamic_state(name)) {
+					error = cb(pw,
+						CSS_SELECTOR_FEATURE_HAS_STATE,
+						name, 0, 0);
+					if (error != CSS_OK)
+						return error;
+				}
+				/* `:is()`/`:where()` forward to their own
+				 * arguments; a dynamic-state or positional
+				 * pseudo neither names nor unbounds (see
+				 * scan_has_pseudo_is_state); anything else
+				 * -- `:not()`, whose negation breaks the
+				 * containment argument -- is beyond a
+				 * name. */
+				if (detail->value_type ==
+					CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
+				    detail->value.selectors != NULL &&
+				    name != NULL &&
+				    ((lwc_string_length(name) == 2 &&
+				      memcmp(lwc_string_data(name),
+					     "is", 2) == 0) ||
+				     (lwc_string_length(name) == 5 &&
+				      memcmp(lwc_string_data(name),
+					     "where", 5) == 0))) {
+					const css_selector_list *list =
+						detail->value.selectors;
+					uint32_t i;
+
+					for (i = 0; i < list->n_selectors;
+							i++) {
+						error = scan_has_argument_atoms(
+							list->selectors[i],
+							feature, cb, pw);
+						if (error != CSS_OK)
+							return error;
+					}
+					named = true;
+				} else if (name != NULL &&
+					   scan_has_pseudo_is_state(name)) {
+					/* Neither atom nor unbounded: the
+					 * state machinery owns these
+					 * transitions. Counts as "handled"
+					 * so a state-only compound
+					 * (`:has(:focus-visible)`) does not
+					 * fall into the !named report. */
+					named = true;
+				} else {
+					/* An unclassified pseudo-class: a
+					 * complex `:not(...)`, or something
+					 * this walk has never heard of. A
+					 * state test can be hiding inside
+					 * either, so the state report goes
+					 * unbounded too -- unlike the
+					 * `default:` case below, which is a
+					 * detail kind (a pseudo-element)
+					 * that cannot carry one. */
+					if (name == NULL ||
+					    !scan_has_pseudo_is_dynamic_state(
+							name)) {
+						error = cb(pw,
+						  CSS_SELECTOR_FEATURE_HAS_STATE,
+						  NULL, 0, 0);
+						if (error != CSS_OK)
+							return error;
+					}
+					unbounded = true;
+				}
+				break;
+			default:
+				unbounded = true;
+				break;
+			}
+		}
+
+		if (named == false || unbounded) {
+			error = cb(pw, feature, NULL, 0, 0);
+			if (error != CSS_OK)
+				return error;
+		}
+	}
+
+	return CSS_OK;
+}
+
+/**
+ * Report one selector's features: every detail of every simple selector in
+ * the combinator chain, plus the combinator kinds joining them.
+ *
+ * The argument of a functional pseudo-class -- `:is()`, `:where()`, `:not()`,
+ * `:has()` -- is a selector list in its own right, and what it names matches
+ * just as much as anything written at the top level. It is walked too, or a
+ * document whose sheets only ever mention a class inside `:is()` would be
+ * told that class is unreferenced and skip the invalidation it needs.
+ */
+/**
+ * Report a `[class...]` selector's pattern and operator, for \a feature.
+ *
+ * Silent for anything but `class`, and for bare `[class]`, which has no
+ * pattern and whose answer a value change cannot move. See
+ * CSS_SELECTOR_FEATURE_CLASS_ATTR_PATTERN.
+ */
+static css_error scan_class_attr_pattern(const css_selector_detail *detail,
+		css_selector_feature feature, css_selector_feature_fn cb, void *pw)
+{
+	css_selector_attr_match match;
+
+	if (detail->qname.name == NULL ||
+	    lwc_string_length(detail->qname.name) != 5 ||
+	    memcmp(lwc_string_data(detail->qname.name), "class", 5) != 0)
+		return CSS_OK;
+
+	switch ((css_selector_type) detail->type) {
+	case CSS_SELECTOR_ATTRIBUTE_EQUAL:
+		match = CSS_SELECTOR_ATTR_MATCH_EXACT;
+		break;
+	case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+		match = CSS_SELECTOR_ATTR_MATCH_DASH;
+		break;
+	case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+		match = CSS_SELECTOR_ATTR_MATCH_INCLUDES;
+		break;
+	case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+		match = CSS_SELECTOR_ATTR_MATCH_PREFIX;
+		break;
+	case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
+		match = CSS_SELECTOR_ATTR_MATCH_SUFFIX;
+		break;
+	case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
+		match = CSS_SELECTOR_ATTR_MATCH_SUBSTRING;
+		break;
+	default:
+		/* CSS_SELECTOR_ATTRIBUTE: bare presence, nothing to report. */
+		return CSS_OK;
+	}
+
+	if (detail->value_type != CSS_SELECTOR_DETAIL_VALUE_STRING ||
+	    detail->value.string == NULL)
+		return CSS_OK;
+
+	return cb(pw, feature, detail->value.string, (int32_t) match, 0);
+}
+
+static css_error scan_selector_features(const css_selector *selector,
+		bool subject, css_selector_feature_fn cb, void *pw)
+{
+	const css_selector *s;
+	const css_selector_detail *detail;
+	css_error error;
+
+	/* The subject compound's required name, by the same preference the
+	 * selector hash buckets on: id, else a class, else a non-universal
+	 * element name, else NULL ("no usable key"). One report per
+	 * top-level selector; the recursive argument walks come through with
+	 * subject == false and stay silent. */
+	if (subject) {
+		const css_selector_detail *d;
+		lwc_string *key = NULL;
+
+		for (d = &selector->data; d != NULL;
+				d = d->next ? d + 1 : NULL) {
+			if (d->type == CSS_SELECTOR_ID &&
+					d->qname.name != NULL) {
+				key = d->qname.name;
+				break;
+			}
+			if (key == NULL && d->type == CSS_SELECTOR_CLASS &&
+					d->qname.name != NULL)
+				key = d->qname.name;
+		}
+		if (key == NULL && selector->data.qname.name != NULL &&
+		    (lwc_string_length(selector->data.qname.name) != 1 ||
+		     lwc_string_data(selector->data.qname.name)[0] != '*'))
+			key = selector->data.qname.name;
+
+		error = cb(pw, CSS_SELECTOR_FEATURE_SUBJECT_KEY, key, 0, 0);
+		if (error != CSS_OK)
+			return error;
+	}
+
+	/* The chain runs right to left, so the first entry is the subject. */
+	for (s = selector; s != NULL; s = s->combinator, subject = false) {
+		for (detail = &s->data; detail != NULL;
+				detail = detail->next ? detail + 1 : NULL) {
+			css_selector_feature feature;
+			int32_t nth_a, nth_b;
+
+			if (detail->value_type ==
+					CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
+			    detail->value.selectors != NULL) {
+				const css_selector_list *list =
+						detail->value.selectors;
+				uint32_t i;
+
+				/* An argument selector is never treated as
+				 * subject: `:has()` genuinely names another
+				 * element, and calling `:is()`'s argument
+				 * non-subject only costs a client some
+				 * conservatism. */
+				for (i = 0; i < list->n_selectors; i++) {
+					error = scan_selector_features(
+						list->selectors[i], false,
+						cb, pw);
+					if (error != CSS_OK)
+						return error;
+				}
+
+				/* ...and a `:has()` argument additionally
+				 * reports its atoms; see
+				 * scan_has_argument_atoms(). */
+				if (detail->type == CSS_SELECTOR_PSEUDO_CLASS &&
+				    detail->qname.name != NULL &&
+				    lwc_string_length(detail->qname.name) == 3 &&
+				    memcmp(lwc_string_data(detail->qname.name),
+					   "has", 3) == 0) {
+					css_selector_feature af = subject ?
+						CSS_SELECTOR_FEATURE_HAS_ATOM :
+						CSS_SELECTOR_FEATURE_HAS_ATOM_REACH;
+
+					for (i = 0; i < list->n_selectors;
+							i++) {
+						error = scan_has_argument_atoms(
+							list->selectors[i],
+							af, cb, pw);
+						if (error != CSS_OK)
+							return error;
+					}
+				}
+			}
+
+			/* An+B, for the :nth-* family only. Everything else
+			 * shares the union with a string or a selector list,
+			 * so reading it would be nonsense. */
+			nth_a = nth_b = 0;
+			if (detail->value_type ==
+					CSS_SELECTOR_DETAIL_VALUE_NTH) {
+				nth_a = detail->value.nth.a;
+				nth_b = detail->value.nth.b;
+			}
+
+			switch ((css_selector_type) detail->type) {
+			case CSS_SELECTOR_CLASS:
+				feature = CSS_SELECTOR_FEATURE_CLASS;
+				break;
+			case CSS_SELECTOR_ID:
+				feature = CSS_SELECTOR_FEATURE_ID;
+				break;
+			case CSS_SELECTOR_ATTRIBUTE:
+			case CSS_SELECTOR_ATTRIBUTE_EQUAL:
+			case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+			case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+			case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+			case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
+			case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
+				feature = CSS_SELECTOR_FEATURE_ATTRIBUTE;
+				break;
+			case CSS_SELECTOR_PSEUDO_CLASS:
+				feature = CSS_SELECTOR_FEATURE_PSEUDO_CLASS;
+				break;
+			default:
+				continue;
+			}
+
+			error = cb(pw, feature, detail->qname.name,
+					nth_a, nth_b);
+			if (error != CSS_OK)
+				return error;
+
+			/* `class` additionally reports the selector's own
+			 * pattern, subject and non-subject alike; see
+			 * CSS_SELECTOR_FEATURE_CLASS_ATTR_PATTERN. */
+			if (feature == CSS_SELECTOR_FEATURE_ATTRIBUTE) {
+				error = scan_class_attr_pattern(detail,
+					subject ?
+					CSS_SELECTOR_FEATURE_CLASS_ATTR_PATTERN :
+					CSS_SELECTOR_FEATURE_CLASS_ATTR_PATTERN_NON_SUBJECT,
+					cb, pw);
+				if (error != CSS_OK)
+					return error;
+			}
+
+			/* The non-subject shadow report, one per feature
+			 * kind. Anything qualifying a non-subject compound
+			 * can reach OTHER elements' matches (descendants
+			 * through descendant/child combinators, later
+			 * siblings through + and ~), and the client's
+			 * invalidation has to know that. */
+			if (subject == false) {
+				switch (feature) {
+				case CSS_SELECTOR_FEATURE_CLASS:
+					feature = CSS_SELECTOR_FEATURE_CLASS_NON_SUBJECT;
+					break;
+				case CSS_SELECTOR_FEATURE_ID:
+					feature = CSS_SELECTOR_FEATURE_ID_NON_SUBJECT;
+					break;
+				case CSS_SELECTOR_FEATURE_ATTRIBUTE:
+					feature = CSS_SELECTOR_FEATURE_ATTRIBUTE_NON_SUBJECT;
+					break;
+				case CSS_SELECTOR_FEATURE_PSEUDO_CLASS:
+					feature = CSS_SELECTOR_FEATURE_PSEUDO_CLASS_NON_SUBJECT;
+					break;
+				default:
+					feature = CSS_SELECTOR_FEATURE_SIBLING;
+					break;
+				}
+				if (feature != CSS_SELECTOR_FEATURE_SIBLING) {
+					error = cb(pw, feature,
+							detail->qname.name,
+							nth_a, nth_b);
+					if (error != CSS_OK)
+						return error;
+				}
+			}
+		}
+
+		/* The compound is done: if it carries `:hover` and is not
+		 * the subject, name what it requires of its element. A
+		 * client that knows those names can ask, per element,
+		 * whether a hover transition on it can reach anything below
+		 * -- instead of re-selecting the whole subtree because the
+		 * page uses `X:hover Y` SOMEWHERE. */
+		if (subject == false && scan_compound_has_hover(s)) {
+			error = scan_hover_carrier_atoms(s, cb, pw);
+			if (error != CSS_OK)
+				return error;
+		}
+
+		if (s->data.comb == CSS_COMBINATOR_SIBLING ||
+		    s->data.comb == CSS_COMBINATOR_GENERIC_SIBLING) {
+			error = cb(pw, CSS_SELECTOR_FEATURE_SIBLING, NULL, 0, 0);
+			if (error != CSS_OK)
+				return error;
+
+			/* ...and WHICH names on the left operand can move
+			 * this compound's match. `s->combinator` is that
+			 * operand: the chain runs right to left. */
+			error = scan_sibling_lhs_features(s->combinator,
+					cb, pw);
+			if (error != CSS_OK)
+				return error;
+
+			/* The combinator hangs off its right-hand compound:
+			 * for `.a + .b`, the SIBLING comb is on `.b`. So
+			 * `subject` here says whether the element the
+			 * combinator repositions is the subject itself. */
+			if (subject == false) {
+				error = cb(pw,
+					CSS_SELECTOR_FEATURE_SIBLING_NON_SUBJECT,
+					NULL, 0, 0);
+				if (error != CSS_OK)
+					return error;
+			}
+		}
+	}
+
+	return CSS_OK;
+}
+
+/**
+ * Walk a rule list, recursing into conditional group rules and imports.
+ */
+static css_error scan_rule_features(const css_rule *rule,
+		css_selector_feature_fn cb, void *pw)
+{
+	css_error error;
+
+	for (; rule != NULL; rule = rule->next) {
+		switch ((css_rule_type) rule->type) {
+		case CSS_RULE_SELECTOR:
+		{
+			const css_rule_selector *rs =
+					(const css_rule_selector *) rule;
+			uint32_t i;
+
+			for (i = 0; i < rule->items; i++) {
+				error = scan_selector_features(
+						rs->selectors[i], true, cb, pw);
+				if (error != CSS_OK)
+					return error;
+			}
+			break;
+		}
+		case CSS_RULE_MEDIA:
+			error = scan_rule_features(
+				((const css_rule_media *) rule)->first_child,
+				cb, pw);
+			if (error != CSS_OK)
+				return error;
+			break;
+		case CSS_RULE_SUPPORTS:
+			error = scan_rule_features(
+				((const css_rule_supports *) rule)->first_child,
+				cb, pw);
+			if (error != CSS_OK)
+				return error;
+			break;
+		case CSS_RULE_IMPORT:
+		{
+			const css_rule_import *ri =
+					(const css_rule_import *) rule;
+
+			if (ri->sheet != NULL) {
+				error = scan_rule_features(
+						ri->sheet->rule_list, cb, pw);
+				if (error != CSS_OK)
+					return error;
+			}
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	return CSS_OK;
+}
+
+/* Exported function documented in libcss/stylesheet.h */
+css_error css_stylesheet_scan_features(css_stylesheet *sheet,
+		css_selector_feature_fn cb, void *pw)
+{
+	if (sheet == NULL || cb == NULL)
+		return CSS_BADPARM;
+
+	return scan_rule_features(sheet->rule_list, cb, pw);
 }
 
 /******************************************************************************
@@ -894,6 +1767,68 @@ css_error css__stylesheet_selector_destroy(css_stylesheet *sheet,
 }
 
 /**
+ * Create an empty `:is()` / `:where()` argument list, owned by the sheet
+ *
+ * \param sheet  The stylesheet context
+ * \param list   Pointer to location to receive the list
+ * \return CSS_OK on success, appropriate error otherwise
+ */
+css_error css__stylesheet_selector_list_create(css_stylesheet *sheet,
+		css_selector_list **list)
+{
+	css_selector_list *l;
+
+	if (sheet == NULL || list == NULL)
+		return CSS_BADPARM;
+
+	l = calloc(1, sizeof(css_selector_list));
+	if (l == NULL)
+		return CSS_NOMEM;
+
+	l->next = sheet->selector_lists;
+	sheet->selector_lists = l;
+
+	sheet->size += sizeof(css_selector_list);
+
+	*list = l;
+
+	return CSS_OK;
+}
+
+/**
+ * Append an alternative to a selector list
+ *
+ * The list takes ownership of \a selector.
+ *
+ * \param sheet     The stylesheet context
+ * \param list      The list to append to
+ * \param selector  The selector to append
+ * \return CSS_OK on success, appropriate error otherwise
+ */
+css_error css__stylesheet_selector_list_append(css_stylesheet *sheet,
+		css_selector_list *list, css_selector *selector)
+{
+	css_selector **temp;
+
+	if (sheet == NULL || list == NULL || selector == NULL)
+		return CSS_BADPARM;
+
+	temp = realloc(list->selectors,
+			(list->n_selectors + 1) * sizeof(css_selector *));
+	if (temp == NULL)
+		return CSS_NOMEM;
+
+	list->selectors = temp;
+	list->selectors[list->n_selectors++] = selector;
+
+	/* The sheet cache budgets by reported size, so this has to be counted
+	 * even though it hangs off the sheet rather than off a rule. */
+	sheet->size += sizeof(css_selector *) + sizeof(css_selector);
+
+	return CSS_OK;
+}
+
+/**
  * Initialise a selector detail
  *
  * \param sheet	      The stylesheet context
@@ -978,7 +1913,14 @@ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
 
 	(*parent) = temp;
 
-	/* Update parent's specificity */
+	/* Update parent's specificity. `:is()` contributes the specificity of
+	 * its most specific argument and `:where()` contributes nothing, so
+	 * neither counts as an ordinary pseudo class. */
+	if (detail->value_type == CSS_SELECTOR_DETAIL_VALUE_SELECTORS) {
+		(*parent)->specificity += detail->value.selectors->specificity;
+		return CSS_OK;
+	}
+
 	switch (detail->type) {
 	case CSS_SELECTOR_CLASS:
 	case CSS_SELECTOR_PSEUDO_CLASS:
@@ -995,6 +1937,7 @@ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
 		(*parent)->specificity += CSS_SPECIFICITY_B;
 		break;
 	case CSS_SELECTOR_PSEUDO_ELEMENT:
+	case CSS_SELECTOR_PSEUDO_PART:
 	case CSS_SELECTOR_ELEMENT:
 		(*parent)->specificity += CSS_SPECIFICITY_D;
 		break;
@@ -1037,6 +1980,9 @@ css_error css__stylesheet_selector_combine(css_stylesheet *sheet,
 
 	b->combinator = a;
 	b->data.comb = type;
+
+	if (type == CSS_COMBINATOR_PART)
+		sheet->uses_part = true;
 
 	/* And propagate A's specificity to B */
 	b->specificity += a->specificity;
@@ -1084,6 +2030,15 @@ css_error css__stylesheet_rule_create(css_stylesheet *sheet, css_rule_type type,
 		break;
 	case CSS_RULE_PAGE:
 		required = sizeof(css_rule_page);
+		break;
+	case CSS_RULE_SUPPORTS:
+		required = sizeof(css_rule_supports);
+		break;
+	case CSS_RULE_KEYFRAMES:
+		required = sizeof(css_rule_keyframes);
+		break;
+	case CSS_RULE_KEYFRAME:
+		required = sizeof(css_rule_keyframe);
 		break;
 	}
 
@@ -1201,6 +2156,53 @@ css_error css__stylesheet_rule_destroy(css_stylesheet *sheet, css_rule *rule)
 			css__stylesheet_style_destroy(page->style);
 	}
 		break;
+	case CSS_RULE_SUPPORTS:
+	{
+		css_rule_supports *supports = (css_rule_supports *) rule;
+		css_rule *c, *d;
+
+		for (c = supports->first_child; c != NULL; c = d) {
+			d = c->next;
+
+			/* Detach from list */
+			c->parent = NULL;
+			c->prev = NULL;
+			c->next = NULL;
+
+			css__stylesheet_rule_destroy(sheet, c);
+		}
+	}
+		break;
+	case CSS_RULE_KEYFRAMES:
+	{
+		css_rule_keyframes *kf = (css_rule_keyframes *) rule;
+		css_rule *c, *d;
+
+		if (kf->name != NULL)
+			lwc_string_unref(kf->name);
+
+		for (c = kf->first_child; c != NULL; c = d) {
+			d = c->next;
+
+			c->parent = NULL;
+			c->prev = NULL;
+			c->next = NULL;
+
+			css__stylesheet_rule_destroy(sheet, c);
+		}
+	}
+		break;
+	case CSS_RULE_KEYFRAME:
+	{
+		css_rule_keyframe *k = (css_rule_keyframe *) rule;
+
+		if (k->offsets != NULL)
+			free(k->offsets);
+
+		if (k->style != NULL)
+			css__stylesheet_style_destroy(k->style);
+	}
+		break;
 	}
 
 	/* Destroy rule */
@@ -1263,10 +2265,13 @@ css_error css__stylesheet_rule_append_style(css_stylesheet *sheet,
 	if (sheet == NULL || rule == NULL || style == NULL)
 		return CSS_BADPARM;
 
-	assert(rule->type == CSS_RULE_SELECTOR || rule->type == CSS_RULE_PAGE);
+	assert(rule->type == CSS_RULE_SELECTOR || rule->type == CSS_RULE_PAGE ||
+			rule->type == CSS_RULE_KEYFRAME);
 
 	if (rule->type == CSS_RULE_SELECTOR)
 		current_style = ((css_rule_selector *) rule)->style;
+	else if (rule->type == CSS_RULE_KEYFRAME)
+		current_style = ((css_rule_keyframe *) rule)->style;
 	else
 		current_style = ((css_rule_page *) rule)->style;
 
@@ -1288,6 +2293,8 @@ css_error css__stylesheet_rule_append_style(css_stylesheet *sheet,
 
 	if (rule->type == CSS_RULE_SELECTOR)
 		((css_rule_selector *) rule)->style = current_style;
+	else if (rule->type == CSS_RULE_KEYFRAME)
+		((css_rule_keyframe *) rule)->style = current_style;
 	else
 		((css_rule_page *) rule)->style = current_style;
 
@@ -1374,6 +2381,30 @@ css_error css__stylesheet_rule_set_media(css_stylesheet *sheet,
 }
 
 /**
+ * Set the outcome of an @supports rule's condition
+ *
+ * \param sheet	   The stylesheet context
+ * \param rule	   The rule to set (must be of type CSS_RULE_SUPPORTS)
+ * \param matched  Whether the condition evaluated to true
+ * \return CSS_OK on success, appropriate error otherwise
+ */
+css_error css__stylesheet_rule_set_supports(css_stylesheet *sheet,
+		css_rule *rule, bool matched)
+{
+	css_rule_supports *r = (css_rule_supports *) rule;
+
+	if (sheet == NULL || rule == NULL)
+		return CSS_BADPARM;
+
+	/* Ensure rule is a CSS_RULE_SUPPORTS */
+	assert(rule->type == CSS_RULE_SUPPORTS);
+
+	r->matched = matched;
+
+	return CSS_OK;
+}
+
+/**
  * Set an @page rule selector
  *
  * \param sheet	    The stylesheet context
@@ -1411,6 +2442,67 @@ css_error css__stylesheet_rule_set_page_selector(css_stylesheet *sheet,
  * \param parent  The parent rule, or NULL for a top-level rule
  * \return CSS_OK on success, appropriate error otherwise
  */
+/**
+ * Set the name of an @keyframes rule
+ *
+ * \param sheet  The stylesheet context
+ * \param rule   The rule to set (must be of type CSS_RULE_KEYFRAMES)
+ * \param name   The name; the rule takes the reference
+ * 
+eturn CSS_OK on success, appropriate error otherwise
+ */
+css_error css__stylesheet_rule_set_keyframes_name(css_stylesheet *sheet,
+		css_rule *rule, lwc_string *name)
+{
+	css_rule_keyframes *kf = (css_rule_keyframes *) rule;
+
+	UNUSED(sheet);
+
+	if (rule == NULL || name == NULL)
+		return CSS_BADPARM;
+
+	assert(rule->type == CSS_RULE_KEYFRAMES);
+
+	if (kf->name != NULL)
+		lwc_string_unref(kf->name);
+
+	kf->name = name;
+
+	return CSS_OK;
+}
+
+/**
+ * Set the offsets a keyframe block applies at
+ *
+ * \param sheet      The stylesheet context
+ * \param rule       The rule to set (must be of type CSS_RULE_KEYFRAME)
+ * \param offsets    Offsets as a fraction of the animation; the rule takes
+ *                   ownership of the array
+ * \param n_offsets  How many there are
+ * 
+eturn CSS_OK on success, appropriate error otherwise
+ */
+css_error css__stylesheet_rule_set_keyframe_offsets(css_stylesheet *sheet,
+		css_rule *rule, css_fixed *offsets, uint32_t n_offsets)
+{
+	css_rule_keyframe *k = (css_rule_keyframe *) rule;
+
+	UNUSED(sheet);
+
+	if (rule == NULL || offsets == NULL || n_offsets == 0)
+		return CSS_BADPARM;
+
+	assert(rule->type == CSS_RULE_KEYFRAME);
+
+	if (k->offsets != NULL)
+		free(k->offsets);
+
+	k->offsets = offsets;
+	k->n_offsets = n_offsets;
+
+	return CSS_OK;
+}
+
 css_error css__stylesheet_add_rule(css_stylesheet *sheet, css_rule *rule,
 		css_rule *parent)
 {
@@ -1424,6 +2516,39 @@ css_error css__stylesheet_add_rule(css_stylesheet *sheet, css_rule *rule,
 	 */
 	rule->index = sheet->rule_count;
 
+	/* Mark the selectors as layered if any enclosing rule is an @layer
+	 * block, before they are hashed: the hash chains are sorted on the
+	 * cascade rank, which the flag is part of. The parent chain above
+	 * `parent` is already linked (parents are added before their children);
+	 * `parent` itself is only linked to `rule` further down. */
+	if (rule->type == CSS_RULE_SELECTOR) {
+		const css_rule *p;
+		uint32_t layer = CSS_LAYER_UNLAYERED;
+
+		/* The OUTERMOST enclosing layer, not the innermost: a nested
+		 * `@layer a { @layer b { ... } }` is a sub-layer of `a` and
+		 * sorts inside a's band, so a's ordinal is the one that keeps
+		 * it ordered against the sheet's other top-level layers. */
+		for (p = parent; p != NULL;
+				p = (p->ptype == CSS_RULE_PARENT_RULE) ?
+						p->parent : NULL) {
+			if (p->type == CSS_RULE_MEDIA &&
+					((const css_rule_media *) p)->is_layer) {
+				layer = ((const css_rule_media *) p)->layer_ord;
+			}
+		}
+
+		if (layer != CSS_LAYER_UNLAYERED) {
+			css_rule_selector *rs = (css_rule_selector *) rule;
+			uint32_t i;
+
+			for (i = 0; i < rule->items; i++) {
+				if (rs->selectors[i] != NULL)
+					rs->selectors[i]->data.layer = layer;
+			}
+		}
+	}
+
 	/* Add any selectors to the hash */
 	error = _add_selectors(sheet, rule);
 	if (error != CSS_OK)
@@ -1433,24 +2558,44 @@ css_error css__stylesheet_add_rule(css_stylesheet *sheet, css_rule *rule,
 	sheet->size += _rule_size(rule);
 
 	if (parent != NULL) {
-		css_rule_media *media = (css_rule_media *) parent;
+		css_rule **first_child, **last_child;
 
-		/* Parent must be an @media rule, or NULL */
-		assert(parent->type == CSS_RULE_MEDIA);
+		/* Parent must be a conditional group rule, or NULL.  Both
+		 * kinds keep their children in an identical pair of list
+		 * pointers, so the insertion below is common to them. */
+		if (parent->type == CSS_RULE_MEDIA) {
+			css_rule_media *media = (css_rule_media *) parent;
+
+			first_child = &media->first_child;
+			last_child = &media->last_child;
+		} else if (parent->type == CSS_RULE_KEYFRAMES) {
+			css_rule_keyframes *kf = (css_rule_keyframes *) parent;
+
+			first_child = &kf->first_child;
+			last_child = &kf->last_child;
+		} else {
+			css_rule_supports *supports =
+					(css_rule_supports *) parent;
+
+			assert(parent->type == CSS_RULE_SUPPORTS);
+
+			first_child = &supports->first_child;
+			last_child = &supports->last_child;
+		}
 
 		/* Add rule to parent */
 		rule->ptype = CSS_RULE_PARENT_RULE;
 		rule->parent = parent;
 		sheet->rule_count++;
 
-		if (media->last_child == NULL) {
+		if (*last_child == NULL) {
 			rule->prev = rule->next = NULL;
-			media->first_child = media->last_child = rule;
+			*first_child = *last_child = rule;
 		} else {
-			media->last_child->next = rule;
-			rule->prev = media->last_child;
+			(*last_child)->next = rule;
+			rule->prev = *last_child;
 			rule->next = NULL;
-			media->last_child = rule;
+			*last_child = rule;
 		}
 	} else {
 		/* Add rule to sheet */
@@ -1568,11 +2713,11 @@ css_error _add_selectors(css_stylesheet *sheet, css_rule *rule)
 	}
 		break;
 	case CSS_RULE_MEDIA:
+	case CSS_RULE_SUPPORTS:
 	{
-		css_rule_media *m = (css_rule_media *) rule;
 		css_rule *r;
 
-		for (r = m->first_child; r != NULL; r = r->next) {
+		for (r = _rule_first_child(rule); r != NULL; r = r->next) {
 			error = _add_selectors(sheet, r);
 			if (error != CSS_OK) {
 				/* Failed, revert our changes */
@@ -1620,11 +2765,11 @@ css_error _remove_selectors(css_stylesheet *sheet, css_rule *rule)
 	}
 		break;
 	case CSS_RULE_MEDIA:
+	case CSS_RULE_SUPPORTS:
 	{
-		css_rule_media *m = (css_rule_media *) rule;
 		css_rule *r;
 
-		for (r = m->first_child; r != NULL; r = r->next) {
+		for (r = _rule_first_child(rule); r != NULL; r = r->next) {
 			error = _remove_selectors(sheet, r);
 			if (error != CSS_OK)
 				return error;
@@ -1679,15 +2824,31 @@ size_t _rule_size(const css_rule *r)
 		bytes += sizeof(css_rule_charset);
 	} else if (r->type == CSS_RULE_IMPORT) {
 		bytes += sizeof(css_rule_import);
-	} else if (r->type == CSS_RULE_MEDIA) {
-		const css_rule_media *rm = (const css_rule_media *) r;
+	} else if (r->type == CSS_RULE_MEDIA || r->type == CSS_RULE_SUPPORTS) {
 		const css_rule *c;
 
-		bytes += sizeof(css_rule_media);
+		bytes += (r->type == CSS_RULE_MEDIA) ?
+				sizeof(css_rule_media) :
+				sizeof(css_rule_supports);
 
 		/* Process children */
-		for (c = rm->first_child; c != NULL; c = c->next)
+		for (c = _rule_first_child(r); c != NULL; c = c->next)
 			bytes += _rule_size(c);
+	} else if (r->type == CSS_RULE_KEYFRAMES) {
+		const css_rule *c;
+
+		bytes += sizeof(css_rule_keyframes);
+
+		for (c = _rule_first_child(r); c != NULL; c = c->next)
+			bytes += _rule_size(c);
+	} else if (r->type == CSS_RULE_KEYFRAME) {
+		const css_rule_keyframe *k = (const css_rule_keyframe *) r;
+
+		bytes += sizeof(css_rule_keyframe);
+		bytes += k->n_offsets * sizeof(css_fixed);
+
+		if (k->style != NULL)
+			bytes += (k->style->used * sizeof(css_code_t));
 	} else if (r->type == CSS_RULE_FONT_FACE) {
 		const css_rule_font_face *rf = (const css_rule_font_face *) r;
 
@@ -1718,4 +2879,58 @@ size_t _rule_size(const css_rule *r)
 	}
 
 	return bytes;
+}
+
+
+/******************************************************************************
+ * Cascade layer registry                                                     *
+ ******************************************************************************/
+
+/* One ordered list of layer names for the process. See css__layer_ordinal()
+ * in stylesheet.h for why it is not per-stylesheet.
+ *
+ * Never reset: the compiled-sheet cache hands the same parsed sheet back to a
+ * later page, ordinals and all, so a per-document reset would leave those
+ * baked ordinals pointing into a table that had been renumbered underneath
+ * them. Names are design-system-specific and the list is capped, so carrying
+ * it for the life of the process costs a few hundred bytes. */
+static lwc_string *layer_names[CSS_LAYER_MAX - CSS_LAYER_FIRST + 1];
+static uint32_t layer_count;
+
+/* exported interface documented in stylesheet.h */
+uint32_t css__layer_ordinal(lwc_string *name)
+{
+	uint32_t i;
+
+	/* An anonymous `@layer { ... }` is its own layer, unnameable and
+	 * unmergeable, and it sorts where it appears. Give it the next
+	 * ordinal without recording a name. */
+	if (name == NULL) {
+		if (layer_count < CSS_LAYER_MAX - CSS_LAYER_FIRST + 1) {
+			layer_names[layer_count] = NULL;
+			layer_count++;
+		}
+		return CSS_LAYER_FIRST + layer_count - 1;
+	}
+
+	for (i = 0; i < layer_count; i++) {
+		bool match = false;
+
+		if (layer_names[i] != NULL &&
+				lwc_string_isequal(layer_names[i], name,
+					&match) == lwc_error_ok && match)
+			return CSS_LAYER_FIRST + i;
+	}
+
+	if (layer_count >= CSS_LAYER_MAX - CSS_LAYER_FIRST + 1) {
+		/* Out of ordinals: everything further shares the top layer,
+		 * which is no worse than the flat "layered" rank this
+		 * replaced. */
+		return CSS_LAYER_MAX;
+	}
+
+	layer_names[layer_count] = lwc_string_ref(name);
+	layer_count++;
+
+	return CSS_LAYER_FIRST + layer_count - 1;
 }

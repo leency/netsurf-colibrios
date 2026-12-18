@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Streams</title>
+<style>
+body { font: 14px sans-serif; }
+.pass { color: #060; } .fail { color: #b00; font-weight: bold; }
+li { font-family: monospace; }
+</style>
+
+<h1>ReadableStream / WritableStream / TransformStream</h1>
+
+<p>html5test asks only <code>'ReadableStream' in window</code>, but a name with
+nothing behind it is worse than no name: the script takes the modern path and
+then breaks. These are the operations that path actually uses.</p>
+
+<ul id="out"></ul>
+
+<script>
+var fails = 0, total = 0, pending = 1;
+
+function check(name, ok, detail) {
+	total++;
+	if (!ok) { fails++; }
+	var li = document.createElement('li');
+	li.className = ok ? 'pass' : 'fail';
+	li.textContent = (ok ? 'PASS ' : 'FAIL ') + name +
+			 (detail === undefined ? '' : ' -- ' + detail);
+	document.getElementById('out').appendChild(li);
+}
+
+function done() {
+	if (--pending === 0) {
+		check('every asynchronous check reported', true,
+		      fails + ' of ' + total + ' failed so far');
+	}
+}
+
+/* Drain a reader into an array, then hand it to `then`. */
+function drain(reader, then) {
+	var got = [];
+
+	(function step() {
+		reader.read().then(function (r) {
+			if (r.done) { then(got); return; }
+			got.push(r.value);
+			step();
+		}, function (e) { then(null, e); });
+	}());
+}
+
+window.onload = function () {
+	check('ReadableStream is a constructor',
+	      typeof window.ReadableStream === 'function');
+	check('WritableStream is a constructor',
+	      typeof window.WritableStream === 'function');
+	check('TransformStream is a constructor',
+	      typeof window.TransformStream === 'function');
+	check('CountQueuingStrategy is a constructor',
+	      typeof window.CountQueuingStrategy === 'function');
+
+	if (typeof window.ReadableStream !== 'function') {
+		done();
+		return;
+	}
+
+	/* a source that enqueues up front */
+	var rs = new ReadableStream({
+		start: function (c) { c.enqueue('a'); c.enqueue('b'); c.close(); }
+	});
+	check('locked is false before getReader', rs.locked === false);
+	var r = rs.getReader();
+	check('locked is true after getReader', rs.locked === true);
+
+	pending++;
+	drain(r, function (got, err) {
+		check('reads arrive in order, then done',
+		      !err && got && got.join(',') === 'a,b',
+		      err ? String(err) : (got && got.join(',')));
+		done();
+	});
+
+	/* a pull-driven source */
+	var n = 0;
+	var pulls = new ReadableStream({
+		pull: function (c) { n++; c.enqueue(n); if (n === 3) { c.close(); } }
+	});
+	pending++;
+	drain(pulls.getReader(), function (got, err) {
+		check('a pull source yields every chunk',
+		      !err && got && got.join(',') === '1,2,3',
+		      err ? String(err) : (got && got.join(',')));
+		done();
+	});
+
+	/* errors reach the reader */
+	var bad = new ReadableStream({
+		start: function (c) { c.error(new Error('boom')); }
+	});
+	pending++;
+	bad.getReader().read().then(function () {
+		check('an errored stream rejects read()', false, 'resolved');
+		done();
+	}, function (e) {
+		check('an errored stream rejects read()', e && e.message === 'boom',
+		      e && e.message);
+		done();
+	});
+
+	/* a writable sink, with an async write to check ordering */
+	var order = [];
+	var closed = false;
+	var ws = new WritableStream({
+		write: function (chunk) {
+			return new Promise(function (res) {
+				window.setTimeout(function () {
+					order.push(chunk);
+					res();
+				}, chunk === 1 ? 30 : 1);
+			});
+		},
+		close: function () { closed = true; }
+	});
+	var w = ws.getWriter();
+	pending++;
+	w.write(1);
+	w.write(2).then(function () {
+		return w.close();
+	}).then(function () {
+		check('an async sink still sees chunks in order',
+		      order.join(',') === '1,2', order.join(','));
+		check('close reaches the sink', closed === true);
+		done();
+	}, function (e) {
+		check('writable stream round trip', false, String(e));
+		done();
+	});
+
+	/* pipeThrough a transform */
+	var ts = new TransformStream({
+		transform: function (chunk, c) { c.enqueue(chunk * 10); }
+	});
+	var src = new ReadableStream({
+		start: function (c) { c.enqueue(1); c.enqueue(2); c.close(); }
+	});
+	pending++;
+	drain(src.pipeThrough(ts).getReader(), function (got, err) {
+		check('pipeThrough runs every chunk through the transform',
+		      !err && got && got.join(',') === '10,20',
+		      err ? String(err) : (got && got.join(',')));
+		done();
+	});
+
+	/* a second reader is a TypeError, as the standard says */
+	var lock = new ReadableStream({});
+	lock.getReader();
+	var threw = false;
+	try { lock.getReader(); } catch (e) { threw = (e instanceof TypeError); }
+	check('a second getReader throws TypeError', threw);
+
+	done();
+};
+</script>

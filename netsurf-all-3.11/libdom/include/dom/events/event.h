@@ -101,6 +101,19 @@ dom_exception _dom_event_in_dispatch(dom_event *evt, bool *result);
 #define dom_event_in_dispatch(e,r) _dom_event_in_dispatch(	\
 		(dom_event *) (e), (bool *) (r))
 
+dom_exception _dom_event_is_propagation_stopped(dom_event *evt,
+		bool *result);
+#define dom_event_is_propagation_stopped(e,r) \
+		_dom_event_is_propagation_stopped((dom_event *) (e), (bool *) (r))
+
+/* stopImmediatePropagation() only: the embedder runs several script
+ * listeners from one libdom listener and must stop between them. */
+dom_exception _dom_event_is_immediate_propagation_stopped(dom_event *evt,
+		bool *result);
+#define dom_event_is_immediate_propagation_stopped(e,r) \
+		_dom_event_is_immediate_propagation_stopped((dom_event *) (e), \
+				(bool *) (r))
+
 dom_exception _dom_event_is_initialised(dom_event *evt, bool *result);
 #define dom_event_is_initialised(e,r) _dom_event_is_initialised(	\
 		(dom_event *) (e), (bool *) (r))
@@ -112,5 +125,13 @@ dom_exception _dom_event_get_is_trusted(dom_event *evt, bool *result);
 dom_exception _dom_event_set_is_trusted(dom_event *evt, bool trusted);
 #define dom_event_set_is_trusted(e,t) _dom_event_set_is_trusted(	\
 		(dom_event *) (e), (bool) (t))
+
+dom_exception _dom_event_get_composed(dom_event *evt, bool *result);
+#define dom_event_get_composed(e,r) _dom_event_get_composed(		\
+		(dom_event *) (e), (bool *) (r))
+
+dom_exception _dom_event_set_composed(dom_event *evt, bool composed);
+#define dom_event_set_composed(e,c) _dom_event_set_composed(		\
+		(dom_event *) (e), (bool) (c))
 
 #endif

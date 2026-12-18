@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Grid/SVG test</title>
+<style>
+:root{ --card:#e8f0ff; --brd:#4183c4; }
+body{font-family:sans-serif;margin:8px;}
+h2{margin:12px 0 4px;}
+/* card grid: bare block items -> should flow into 3 columns and wrap */
+.cards{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.card{ background:var(--card); border:1px solid var(--brd); border-radius:4px; padding:10px; height:60px; width:180px; box-sizing:border-box; }
+/* long unbreakable url in a narrow box -> overflow-wrap */
+.narrow{ width:300px; border:1px solid #888; padding:6px; overflow-wrap:anywhere; }
+/* inline flag image vertical-align */
+.langs a{ line-height:32px; }
+.langs img{ vertical-align:middle; width:16px; height:11px; }
+</style></head>
+<body>
+<h2>Card grid (should be 3 columns)</h2>
+<div class="cards">
+ <div class="card">1</div><div class="card">2</div><div class="card">3</div>
+ <div class="card">4</div><div class="card">5</div><div class="card">6</div>
+</div>
+
+<h2>Inline SVG icons (should show shapes, not blank)</h2>
+<p>
+ <svg width="24" height="24" viewBox="0 0 16 16"><path fill="#4183c4" d="M1.5 2h5l1 1h7v10.5H1.5z"/></svg>
+ folder
+ <svg width="24" height="24" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#e25"/></svg>
+ circle
+ <svg width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h16v16H4z"/></svg>
+ currentColor-square (should be text colour)
+</p>
+
+<h2>Long URL (overflow-wrap)</h2>
+<div class="narrow">https://summerofcode.withgoogle.com/programs/2026/organizations/kolibrios-project-team</div>
+
+<h2>Flag vertical-align</h2>
+<p class="langs"><a href="#"><img src="data:image/gif;base64,R0lGODlhEAALAPEAAAAAqtvb2////wAAACH5BAEAAAMALAAAAAAQAAsAAAIRnI+py+0Po5y02ouz3rz7VgAAOw==" alt="f"> English</a></p>
+</body></html>

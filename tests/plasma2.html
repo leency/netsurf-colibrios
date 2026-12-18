@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>Plasma Fire &amp; Mouse Trail (optimised)</title>
+<!-- An animation demo with no self-check: it never reports a verdict, so an unattended sweep hands it out and then waits for one until the watcher calls the browser dead. Graded by looking at it. -->
+<meta name="ns-sweep" content="visual">
+    <style>
+        body {
+            margin: 0;
+            background: #020202;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        canvas {
+            width: 640px;
+            height: 480px;
+            border: 2px solid #1a1a1a;
+            cursor: crosshair;
+            image-rendering: pixelated;
+        }
+    </style>
+</head>
+<body>
+    <!-- Backing store is the simulation resolution, 320x240; CSS blows it up
+         to 640x480 so the doubling happens in the C blitter instead of in JS. -->
+    <canvas id="display" width="320" height="240"></canvas>
+
+<script>
+// Разрешение симуляции == разрешение канваса. Растягивает CSS.
+const VW = 320;
+const VH = 240;
+const N  = VW * VH;
+
+const canvas = document.getElementById('display');
+const ctx = canvas.getContext('2d');
+const imgData = ctx.createImageData(VW, VH);
+
+// Одно обращение к геттеру .data за всю жизнь страницы, а не по одному на
+// каждый компонент пикселя. Пишем 32-битными словами: одна запись на пиксель.
+const px8  = imgData.data;
+const px32 = new Uint32Array(px8.buffer);
+
+const ScreenBuffer = new Uint8Array(N);
+
+// Палитра сразу в упакованном виде: 0xAABBGGRR (x86 little-endian, в памяти R,G,B,A).
+const Palette = new Uint32Array(256);
+function createPalette() {
+    for (let i = 0; i < 256; i++) {
+        let r, g, b;
+        if (i < 64)       { r = 0;   g = 0;              b = i * 4; }
+        else if (i < 128) { r = (i - 64) * 4; g = 0;     b = 255; }
+        else if (i < 192) { r = 255; g = (i - 128) * 4;  b = 255 - (i - 128) * 4; }
+        else              { r = 255; g = 255;            b = (i - 192) * 4; }
+        Palette[i] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+    }
+}
+createPalette();
+
+// xorshift32 вместо Math.random(): ~77k вызовов за кадр в blur плюс 310 в
+// базе огня, и каждый Math.random() -- вызов нативной функции через мост.
+let rs = 2463534242;
+
+function applyBlurGlow() {
+    let s = rs;
+    for (let y = VH - 2; y > 1; y--) {
+        const row = y * VW;
+        for (let x = 1; x < VW - 3; x++) {
+            const idx = row + x;
+
+            let total = (
+                ScreenBuffer[idx - 1] + ScreenBuffer[idx + 1] +
+                ScreenBuffer[idx - VW] + ScreenBuffer[idx + VW] +
+                ScreenBuffer[idx - VW - 1] + ScreenBuffer[idx - VW + 1] +
+                ScreenBuffer[idx + VW - 1] + ScreenBuffer[idx + VW + 1]
+            ) >> 3;
+
+            s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+            if (total > 0 && (s & 1023) < 563) {   /* 563/1024 ~= 0.55 */
+                total--;
+            }
+
+            if (x > 2) {
+                ScreenBuffer[idx - VW - 1] = total;
+            } else {
+                ScreenBuffer[idx - VW] = total;
+            }
+        }
+    }
+    rs = s;
+
+    for (let y = 0; y < VH; y++) {
+        const row = y * VW;
+        ScreenBuffer[row + (VW - 1)] = 0;
+        ScreenBuffer[row + (VW - 2)] = 0;
+        ScreenBuffer[row + (VW - 3)] = 0;
+    }
+}
+
+function generateBaseFire() {
+    const row1 = (VH - 1) * VW;
+    const row2 = (VH - 2) * VW;
+    const row3 = (VH - 3) * VW;
+    let s = rs;
+
+    for (let x = 5; x < VW - 5; x++) {
+        s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+        const v = ((s & 1023) >= 410) ? 255 : 0;   /* 614/1024 ~= 0.60 */
+        ScreenBuffer[row1 + x] = v;
+        ScreenBuffer[row2 + x] = v;
+        ScreenBuffer[row3 + x] = v;
+    }
+    rs = s;
+}
+
+let mouseX = -10, mouseY = -10;
+
+canvas.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    // Канвас показан вдвое крупнее своего backing store, поэтому деление на 2
+    // остаётся -- но теперь это пересчёт CSS-пикселей в пиксели буфера.
+    mouseX = Math.floor((e.clientX - rect.left) / 2);
+    mouseY = Math.floor((e.clientY - rect.top) / 2);
+});
+
+canvas.addEventListener('mouseleave', () => {
+    mouseX = -10;
+    mouseY = -10;
+});
+
+// Вывод: буфер и картинка совпадают 1:1, удвоение делает блиттер канваса.
+const CUT = (VH - 6) * VW;   /* нижние 6 строк -- «топка», её не показываем */
+
+function drawBuffer() {
+    for (let i = 0; i < CUT; i++) {
+        px32[i] = Palette[ScreenBuffer[i]];
+    }
+    px32.fill(Palette[0], CUT, N);
+    ctx.putImageData(imgData, 0, 0);
+}
+
+// Цепочка setTimeout, а не setInterval: если кадр не уложился в 15 мс,
+// колбэки не копятся в очереди поверх друг друга.
+function frame() {
+    generateBaseFire();
+
+    if (mouseX > 10 && mouseX < VW - 15 && mouseY > 10 && mouseY < VH - 10) {
+        const radius = 6;
+        for (let yy = -radius; yy <= radius; yy++) {
+            const row = (mouseY + yy) * VW + mouseX;
+            for (let xx = -radius; xx <= radius; xx++) {
+                const d2 = xx * xx + yy * yy;
+                if (d2 <= radius * radius) {
+                    const heat = (255 - Math.sqrt(d2) * 15) | 0;
+                    if (heat > ScreenBuffer[row + xx]) {
+                        ScreenBuffer[row + xx] = heat;
+                    }
+                }
+            }
+        }
+    }
+
+    applyBlurGlow();
+    drawBuffer();
+
+    setTimeout(frame, 15);
+}
+setTimeout(frame, 15);
+</script>
+
+<div id="fpsbox">-- fps</div>
+<style>
+#fpsbox {
+    position: fixed; top: 6px; left: 6px; z-index: 9;
+    font: 14px monospace; color: #0f0;
+    background: #000; padding: 2px 6px; border: 1px solid #0f0;
+}
+</style>
+<script>
+/* Счётчик кадров: оборачивает putImageData, поэтому одинаково честно меряет
+ * обе версии страницы, ничего не меняя в их коде. */
+(function () {
+    var box = document.getElementById('fpsbox');
+    var proto = Object.getPrototypeOf(
+        document.getElementById('display').getContext('2d'));
+    var orig = proto.putImageData;
+    var n = 0, t0 = Date.now(), best = 0;
+
+    proto.putImageData = function () {
+        var r = orig.apply(this, arguments);
+        n++;
+        var t = Date.now();
+        if (t - t0 >= 1000) {
+            var fps = n * 1000 / (t - t0);
+            if (fps > best) best = fps;
+            box.textContent = fps.toFixed(1) + ' fps (max ' + best.toFixed(1) + ')';
+            n = 0;
+            t0 = t;
+        }
+        return r;
+    };
+})();
+</script>
+
+</body>
+</html>

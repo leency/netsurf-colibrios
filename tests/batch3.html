@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>batch 3 properties: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+#br1 { background-repeat: space round; }
+#br2 { background-repeat: repeat no-repeat; }
+#br3 { background-repeat: round; }
+#br4 { background-repeat: no-repeat repeat; }
+#d1 { display: inline flex; }
+#d2 { display: block flow-root; }
+#d3 { display: inline flow-root; }
+#d4 { display: block flow; }
+#d5 { display: list-item block flow; }
+#fb1 { flex-basis: min-content; }
+#fb2 { flex-basis: fit-content(10%); }
+#fb3 { flex: auto 1 0; }
+#fb4 { flex: 1 max-content; }
+#lg1 { margin: logical 5px 10px 15px 20px; }
+#lg2 { padding: logical 1px 2px; }
+#lg3 { border-width: logical 5px 10px 15px 20px; border-style: solid; }
+#ta1 { touch-action: pan-x pinch-zoom; }
+#ta2 { touch-action: manipulation; }
+#bk1 { break-before: recto; break-after: avoid-region; break-inside: avoid-region; }
+#cs1 { color-scheme: light dark; }
+#cs2 { color-scheme: only dark; }
+#cs3 { color-scheme: light purple; }
+#sc1 { scrollbar-color: rgb(1, 2, 3) rgb(4, 5, 6); }
+#os1 { outline-style: auto; }
+#ws1 { white-space: break-spaces; }
+#ub1 { unicode-bidi: isolate; }
+#ub2 { unicode-bidi: plaintext; }
+#tu1 { text-underline-position: under right; }
+#te1 { text-emphasis-style: open dot; }
+#te2 { text-emphasis: triangle rgb(200, 0, 0); }
+#te3 { text-emphasis-style: "*"; text-emphasis-position: under left; }
+#te4 { text-emphasis-style: filled; }
+#te5 { text-emphasis: open; }
+</style>
+</head>
+<body>
+
+<h1>Backgrounds 3 repeat, Display 3, Flexbox intrinsic basis, Logical shorthands, Pointer Events, Break 3, Color Adjust, Scrollbars, UI, Text 3, Writing Modes, Text Decoration 3</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div id="fixtures">
+<div id="br1">br1</div><div id="br2">br2</div><div id="br3">br3</div><div id="br4">br4</div>
+<div id="d1">d1</div><div id="d2">d2</div><div id="d3">d3</div><div id="d4">d4</div><div id="d5">d5</div>
+<div style="display:flex"><div id="fb1">fb1</div><div id="fb2">fb2</div><div id="fb3">fb3</div><div id="fb4">fb4</div></div>
+<div id="lg1">lg1</div><div id="lg2">lg2</div><div id="lg3">lg3</div>
+<div id="ta1">ta1</div><div id="ta2">ta2</div><div id="bk1">bk1</div>
+<div id="cs1">cs1<span id="cs1c">child</span></div><div id="cs2">cs2</div><div id="cs3">cs3</div>
+<div id="sc1">sc1<span id="sc1c">child</span></div><div id="os1">os1</div><div id="ws1">ws1</div>
+<div id="ub1">ub1</div><div id="ub2">ub2</div><div id="tu1">tu1<span id="tu1c">child</span></div>
+<div id="te1">te1<span id="te1c">child</span></div><div id="te2">te2</div><div id="te3">te3</div><div id="te4">te4</div><div id="te5">te5</div>
+</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function supports(decl, want) {
+	check("CSS.supports(" + decl + ")", CSS.supports(decl),
+		want === undefined ? true : want);
+}
+
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+
+window.onload = function () {
+	/* background-repeat / mask-repeat two-value, space, round */
+	supports("background-repeat: space");
+	supports("background-repeat: round space");
+	supports("background-repeat: repeat no-repeat");
+	supports("background-repeat: repeat-x round", false);
+	supports("background-repeat: space space space", false);
+	supports("mask-repeat: space round");
+	supports("mask-repeat: space no-repeat, no-repeat repeat, round");
+	supports("background: url(a.png) space");
+
+	/* display two-value */
+	supports("display: inline flex");
+	supports("display: block flow-root");
+	supports("display: block table");
+	supports("display: list-item block flow");
+	supports("display: block block", false);
+	supports("display: run-in flex", false);
+	/* Chromium lays ruby out and says true; this engine has no ruby
+	 * formatting context and refuses it rather than pretend */
+	supports("display: inline ruby", false);
+	supports("display: none");
+	supports("display: inline-block");
+	supports("display: table-cell");
+
+	/* flex-basis intrinsic keywords, flex shorthand order */
+	supports("flex-basis: min-content");
+	supports("flex-basis: fit-content(200px)");
+	supports("flex-basis: fit-content");
+	supports("flex-basis: stretch");
+	supports("flex-basis: fit-content(-1px)", false);
+	supports("flex: auto 1 0");
+	supports("flex: 1 fit-content(10%)");
+	supports("flex: min-content");
+	supports("flex: 1 0 auto");
+	supports("flex: none");
+
+	/* logical keyword in the four-value shorthands (CSS Logical 1 section
+	 * 4.1; Chromium does not implement it, the spec and browserscore do) */
+	supports("margin: logical 5px 10px 15px 20px");
+	supports("padding: logical 5px 10px");
+	supports("border-color: logical red green blue yellow");
+	supports("border-style: logical solid dotted dashed none");
+	supports("border-width: logical 5px 10px 15px 20px");
+	supports("margin: 5px logical 10px", false);
+	supports("margin: logical", false);
+	supports("border-block: medium dashed green");
+	supports("border-inline-start: thin solid red");
+
+	/* touch-action, break-*, color-scheme, scrollbar-color, outline-style */
+	supports("touch-action: pan-x pan-y pinch-zoom");
+	supports("touch-action: manipulation");
+	supports("touch-action: pan-x pan-left", false);
+	supports("touch-action: auto none", false);
+	supports("break-before: recto");
+	supports("break-after: verso");
+	supports("break-inside: avoid-region");
+	supports("break-before: region");
+	supports("color-scheme: light dark");
+	supports("color-scheme: only light");
+	supports("color-scheme: light purple only");
+	supports("color-scheme: only", false);
+	supports("color-scheme: light normal", false);
+	supports("color-scheme: none");
+	supports("scrollbar-color: red blue");
+	supports("scrollbar-color: auto");
+	supports("scrollbar-color: red", false);
+	supports("outline-style: auto");
+	supports("outline: auto 2px red");
+
+	/* white-space, unicode-bidi, perspective(none) */
+	supports("white-space: break-spaces");
+	supports("unicode-bidi: isolate-override");
+	supports("unicode-bidi: plaintext");
+	supports("transform: perspective(none)");
+	supports("transform: perspective(none) rotate(1deg)");
+
+	/* text decoration 3 */
+	supports("text-underline-position: under");
+	supports("text-underline-position: under left");
+	supports("text-underline-position: left under");
+	supports("text-underline-position: under from-font", false);
+	supports("text-underline-position: left right", false);
+	supports("text-emphasis-style: open dot");
+	supports("text-emphasis-style: dot open");
+	supports("text-emphasis-style: 'foo'");
+	supports("text-emphasis-style: filled open", false);
+	supports("text-emphasis-color: green");
+	supports("text-emphasis-position: over left");
+	supports("text-emphasis-position: under");
+	supports("text-emphasis-position: left", false);
+	supports("text-emphasis: open dot green");
+	supports("text-emphasis: green open dot");
+
+	/* computed values */
+	check("background-repeat space round", cs("br1").backgroundRepeat, "space round");
+	check("background-repeat repeat no-repeat", cs("br2").backgroundRepeat, "repeat-x");
+	check("background-repeat round", cs("br3").backgroundRepeat, "round");
+	check("background-repeat no-repeat repeat", cs("br4").backgroundRepeat, "repeat-y");
+	check("display inline flex", cs("d1").display, "inline-flex");
+	check("display block flow-root", cs("d2").display, "flow-root");
+	check("display inline flow-root", cs("d3").display, "inline-block");
+	check("display block flow", cs("d4").display, "block");
+	check("display list-item block flow", cs("d5").display, "list-item");
+	check("flex-basis min-content", cs("fb1").flexBasis, "min-content");
+	check("flex-basis fit-content(10%)", cs("fb2").flexBasis, "fit-content(10%)");
+	check("flex: auto 1 0 -> basis", cs("fb3").flexBasis, "auto");
+	check("flex: auto 1 0 -> grow", cs("fb3").flexGrow, "1");
+	check("flex: auto 1 0 -> shrink", cs("fb3").flexShrink, "0");
+	check("flex: 1 max-content -> basis", cs("fb4").flexBasis, "max-content");
+	check("flex: 1 max-content -> grow", cs("fb4").flexGrow, "1");
+	check("margin logical -> block-start", cs("lg1").marginTop, "5px");
+	check("margin logical -> inline-start", cs("lg1").marginLeft, "10px");
+	check("margin logical -> block-end", cs("lg1").marginBottom, "15px");
+	check("margin logical -> inline-end", cs("lg1").marginRight, "20px");
+	check("padding logical two values -> block", cs("lg2").paddingTop, "1px");
+	check("padding logical two values -> inline", cs("lg2").paddingRight, "2px");
+	check("border-width logical -> inline-start", cs("lg3").borderLeftWidth, "10px");
+	check("border-width logical -> inline-end", cs("lg3").borderRightWidth, "20px");
+	check("touch-action bits", cs("ta1").touchAction, "pan-x pinch-zoom");
+	check("touch-action manipulation", cs("ta2").touchAction, "manipulation");
+	check("touch-action initial", cs("bk1").touchAction, "auto");
+	check("break-before recto", cs("bk1").breakBefore, "recto");
+	check("break-after avoid-region", cs("bk1").breakAfter, "avoid-region");
+	check("break-inside avoid-region", cs("bk1").breakInside, "avoid-region");
+	check("color-scheme light dark", cs("cs1").colorScheme, "light dark");
+	check("color-scheme inherits", cs("cs1c").colorScheme, "light dark");
+	check("color-scheme only dark", cs("cs2").colorScheme, "dark only");
+	check("color-scheme custom ident", cs("cs3").colorScheme, "light purple");
+	check("color-scheme initial", cs("os1").colorScheme, "normal");
+	check("scrollbar-color", cs("sc1").scrollbarColor, "rgb(1, 2, 3) rgb(4, 5, 6)");
+	check("scrollbar-color inherits", cs("sc1c").scrollbarColor, "rgb(1, 2, 3) rgb(4, 5, 6)");
+	check("scrollbar-color initial", cs("os1").scrollbarColor, "auto");
+	check("outline-style auto", cs("os1").outlineStyle, "auto");
+	check("white-space break-spaces", cs("ws1").whiteSpace, "break-spaces");
+	check("unicode-bidi isolate", cs("ub1").unicodeBidi, "isolate");
+	check("unicode-bidi plaintext", cs("ub2").unicodeBidi, "plaintext");
+	check("unicode-bidi initial", cs("os1").unicodeBidi, "normal");
+	check("text-underline-position", cs("tu1").textUnderlinePosition, "under right");
+	check("text-underline-position inherits", cs("tu1c").textUnderlinePosition, "under right");
+	check("text-underline-position initial", cs("os1").textUnderlinePosition, "auto");
+	check("text-emphasis-style open dot", cs("te1").textEmphasisStyle, "open dot");
+	check("text-emphasis-style inherits", cs("te1c").textEmphasisStyle, "open dot");
+	check("text-emphasis shorthand -> style", cs("te2").textEmphasisStyle, "triangle");
+	check("text-emphasis shorthand -> color", cs("te2").textEmphasisColor, "rgb(200, 0, 0)");
+	check("text-emphasis-style string", cs("te3").textEmphasisStyle, '"*"');
+	check("text-emphasis-position", cs("te3").textEmphasisPosition, "under left");
+	check("text-emphasis-position initial", cs("te1").textEmphasisPosition, "over");
+	check("text-emphasis-style filled -> circle", cs("te4").textEmphasisStyle, "circle");
+	check("text-emphasis: open -> open circle", cs("te5").textEmphasisStyle, "open circle");
+	check("text-emphasis-color currentcolor", cs("te1").textEmphasisColor, cs("te1").color);
+	check("text-emphasis-style initial", cs("os1").textEmphasisStyle, "none");
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "batch 3 properties: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>canvas fillText quality</title>
+<style>
+body { font: 14px sans-serif; background: #fff; }
+canvas { border: 1px solid #ccc; }
+p { margin: 6px 0; }
+#out { white-space: pre; }
+</style>
+<h1>fillText quality</h1>
+<p>docs.google.com's grid draws cell text with
+<code>400 10.666666666666666px Arial</code> and <code>textAlign="center"</code>,
+so <code>ox = x - width / 2</code> puts every odd-width string on a half
+pixel. Sampling the glyph raster by a ratio then lands exactly on pixel
+boundaries and drops or doubles a column: "RV100" came out as "RW100" with
+the V closed up, while "R100" beside it was clean.</p>
+<canvas id="cv" width="640" height="260"></canvas>
+<p id="out">running...</p>
+<script>
+var log = [];
+function say(s) { log.push(s); document.getElementById('out').textContent = log.join('\n'); }
+
+var ctx = document.getElementById('cv').getContext('2d');
+var rows = [
+  ['400 10.666666666666666px Arial', 'left',   100,   20, 'frac size, integer x'],
+  ['400 10.666666666666666px Arial', 'left',   100.5, 40, 'frac size, x.5'],
+  ['400 11px Arial',                 'left',   100,   60, '11px, integer x'],
+  ['400 11px Arial',                 'left',   100.5, 80, '11px, x.5'],
+  ['400 10.666666666666666px Arial', 'center', 200,  100, 'centered, integer x'],
+  ['400 10.666666666666666px Arial', 'center', 200.5,120, 'centered, x.5'],
+  ['700 10.666666666666666px Arial', 'left',   100,  140, 'bold, integer x'],
+  ['700 13.333333333333332px Arial', 'left',   100,  160, 'bold 13.33px'],
+  ['400 13px Arial',                 'left',   100,  180, '13px plain'],
+  ['400 16px Arial',                 'left',   100,  200, '16px plain'],
+  ['400 20px Arial',                 'left',   100,  220, '20px plain']
+];
+
+ctx.fillStyle = '#1a3ad0';
+var i;
+for (i = 0; i < rows.length; i++) {
+  ctx.font = rows[i][0];
+  ctx.textAlign = rows[i][1];
+  ctx.fillText('RV100 Memory Size (MB)', rows[i][2], rows[i][3]);
+  ctx.save();
+  ctx.font = '400 10px Arial';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#666';
+  ctx.fillText(rows[i][4], 380, rows[i][3]);
+  ctx.restore();
+}
+
+/* The check: the same string drawn at x and at x+0.5 must put the same
+ * amount of ink on the canvas. A ratio-sampled raster loses or repeats
+ * columns at the half pixel, so the counts diverge -- and the glyphs with
+ * them. */
+function ink(x) {
+  var c = document.createElement('canvas');
+  var g;
+  var d, n = 0, j;
+
+  c.width = 300;
+  c.height = 24;
+  g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 300, 24);
+  g.fillStyle = '#000';
+  g.font = '400 10.666666666666666px Arial';
+  g.textAlign = 'left';
+  g.fillText('RV100 Memory Size (MB)', x, 16);
+
+  d = g.getImageData(0, 0, 300, 24).data;
+  for (j = 0; j < d.length; j += 4) {
+    if (d[j] < 200) { n++; }
+  }
+  return n;
+}
+
+var a = ink(10), b = ink(10.5), c2 = ink(10.25);
+var lo = Math.min(a, Math.min(b, c2)), hi = Math.max(a, Math.max(b, c2));
+var spread = hi > 0 ? (hi - lo) / hi : 0;
+
+say('ink at x=10: ' + a + '  x=10.5: ' + b + '  x=10.25: ' + c2);
+say('spread ' + (spread * 100).toFixed(1) + '%');
+say(a > 0 && spread < 0.06 ?
+    'PASS' :
+    'FAIL: the half-pixel raster is not the same glyphs');
+</script>

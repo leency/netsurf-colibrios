@@ -17,6 +17,7 @@
  */
 
 #include <string.h>
+#include <stdio.h>
 #include <libcss/libcss.h>
 
 #include "utils/nsurl.h"
@@ -42,9 +43,20 @@ css_error nscss_resolve_url(void *pw, const char *base,
 	/* Resolve URI */
 	error = nsurl_join(nsbase, lwc_string_data(rel), &nsabs);
 	if (error != NSERROR_OK) {
+		{ extern void nsk_log(const char *); const char *rd =
+		    lwc_string_data(rel); if (rd && rd[0]=='x' && rd[1]=='-'
+		    && rd[2]=='g') { char b[160]; sprintf(b,
+		    "GRESOLVE-FAIL base=%.50s rel=%.40s\n", base, rd);
+		    nsk_log(b); } }
 		nsurl_unref(nsbase);
 		return error == NSERROR_NOMEM ? CSS_NOMEM : CSS_INVALID;
 	}
+
+	{ extern void nsk_log(const char *); const char *rd =
+	    lwc_string_data(rel); if (rd && rd[0]=='x' && rd[1]=='-'
+	    && rd[2]=='g') { char b[200]; sprintf(b,
+	    "GRESOLVE base=%.50s rel=%.30s -> %.70s\n", base, rd,
+	    nsurl_access(nsabs)); nsk_log(b); } }
 
 	nsurl_unref(nsbase);
 

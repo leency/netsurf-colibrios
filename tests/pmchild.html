@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<title>postMessage child</title>
+<!-- A helper postmsg.html loads, not a fixture: on its own it reports no verdict and stalls an unattended sweep. -->
+<meta name="ns-sweep" content="helper">
+<body style="font:12px sans-serif;margin:4px;background:#eef">
+<div id="log">child loaded</div>
+<script>
+/* The frame half of tests/postmsg.html.
+ *
+ * Two things are being proved from in here: that a message posted into this
+ * document arrives at all (the parent -> child leg), and that window.parent
+ * reaches the embedder rather than this frame itself (the child -> parent
+ * leg, which is what `window.parent === window` used to break).
+ */
+function say(t) {
+  document.getElementById('log').textContent = t;
+}
+
+window.addEventListener('message', function (e) {
+  say('got ' + JSON.stringify(e.data) + ' from ' + e.origin);
+
+  /* Answer three ways, so the parent can tell which routes work:
+   * through the source it was given, and through parent/top. */
+  if (e.source && e.source.postMessage) {
+    e.source.postMessage({ leg: 'source', echo: e.data }, '*');
+  }
+  window.parent.postMessage({ leg: 'parent', echo: e.data }, '*');
+  window.top.postMessage({ leg: 'top', echo: e.data }, '*');
+});
+
+/* Unprompted, on load: a hidden frame announcing itself is the shape most
+ * cross-domain storage bridges use.
+ *
+ * `view` is the regression guard for the QuickJS foreign-global bug: a
+ * same-origin frame is handed its embedder's REAL Window, and a Window
+ * accessor used to answer from whichever global was current rather than from
+ * the object it was read off -- so the child saw its OWN counts through
+ * `parent` (length 0 where the embedder has 2) and `parent.postMessage` posted
+ * back to the child. */
+window.parent.postMessage({
+  leg: 'hello',
+  from: 'child',
+  view: {
+    parentIsSelf: window.parent === window,
+    parentLength: window.parent.length,
+    selfLength: window.length
+  }
+}, '*');
+</script>
+</body>

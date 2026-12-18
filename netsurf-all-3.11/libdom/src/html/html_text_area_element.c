@@ -227,7 +227,15 @@ dom_exception dom_html_text_area_element_get_value(
 		err = dom_node_get_text_content((dom_node *)ele,
 						&ele->value);
 		if (err == DOM_NO_ERR) {
-			ele->default_value_set = true;
+			/* Capture the default the first time anything reads
+			 * the value, which is what reset_value() relies on.
+			 *
+			 * The flag used to be set immediately ABOVE this
+			 * test, which made the test unreachable: the element
+			 * was marked as having a captured default while
+			 * default_value stayed NULL, so a later reset put
+			 * NULL back and the textarea came out empty instead
+			 * of holding its markup. (hosttools/domtest.c) */
 			if (ele->default_value_set == false) {
 				ele->default_value_set = true;
 				ele->default_value = ele->value;
@@ -274,6 +282,48 @@ dom_exception dom_html_text_area_element_set_value(
 		dom_string_ref(ele->value);
 
 	return dom_node_set_text_content((dom_node *)ele, ele->value);
+}
+
+/**
+ * Undirty the value, putting the element's text content back to the markup.
+ *
+ * \param ele  The dom_html_text_area_element object
+ * 
+eturn DOM_NO_ERR on success, appropriate dom_exception on failure.
+ */
+dom_exception dom_html_text_area_element_reset_value(
+	dom_html_text_area_element *ele)
+{
+	dom_exception err;
+
+	/* Nothing was ever typed or assigned, so the text content already is
+	 * the default.  Rewriting it would be a no-op the DOM cannot see as
+	 * one: it replaces the text node, and every mutation listener -- the
+	 * re-box schedule included -- fires for a reset that changed nothing.
+	 */
+	if (ele->value_set == false) {
+		return DOM_NO_ERR;
+	}
+
+	/* The default is captured the first time anything asks for it, which
+	 * may be now: before that the text content still *is* the default. */
+	if (ele->default_value_set == false) {
+		err = dom_node_get_text_content((dom_node *)ele,
+						&ele->default_value);
+		if (err != DOM_NO_ERR) {
+			return err;
+		}
+		ele->default_value_set = true;
+	}
+
+	if (ele->value != NULL) {
+		dom_string_unref(ele->value);
+		ele->value = NULL;
+	}
+
+	ele->value_set = false;
+
+	return dom_node_set_text_content((dom_node *)ele, ele->default_value);
 }
 
 /*------------------------------------------------------------------------*/
@@ -333,9 +383,32 @@ dom_exception _dom_html_text_area_element_copy_internal(
 		return err;
 	}
 
-	/* TODO: We don't seem to keep a ref to form element, so just
-	 *       copy the pointer for now. */
-	new->form = old->form;
+	/* A CLONE HAS NO FORM OWNER. The spec resets it: "form owner" is
+	 * recomputed from the clone's own position once it is inserted (or
+	 * from its `form` content attribute), and a node that has not been
+	 * inserted anywhere has none at all.
+	 *
+	 * Copying the pointer instead was invisible until a component library
+	 * turned up. Lit parses each template literal ONCE into a detached
+	 * `<template>` -- so the HTML parser gives every control in it a form
+	 * owner, the template's own `<form>` -- and then CLONES that content
+	 * for every instance it stamps. Every cloned control therefore
+	 * pointed at the prototype form inside the template, not at the form
+	 * beside it in the shadow root.
+	 *
+	 * archive.org's Wayback box is that shape. Pressing Return in it
+	 * submitted `FORM/TEMPLATE/` -- a form parented to a detached
+	 * template, with no listeners on it -- so the `submit` event went
+	 * nowhere, the component's handleSubmit() never called
+	 * preventDefault(), and the browser fell through to the default
+	 * action: POST to the page, because the real form deliberately has
+	 * `method="post"` and no action. archive.org answered 405.
+	 *
+	 * NULL is not a loss of information: forms.c asks libdom first and
+	 * falls back to nsk_owner_form(), which walks the ancestors exactly
+	 * as the spec defines the owner -- the same path a control built by
+	 * document.createElement() already took. */
+	new->form = NULL;
 
 	new->default_value = dom_string_ref(old->default_value);
 	new->default_value_set = old->default_value_set;

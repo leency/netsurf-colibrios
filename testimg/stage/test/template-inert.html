@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<title>template contents must be inert</title>
+<style>
+/* An author rule that outranks the UA `template { display: none; }`, the way
+ * a real component sheet does. The fix must not depend on the cascade. */
+template { display: block !important; }
+</style>
+
+<!-- Control pair: identical markup with an EMPTY template, so the two gaps are
+     comparable and no absolute pixel value has to be guessed. The control
+     keeps a <template> of its own (and the same whitespace) so that the only
+     difference between the pairs is the template's CONTENT -- that way the
+     check holds both in NetSurf, where the fix gives the element no box at
+     all, and in a browser where `display:block` above gives it an empty one. -->
+<p id="ctl_before">Text above the template.</p>
+
+<my-cta>
+  <template></template>
+</my-cta>
+
+<p id="ctl_after">Text below the template.</p>
+
+<p id="before">Text above the template.</p>
+
+<my-cta>
+  <template>
+    <style>
+      /* Written against a shadow root. If this leaks into the document it
+       * repaints the whole page, which is the redhat.com failure. */
+      body { background: red; }
+      p { color: red; font-size: 60px; }
+    </style>
+    <div class="leaked">THIS TEXT MUST NOT BE VISIBLE</div>
+  </template>
+</my-cta>
+
+<p id="after">Text below the template.</p>
+
+<pre id="r">running...</pre>
+<script>
+window.onload = function () {
+	var out = [], fail = 0;
+	function chk(name, ok, extra) {
+		out.push((ok ? 'PASS ' : 'FAIL ') + name +
+			(extra === undefined ? '' : ' (' + extra + ')'));
+		if (!ok) fail++;
+	}
+	function gap(a, b) {
+		return document.getElementById(b).offsetTop -
+			document.getElementById(a).offsetTop;
+	}
+
+	/* Measure block containers in onload: an inline's own box has width 0
+	 * here, and an inline script would read every offset back as 0. */
+	var ctl = gap('ctl_before', 'ctl_after');
+	var tpl = gap('before', 'after');
+
+	chk('page laid out', ctl > 0, ctl);
+
+	/* The template subtree generates no boxes, so its pair must be spaced
+	 * exactly like the control. A leaked <div> or <style> text adds lines. */
+	chk('no boxes from template content', tpl === ctl,
+		'tpl=' + tpl + ' ctl=' + ctl);
+
+	/* The template's sheet must not reach the document. */
+	var px = parseInt(window.getComputedStyle(
+		document.getElementById('after')).fontSize, 10);
+	chk('template <style> did not leak', !(px >= 40), px + 'px');
+
+	document.getElementById('r').textContent =
+		out.join('\n') + '\n' + (fail ? fail + ' FAILURE(S)' : 'ALL OK');
+};
+</script>

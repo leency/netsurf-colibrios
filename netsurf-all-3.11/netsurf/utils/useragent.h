@@ -20,12 +20,34 @@
 #ifndef _NETSURF_UTILS_USERAGENT_H_
 #define _NETSURF_UTILS_USERAGENT_H_
 
-/** Retrieve the core user agent for this release.
+/** Retrieve the user agent to present.
  *
- * The string returned can be relied upon to exist for the duration of
- * the execution of the program. There is no need to copy it.
+ * This is the `user_agent` option resolved: one of the preset names
+ * useragent.c knows, a literal UA string the user wrote, or the built-in
+ * default when the option is unset.
+ *
+ * The pointer returned can be relied upon to exist for the duration of the
+ * execution of the program, but its CONTENTS are rewritten if the option is
+ * changed (about:settings can do that mid-session). Copy the string if you
+ * mean to keep it; do not hold the pointer.
  */
 const char * user_agent_string(void);
+
+/** navigator.platform for the user agent in force ("Linux x86_64"). */
+const char * user_agent_platform(void);
+
+/** navigator.vendor for the user agent in force ("" for a Gecko UA). */
+const char * user_agent_vendor(void);
+
+/** navigator.productSub for the user agent in force. */
+const char * user_agent_product_sub(void);
+
+/** navigator.appVersion: the user agent with the "Mozilla/" cut off.
+ *
+ * Points into the same buffer as \ref user_agent_string(); the same rule
+ * about copying applies.
+ */
+const char * user_agent_app_version(void);
 
 /** Free any memory allocated for the user_agent_string
  *

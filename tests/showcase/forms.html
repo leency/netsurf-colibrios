@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>form controls — every widget the port draws</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; max-width: 900px; }
+h1 { font-size: 18px; }
+h2 { font-size: 15px; margin-top: 26px; border-bottom: 1px solid #ccc;
+	padding-bottom: 2px; }
+h3 { font-size: 13px; margin: 14px 0 4px; color: #444; }
+p.note { font-size: 12px; color: #555; margin: 4px 0 8px; }
+table { border-collapse: collapse; margin: 8px 0; }
+th, td { border: 1px solid #ccc; padding: 4px 8px; font-size: 12px;
+	text-align: left; vertical-align: middle; }
+th { background: #eee; font-weight: normal; }
+td.l { font-family: monospace; color: #555; white-space: nowrap; }
+.row { margin: 6px 0; }
+.row > * { vertical-align: middle; }
+fieldset.plain { border: 1px solid #ddd; padding: 8px 12px; }
+.swatch { display: inline-block; width: 10px; height: 10px;
+	border: 1px solid #999; vertical-align: middle; }
+#live { font-family: monospace; font-size: 12px; background: #f6f6f6;
+	border: 1px solid #ddd; padding: 6px 8px; white-space: pre; }
+.big input[type=checkbox], .big input[type=radio] { width: 24px; height: 24px; }
+.huge input[type=checkbox], .huge input[type=radio] { width: 40px; height: 40px; }
+.tiny input[type=checkbox], .tiny input[type=radio] { width: 9px; height: 9px; }
+.padded input[type=checkbox] { padding: 4px; }
+.accent input[type=checkbox], .accent input[type=radio] { accent-color: #c0392b; }
+</style>
+
+<h1>Form controls</h1>
+<p class="note">Every control the port can actually lay out and draw, in the
+states that matter. Unsupported <code>&lt;input&gt;</code> types fall back to a
+text field — they are listed here too so the fallback is visible, not guessed
+at.</p>
+
+<form id="f" action="#" onsubmit="return false">
+
+<h2>1. Text-like fields</h2>
+<table>
+<tr><th>type</th><th>control</th><th>notes</th></tr>
+<tr><td class="l">text</td><td><input type="text" name="t1" value="hello"></td><td>native</td></tr>
+<tr><td class="l">text (placeholder)</td><td><input type="text" name="t2" placeholder="type here…"></td><td>native</td></tr>
+<tr><td class="l">password</td><td><input type="password" name="pw" value="secret"></td><td>native</td></tr>
+<tr><td class="l">search</td><td><input type="search" name="q" value="query"></td><td>falls back to text</td></tr>
+<tr><td class="l">email</td><td><input type="email" name="em" value="a@b.c"></td><td>falls back to text</td></tr>
+<tr><td class="l">url</td><td><input type="url" name="u" value="http://x/"></td><td>falls back to text</td></tr>
+<tr><td class="l">tel</td><td><input type="tel" name="tel" value="+380"></td><td>falls back to text</td></tr>
+<tr><td class="l">number</td><td><input type="number" name="n" value="42" min="0" max="99"></td><td>fallback: no spinner</td></tr>
+<tr><td class="l">date</td><td><input type="date" name="d" value="2026-08-10"></td><td>fallback: no picker</td></tr>
+<tr><td class="l">time</td><td><input type="time" name="tm" value="12:30"></td><td>fallback: no picker</td></tr>
+<tr><td class="l">color</td><td><input type="color" name="c" value="#3366cc"></td><td>fallback: no swatch</td></tr>
+<tr><td class="l">range</td><td><input type="range" name="r" min="0" max="100" value="60"></td><td>fallback: no slider</td></tr>
+<tr><td class="l">text[disabled]</td><td><input type="text" value="disabled" disabled></td><td>UA greys it</td></tr>
+<tr><td class="l">text[readonly]</td><td><input type="text" value="readonly" readonly></td><td>not editable</td></tr>
+<tr><td class="l">text[required] empty</td><td><input type="text" required></td><td>:invalid</td></tr>
+<tr><td class="l">text[size=8]</td><td><input type="text" size="8" value="12345678"></td><td>width from size</td></tr>
+<tr><td class="l">text[maxlength=5]</td><td><input type="text" maxlength="5" value="abc"></td><td>caps typing</td></tr>
+</table>
+
+<h2>2. Checkboxes</h2>
+<p class="note">Drawn by <code>html_redraw_checkbox()</code> — a filled rect,
+two dark edges, two light edges, and either a tick (≥12px) or a solid blob
+(&lt;12px).</p>
+
+<div class="row">
+  <label><input type="checkbox" name="cb1"> unchecked</label> &nbsp;
+  <label><input type="checkbox" name="cb2" checked> checked</label> &nbsp;
+  <label><input type="checkbox" disabled> disabled</label> &nbsp;
+  <label><input type="checkbox" checked disabled> checked+disabled</label>
+</div>
+<p class="note">The two disabled ones must be grey, not blue, and clicking them
+must do nothing at all — no toggle, no focus, and the pointer stays an arrow.</p>
+
+<h3>size sweep — the tick/blob threshold is 12px</h3>
+<table>
+<tr><th>9px</th><th>12px</th><th>13px (default)</th><th>16px</th><th>24px</th><th>40px</th></tr>
+<tr>
+  <td><input type="checkbox" checked style="width:9px;height:9px"></td>
+  <td><input type="checkbox" checked style="width:12px;height:12px"></td>
+  <td><input type="checkbox" checked></td>
+  <td><input type="checkbox" checked style="width:16px;height:16px"></td>
+  <td><input type="checkbox" checked style="width:24px;height:24px"></td>
+  <td><input type="checkbox" checked style="width:40px;height:40px"></td>
+</tr>
+<tr>
+  <td><input type="checkbox" style="width:9px;height:9px"></td>
+  <td><input type="checkbox" style="width:12px;height:12px"></td>
+  <td><input type="checkbox"></td>
+  <td><input type="checkbox" style="width:16px;height:16px"></td>
+  <td><input type="checkbox" style="width:24px;height:24px"></td>
+  <td><input type="checkbox" style="width:40px;height:40px"></td>
+</tr>
+</table>
+
+<h3>author styling that reaches the widget</h3>
+<table>
+<tr><th>declaration</th><th>result</th></tr>
+<tr><td class="l">padding: 4px</td><td class="padded"><input type="checkbox" checked> <input type="checkbox"></td></tr>
+<tr><td class="l">padding: 6px; width: 20px</td><td><input type="checkbox" checked style="padding:6px;width:20px;height:20px"></td></tr>
+<tr><td class="l">padding: 9px; width: 16px (crushed)</td><td><input type="checkbox" checked style="padding:9px;width:16px;height:16px"> <input type="radio" name="cr" checked style="padding:9px;width:16px;height:16px"> — box-sizing leaves no content box at all; both must still be drawn, never invisible</td></tr>
+<tr><td class="l">accent-color: #c0392b</td><td class="accent"><input type="checkbox" checked> <input type="checkbox"> <input type="radio" name="ac1" checked> <input type="radio" name="ac1"></td></tr>
+<tr><td class="l">accent-color inherited from a wrapper</td><td><span style="accent-color:#0a7d34"><input type="checkbox" checked> <input type="radio" name="ac2" checked></span> — neither input names the property</td></tr>
+<tr><td class="l">accent-color: #ffe100 (pale)</td><td><input type="checkbox" checked style="accent-color:#ffe100"> <input type="radio" name="ac3" checked style="accent-color:#ffe100"> — the mark must go dark to stay visible</td></tr>
+<tr><td class="l">accent-color: auto</td><td><input type="checkbox" checked style="accent-color:auto"> — back to the UA accent</td></tr>
+<tr><td class="l">border: 2px solid #06c</td><td><input type="checkbox" checked style="border:2px solid #06c"></td></tr>
+<tr><td class="l">background: #ffd</td><td><input type="checkbox" checked style="background:#ffd"></td></tr>
+<tr><td class="l">margin: 0 8px</td><td><input type="checkbox" checked style="margin:0 8px">|</td></tr>
+<tr><td class="l">opacity: .4</td><td><input type="checkbox" checked style="opacity:.4"></td></tr>
+<tr><td class="l">appearance: none</td><td><input type="checkbox" checked style="appearance:none;-webkit-appearance:none;width:14px;height:14px;border:1px solid #888;background:#eef"></td></tr>
+</table>
+
+<h3>the third state — input.indeterminate</h3>
+<p class="note">Script-only; there is no attribute for it. It outranks
+<code>checked</code> visually (a bar, not a tick), a click leaves it, and
+<code>:indeterminate</code> matches while it is set.</p>
+<style>#ind3:indeterminate + .flag { color: #060; font-weight: bold; }</style>
+<div class="row">
+  <label><input type="checkbox" id="ind3"><span class="flag">:indeterminate matches (green + bold while set)</span></label>
+</div>
+<div class="row">
+  <input type="checkbox" id="ind4" checked> checked <em>and</em> indeterminate — must show the bar, not the tick
+  &nbsp;<button type="button" id="indbtn">toggle both</button>
+  &nbsp;<span id="indstate" style="font-family:monospace"></span>
+</div>
+
+<h3>in a line of text</h3>
+<p>Baseline check: text before <input type="checkbox" checked> a checked box and
+<input type="checkbox"> an empty one, then text after. The boxes should sit on
+the text baseline, not float above or below it.</p>
+
+<h2>3. Radio buttons</h2>
+<p class="note">Drawn by <code>html_redraw_radio()</code> — a filled disc, a
+ring, and a smaller filled disc when selected.</p>
+
+<div class="row">
+  <label><input type="radio" name="g1" value="a" checked> alpha</label> &nbsp;
+  <label><input type="radio" name="g1" value="b"> beta</label> &nbsp;
+  <label><input type="radio" name="g1" value="c"> gamma</label> &nbsp;
+  <label><input type="radio" name="g1" value="d" disabled> disabled</label> &nbsp;
+  <label><input type="radio" name="g2" value="e" checked disabled> checked+disabled</label>
+</div>
+
+<h3>size sweep</h3>
+<table>
+<tr><th>9px</th><th>12px</th><th>13px (default)</th><th>16px</th><th>24px</th><th>40px</th></tr>
+<tr>
+  <td><input type="radio" name="s1" checked style="width:9px;height:9px"></td>
+  <td><input type="radio" name="s2" checked style="width:12px;height:12px"></td>
+  <td><input type="radio" name="s3" checked></td>
+  <td><input type="radio" name="s4" checked style="width:16px;height:16px"></td>
+  <td><input type="radio" name="s5" checked style="width:24px;height:24px"></td>
+  <td><input type="radio" name="s6" checked style="width:40px;height:40px"></td>
+</tr>
+<tr>
+  <td><input type="radio" name="s1" style="width:9px;height:9px"></td>
+  <td><input type="radio" name="s2" style="width:12px;height:12px"></td>
+  <td><input type="radio" name="s3"></td>
+  <td><input type="radio" name="s4" style="width:16px;height:16px"></td>
+  <td><input type="radio" name="s5" style="width:24px;height:24px"></td>
+  <td><input type="radio" name="s6" style="width:40px;height:40px"></td>
+</tr>
+</table>
+
+<h3>non-square — width ≠ height</h3>
+<div class="row">
+  <input type="radio" name="ns" checked style="width:40px;height:14px">
+  <input type="radio" name="ns2" checked style="width:14px;height:40px">
+  <input type="checkbox" checked style="width:40px;height:14px">
+  <input type="checkbox" checked style="width:14px;height:40px">
+</div>
+
+<h2>4. Buttons</h2>
+<p class="note">Move the pointer over any of these: it should lighten slightly.
+Hold the mouse down: it should darken clearly, and come back on release —
+including the ones styled by the author. Dragging off before releasing must
+clear both. The disabled ones must not react at all.</p>
+<table>
+<tr><th>markup</th><th>control</th></tr>
+<tr><td class="l">input[type=submit]</td><td><input type="submit" value="Submit"></td></tr>
+<tr><td class="l">input[type=submit] (no value)</td><td><input type="submit"></td></tr>
+<tr><td class="l">input[type=reset]</td><td><input type="reset"></td></tr>
+<tr><td class="l">input[type=button]</td><td><input type="button" value="Plain button"></td></tr>
+<tr><td class="l">input[disabled]</td><td><input type="button" value="Disabled" disabled></td></tr>
+<tr><td class="l">button</td><td><button type="button">&lt;button&gt;</button></td></tr>
+<tr><td class="l">button (rich label)</td><td><button type="button"><b>bold</b> and <i>italic</i></button></td></tr>
+<tr><td class="l">button[disabled]</td><td><button type="button" disabled>disabled</button></td></tr>
+<tr><td class="l">input[type=image]</td><td><input type="image" src="netsurf.png" alt="image submit" width="60" height="30"></td></tr>
+<tr><td class="l">styled button</td><td><button type="button" style="background:#0a6cff;color:#fff;border:none;border-radius:6px;padding:6px 14px">Styled</button></td></tr>
+</table>
+
+<h2>5. Select</h2>
+<table>
+<tr><th>markup</th><th>control</th></tr>
+<tr><td class="l">select</td><td>
+  <select name="sel1">
+    <option>first</option>
+    <option selected>second (selected)</option>
+    <option>third</option>
+  </select></td></tr>
+<tr><td class="l">select + optgroup</td><td>
+  <select name="sel2">
+    <optgroup label="Group A"><option>a1</option><option>a2</option></optgroup>
+    <optgroup label="Group B"><option>b1</option><option>b2</option></optgroup>
+  </select></td></tr>
+<tr><td class="l">option[disabled]</td><td>
+  <select name="sel3">
+    <option>enabled</option>
+    <option disabled>disabled option</option>
+  </select></td></tr>
+<tr><td class="l">select[disabled]</td><td>
+  <select name="sel4" disabled><option>can't open</option></select></td></tr>
+<tr><td class="l">select[multiple]</td><td>
+  <select name="sel5" multiple size="4">
+    <option selected>one</option><option>two</option>
+    <option selected>three</option><option>four</option>
+  </select></td></tr>
+<tr><td class="l">select[size=3]</td><td>
+  <select name="sel6" size="3">
+    <option>alpha</option><option>beta</option><option>gamma</option>
+  </select></td></tr>
+<tr><td class="l">wide option text</td><td>
+  <select name="sel7">
+    <option>a very long option label that decides the widget width</option>
+    <option>short</option>
+  </select></td></tr>
+<tr><td class="l">styled select</td><td>
+  <select name="sel8" style="border:1px solid #888;background:#fff;padding:3px 6px">
+    <option>styled</option><option>two</option>
+  </select></td></tr>
+</table>
+
+<h2>6. Textarea</h2>
+<div class="row">
+  <textarea name="ta1" rows="3" cols="30">Editable.
+Second line.
+Third line.</textarea>
+  <textarea name="ta2" rows="3" cols="20" disabled>disabled</textarea>
+  <textarea name="ta3" rows="3" cols="20" readonly>readonly</textarea>
+</div>
+<div class="row">
+  <textarea name="ta4" rows="3" cols="30" placeholder="placeholder text"></textarea>
+  <textarea name="ta5" rows="3" cols="24" style="font:13px sans-serif;border:1px solid #06c;padding:6px">author-styled</textarea>
+</div>
+
+<h2>7. File picker</h2>
+<div class="row">
+  <input type="file" name="file1">
+  <input type="file" name="file2" disabled>
+  <input type="file" name="file3" multiple>
+</div>
+
+<h2>8. Hidden input</h2>
+<p class="note">There is an <code>&lt;input type=hidden name=h value=secret&gt;</code>
+right here. It must produce no box at all — nothing should shift.</p>
+<input type="hidden" name="h" value="secret">
+
+<h2>9. Grouping and labels</h2>
+<fieldset>
+  <legend>fieldset + legend</legend>
+  <div class="row"><label for="lf">label[for] →</label>
+    <input id="lf" type="text" value="clicking the label focuses me"></div>
+  <div class="row"><label><input type="checkbox"> wrapping label (click the text)</label></div>
+</fieldset>
+
+<fieldset disabled>
+  <legend>fieldset[disabled] — <input type="checkbox" id="fslegend"> this one is
+    in the first legend, so it stays live and clickable</legend>
+  <div class="row" id="fsrow">
+    <input type="text" value="should be disabled">
+    <input type="checkbox" checked>
+    <input type="radio" name="fsr" checked>
+    <button type="button">button</button>
+    <select><option>select</option></select>
+  </div>
+  <p class="note">Everything on this line must be greyed, must ignore clicks,
+  and must match <code>:disabled</code>. The checkbox in the legend must not.</p>
+</fieldset>
+
+<p class="note"><code>:disabled</code> matching, straight from
+<code>matches()</code> — a CSS-only probe is no good here because this port
+never paints <code>outline</code>:</p>
+<div id="dis" style="font-family:monospace;font-size:12px;white-space:pre"></div>
+
+<h2>10. Gauges and the rest</h2>
+<p class="note"><code>progress</code> and <code>meter</code> are replaced
+elements here: redraw.c paints the bar straight from the attributes, and the
+UA sheet gives them their size. Both must be drawn.</p>
+<table>
+<tr><th>markup</th><th>control</th></tr>
+<tr><td class="l">progress</td><td><progress value="0.6"></progress></td></tr>
+<tr><td class="l">progress (no value)</td><td><progress></progress> — :indeterminate</td></tr>
+<tr><td class="l">meter</td><td><meter value="0.6"></meter></td></tr>
+<tr><td class="l">output</td><td><output>42</output></td></tr>
+<tr><td class="l">datalist</td><td><input list="dl" name="dli"><datalist id="dl"><option value="one"><option value="two"></datalist></td></tr>
+</table>
+
+<h2>11. Layout interactions</h2>
+<h3>flex row</h3>
+<div style="display:flex;gap:8px;align-items:center;border:1px dashed #ccc;padding:6px">
+  <input type="checkbox" checked><input type="radio" checked>
+  <input type="text" value="flex item" style="flex:1">
+  <button type="button">Go</button>
+</div>
+<h3>float + inline</h3>
+<div style="border:1px dashed #ccc;padding:6px;overflow:hidden">
+  <input type="checkbox" checked style="float:left;margin-right:6px">
+  Text wrapping beside a floated checkbox. It should flow around the widget,
+  and the widget should keep its drawn size rather than collapsing.
+</div>
+<h3>inside a table cell with vertical-align</h3>
+<table><tr>
+  <td style="height:50px;vertical-align:top"><input type="checkbox" checked></td>
+  <td style="height:50px;vertical-align:middle"><input type="checkbox" checked></td>
+  <td style="height:50px;vertical-align:bottom"><input type="checkbox" checked></td>
+</tr></table>
+
+<h2>12. Live state</h2>
+<p class="note">Reads back from the DOM on every change — proves clicks reach
+the gadget and the DOM property follows.</p>
+<div id="live">(no events yet)</div>
+
+</form>
+
+<script>
+var f = document.getElementById('f');
+var live = document.getElementById('live');
+
+function dump() {
+	var cb = f.elements['cb2'];
+	var lines = [
+		'cb1.checked      = ' + f.elements['cb1'].checked,
+		'cb2.checked      = ' + (cb ? cb.checked : '?'),
+		'radio g1         = ' + (f.elements['g1'] ? f.elements['g1'].value : '?'),
+		'text t1.value    = ' + JSON.stringify(f.elements['t1'].value),
+		'select sel1      = ' + f.elements['sel1'].value,
+		'sel1.selectedIndex = ' + f.elements['sel1'].selectedIndex,
+		'textarea ta1.len = ' + f.elements['ta1'].value.length,
+		't1 validity.valid  = ' + (f.elements['t1'].validity ?
+			f.elements['t1'].validity.valid : 'n/a')
+	];
+	live.textContent = lines.join('\n');
+}
+
+f.addEventListener('change', dump, false);
+f.addEventListener('input', dump, false);
+f.addEventListener('click', dump, false);
+
+var ind3 = document.getElementById('ind3');
+var ind4 = document.getElementById('ind4');
+var indstate = document.getElementById('indstate');
+
+function indshow() {
+	indstate.textContent = 'ind4: checked=' + ind4.checked +
+			' indeterminate=' + ind4.indeterminate;
+}
+
+ind3.indeterminate = true;
+ind4.indeterminate = true;
+indshow();
+
+document.getElementById('indbtn').addEventListener('click', function () {
+	ind3.indeterminate = !ind3.indeterminate;
+	ind4.indeterminate = !ind4.indeterminate;
+	indshow();
+}, false);
+
+/* Clicking must drop the third state, whichever way the box goes. */
+ind4.addEventListener('click', indshow, false);
+ind3.addEventListener('click', indshow, false);
+
+/* :disabled inside a disabled fieldset. The controls carry no attribute of
+ * their own, so [disabled] cannot see them -- only the pseudo-class can. */
+(function () {
+	var out = [];
+	var row = document.getElementById('fsrow');
+	var kids = row.querySelectorAll('input, button, select');
+	var i;
+
+	for (i = 0; i < kids.length; i++) {
+		var el = kids[i];
+		var tag = el.tagName.toLowerCase() +
+				(el.type ? '[' + el.type + ']' : '');
+		out.push(tag + ' :disabled=' + el.matches(':disabled') +
+				' (expected true)');
+	}
+
+	var lg = document.getElementById('fslegend');
+	out.push('legend checkbox :disabled=' + lg.matches(':disabled') +
+			' (expected false)');
+
+	document.getElementById('dis').textContent = out.join('\n');
+})();
+
+dump();
+</script>

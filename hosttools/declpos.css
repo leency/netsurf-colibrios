@@ -1,0 +1,19 @@
+/* Where a property may begin, and where the same word is not one. The
+ * decl_only gate must rewrite every declaration here and touch nothing
+ * else; fusetest checks it against the ungated standalone passes. */
+a{filter:invert(1);-webkit-filter:invert(.5)}
+b{ /* c */ margin-inline-start:1px;/**/padding-block:2px 3px}
+c{color:red;inset:0;inset-inline:1px 2px}
+d{max-width:max-content;grid-template-columns:subgrid}
+e{translate:1px 2px;color-scheme:dark}
+@media (min-width:1px){f{margin-inline-end:0}g{}h{inset-block:0}}
+@supports (inset:0){i{inset:0}}
+/* not declarations */
+.filter,.inset,.margin-inline-start,.translate{color:red}
+[data-x="inset:0"]{color:red}
+j{background:url(data:image/svg+xml;charset=utf8,inset:0) no-repeat}
+k{content:"margin-inline-start:0";--x:filter;--y: inset}
+l{margin:0 inset 0}
+m{FILTER:INVERT(1);MARGIN-INLINE-START:1PX;INSET:0}
+n{color:red !important;margin-inline-start:0!important}
+o{color:red}p{inset:0}

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>listener chain vs throwing listener</title>
+<style>body{font:13px monospace;margin:10px}.bad{color:#a00;font-weight:bold}
+.ok{color:#060}</style></head>
+<body>
+<div id="out"></div>
+<script>
+var out = document.getElementById('out');
+function p(label, got, want) {
+  var d = document.createElement('div');
+  d.className = (String(got) === want) ? 'ok' : 'bad';
+  d.appendChild(document.createTextNode(label + ' = ' + got + '  (want ' + want + ')'));
+  out.appendChild(d);
+}
+
+var ran = [];
+document.addEventListener('probe', function () { ran.push('a'); });
+document.addEventListener('probe', function () { throw new Error('boom'); });
+document.addEventListener('probe', function () { ran.push('c'); });
+
+var ev = document.createEvent('Event');
+ev.initEvent('probe', true, false);
+document.dispatchEvent(ev);
+
+/* A listener that throws must not cancel the listeners registered after it. */
+p('listeners run around a throwing one', ran.join(','), 'a,c');
+
+/* Same question for the on<event> handler property path. */
+var ran2 = [];
+var el = document.createElement('div');
+document.body.appendChild(el);
+el.onprobe2 = function () { throw new Error('boom2'); };
+el.addEventListener('probe2', function () { ran2.push('after'); });
+var ev2 = document.createEvent('Event');
+ev2.initEvent('probe2', true, false);
+el.dispatchEvent(ev2);
+p('listener after a throwing on-handler', ran2.join(','), 'after');
+
+/* And that a throw does not stop the event bubbling to ancestors. */
+var bubbled = 0;
+document.addEventListener('probe3', function () { bubbled++; });
+el.addEventListener('probe3', function () { throw new Error('boom3'); });
+var ev3 = document.createEvent('Event');
+ev3.initEvent('probe3', true, false);
+el.dispatchEvent(ev3);
+p('bubbled past a throwing listener', bubbled, '1');
+</script>
+</body>
+</html>

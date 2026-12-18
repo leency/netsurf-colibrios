@@ -1,0 +1,1315 @@
+/* DOM Range binding using duktape and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Copyright 2026 KolibriOS NetSurf port
+ */
+
+/*
+ * Range is in dom.idl, so the generator has always built a prototype for it
+ * and `document.createRange` has always been truthy -- while every method on
+ * it did nothing and getBoundingClientRect() was not there at all, because
+ * that one belongs to CSSOM-view rather than to the DOM spec.
+ *
+ * The two together are worse than having no Range: code feature-detects
+ * `document.createRange` and takes the modern branch, then calls a method
+ * that is not on the object. CodeMirror measures character widths that way --
+ * a range over one character of a scratch text node, then its rect -- so
+ * beautifier.io threw "Object.getBoundingClientRect is not a function" out of
+ * a timer before the editor drew a line, and again out of every event
+ * handler after that.
+ *
+ * libdom has no Range of its own, so the boundary points are kept here and
+ * the geometry is computed in nsk_range.c against the box tree.
+ */
+
+class Range {
+      private struct dom_node *sc;
+      private uint32_t so;
+      private struct dom_node *ec;
+      private uint32_t eo;
+};
+
+prologue Range()
+%{
+#include <utils/corestrings.h>
+#include <dom/bindings/hubbub/parser.h>
+#include <dom/html/html_script_element.h>
+
+/* Clear "parser inserted"/"already started" on every <script> in a freshly
+ * parsed fragment.
+ *
+ * The fragment parsing algorithm marks its scripts already-started, which is
+ * what stops `el.innerHTML = "<script>..."` from running anything.
+ * createContextualFragment is the one caller that has to undo it
+ * (spec step 5: "unmark all the nodes in fragment as already started"), and
+ * without that undo the scripts a page appends with the fragment never run.
+ *
+ * sport.rbc.ua is the site that made it visible: its infinite scroll appends
+ * the next article as a contextual fragment, and the trailing
+ * `sportStep++; sportPID = <next id>` script in that fragment is what moves
+ * the cursor on. Skipped, every scroll re-fetched
+ * `scroll-load?ppd=<same>&st=1` and appended the SAME article again -- nine
+ * copies of it below the one the reader asked for.
+ */
+static void range_unmark_fragment_scripts(dom_node *root)
+{
+	dom_node *n = NULL;
+
+	if (root == NULL ||
+	    dom_node_get_first_child(root, &n) != DOM_NO_ERR) {
+		return;
+	}
+
+	while (n != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			dom_html_element_type tag_type;
+
+			if (dom_html_element_get_tag_type(n, &tag_type) ==
+			    DOM_NO_ERR &&
+			    tag_type == DOM_HTML_ELEMENT_TYPE_SCRIPT) {
+				dom_html_script_element *scr =
+					(dom_html_script_element *) n;
+				dom_html_script_element_flags flags;
+
+				if (dom_html_script_element_get_flags(scr,
+						&flags) == DOM_NO_ERR) {
+					flags &= ~(DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED |
+						   DOM_HTML_SCRIPT_ELEMENT_FLAG_ALREADY_STARTED);
+					dom_html_script_element_set_flags(scr,
+							flags);
+				}
+			}
+		}
+
+		/* Pre-order walk without recursion: descend, else advance,
+		 * else climb until there is a sibling to advance to. */
+		if (dom_node_get_first_child(n, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+
+		while (next == NULL && n != NULL) {
+			dom_node *up = NULL;
+
+			if (dom_node_get_next_sibling(n, &next) != DOM_NO_ERR) {
+				next = NULL;
+			}
+			if (next != NULL) {
+				break;
+			}
+
+			if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR) {
+				up = NULL;
+			}
+			dom_node_unref(n);
+			n = (up == root) ? NULL : up;
+			if (up == root) {
+				dom_node_unref(up);
+			}
+		}
+
+		if (n != NULL) {
+			dom_node_unref(n);
+		}
+		n = next;
+	}
+}
+
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "javascript/quickjs/nsk_range.h"
+
+/* Replace one boundary point, taking a reference on the new container. */
+static void range_set_boundary(range_private_t *priv, bool start,
+			       dom_node *node, uint32_t offset)
+{
+	dom_node **slot = start ? &priv->sc : &priv->ec;
+	uint32_t *off = start ? &priv->so : &priv->eo;
+
+	if (node != NULL) {
+		dom_node_ref(node);
+	}
+	if (*slot != NULL) {
+		dom_node_unref(*slot);
+	}
+	*slot = node;
+	*off = offset;
+}
+
+/* A range's points may never cross: setting one past the other collapses the
+ * range onto the point just set. That is not a tidy-up, it is the algorithm --
+ * `r.setStart(n, i); r.setEnd(n, j)` with j < i is how a backwards selection
+ * arrives, and without this the walk would run from a later point to an
+ * earlier one and report the whole document. */
+static void range_enforce_order(range_private_t *priv, bool moved_start)
+{
+	if (priv->sc == NULL || priv->ec == NULL) {
+		return;
+	}
+
+	if (nsk_range_compare_points(priv->sc, priv->so,
+				     priv->ec, priv->eo) <= 0) {
+		return;
+	}
+
+	if (moved_start) {
+		range_set_boundary(priv, false, priv->sc, priv->so);
+	} else {
+		range_set_boundary(priv, true, priv->ec, priv->eo);
+	}
+}
+
+/* Pull a dom_node out of argument \a idx, or NULL if it is not one. */
+
+/* Set a boundary to sit before or after \a node, i.e. in its parent. */
+static bool range_set_at_node(range_private_t *priv,
+			      bool start, dom_node *node, bool after)
+{
+	dom_node *parent = NULL;
+	dom_node *child = NULL;
+	uint32_t idx = 0;
+
+	if (node == NULL) {
+		return false;
+	}
+
+	/* Spec says InvalidNodeTypeError, but a parentless node here is
+	 * almost always a detached scratch element a script is about to
+	 * insert, and throwing out of a positioning helper takes the rest of
+	 * the page with it. Leave the range where it was. */
+	if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR ||
+	    parent == NULL) {
+		return false;
+	}
+
+	if (dom_node_get_first_child(parent, &child) != DOM_NO_ERR) {
+		child = NULL;
+	}
+	while (child != NULL) {
+		dom_node *next = NULL;
+
+		if (child == node) {
+			dom_node_unref(child);
+			break;
+		}
+		idx++;
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+
+	range_set_boundary(priv, start, parent, after ? idx + 1 : idx);
+	range_enforce_order(priv, start);
+	dom_node_unref(parent);
+
+	return true;
+}
+
+/* The child of \a parent at index \a idx, or NULL for "past the last". */
+static dom_node *range_child_at(dom_node *parent, uint32_t idx)
+{
+	dom_node *child = NULL;
+
+	if (dom_node_get_first_child(parent, &child) != DOM_NO_ERR) {
+		return NULL;
+	}
+
+	while (child != NULL && idx > 0) {
+		dom_node *next = NULL;
+
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+		idx--;
+	}
+
+	return child;
+}
+
+/* Push the rects of a range as a DOMRect array, converted to the viewport. */
+static JSValue range_rects(JSContext *ctx, range_private_t *priv,
+			   bool bounding)
+{
+	struct nsk_rect rects[NSK_RANGE_MAX_RECTS];
+	size_t n = 0, i;
+	int sx = 0, sy = 0;
+
+	{ static int budget = 60;
+	  if (budget > 0) { budget--; char eb[64];
+		snprintf(eb, sizeof(eb), "RANGECALL mode=%d sc=%p\n",
+			 (int) bounding, (void *) priv->sc);
+		nsk_log(eb); } }
+
+	if (priv->sc != NULL) {
+		nsk_node_scroll(priv->sc, &sx, &sy);
+	}
+
+	if (bounding) {
+		struct nsk_rect r;
+
+		if (priv->sc != NULL &&
+		    nsk_range_bounds(priv->sc, priv->so, priv->ec, priv->eo,
+				     &r)) {
+			return nsk_dom_rect(ctx, r.x - sx, r.y - sy, r.w, r.h);
+		}
+		return nsk_dom_rect(ctx, 0, 0, 0, 0);
+	}
+
+	if (priv->sc != NULL) {
+		n = nsk_range_rects(priv->sc, priv->so, priv->ec, priv->eo,
+				    rects, NSK_RANGE_MAX_RECTS);
+	}
+
+	/* DIAGNOSTIC (beautifier.io 2026-09-16): CodeMirror places its
+	 * caret at `rangeRect.left - preRect.left`, and it came out at
+	 * -39px -- i.e. the character rect was all zeros, so the caret was
+	 * drawn off the left edge of the editor and never seen. Say what
+	 * this range actually measured. */
+	{
+		static int budget = 40;
+
+		if (budget > 0) {
+			dom_string *nm = NULL;
+			char b[176];
+
+			budget--;
+			if (priv->sc != NULL) {
+				dom_node_get_node_name(priv->sc, &nm);
+			}
+			snprintf(b, sizeof(b),
+				 "RANGERECT n=%u so=%u eo=%u same=%d "
+				 "r0=%d,%d %dx%d scroll=%d,%d node=<%.16s>\n",
+				 (unsigned) n, (unsigned) priv->so,
+				 (unsigned) priv->eo,
+				 (int) (priv->sc == priv->ec),
+				 n > 0 ? rects[0].x : 0,
+				 n > 0 ? rects[0].y : 0,
+				 n > 0 ? rects[0].w : 0,
+				 n > 0 ? rects[0].h : 0,
+				 sx, sy,
+				 nm != NULL ? dom_string_data(nm) : "?");
+			nsk_log(b);
+			if (nm != NULL) {
+				dom_string_unref(nm);
+			}
+		}
+	}
+
+	{
+		JSValue arr = JS_NewArray(ctx);
+
+		if (JS_IsException(arr)) {
+			return arr;
+		}
+		for (i = 0; i < n; i++) {
+			JS_SetPropertyUint32(ctx, arr, (uint32_t) i,
+				nsk_dom_rect(ctx, rects[i].x - sx,
+					     rects[i].y - sy,
+					     rects[i].w, rects[i].h));
+		}
+		return arr;
+	}
+}
+
+/*
+ * Extracting, cloning and deleting.
+ *
+ * One recursive routine does all three: they differ only in whether the
+ * result is kept and whether the source survives. It follows the shape of the
+ * DOM spec's algorithm -- take the wholly contained children of the common
+ * ancestor, and recurse into the one child at each end that the range only
+ * partly covers, so that a range crossing element boundaries comes out with
+ * those elements cloned around its pieces rather than flattened.
+ */
+
+enum range_action {
+	RANGE_EXTRACT,	/**< remove from the tree and keep */
+	RANGE_CLONE,	/**< copy, leaving the tree alone */
+	RANGE_DELETE	/**< remove from the tree and discard */
+};
+
+static bool range_process(dom_document *doc, enum range_action action,
+			  dom_node *sc, uint32_t so,
+			  dom_node *ec, uint32_t eo,
+			  dom_node *into);
+
+/* A run of characters from one text node. */
+static bool range_process_chars(dom_document *doc, enum range_action action,
+				dom_node *node, uint32_t from, uint32_t to,
+				dom_node *into)
+{
+	dom_string *part = NULL;
+	dom_node *text = NULL;
+	dom_node *spare = NULL;
+	bool ok = false;
+
+	if (to <= from) {
+		return true;
+	}
+
+	if (action != RANGE_DELETE) {
+		if (dom_characterdata_substring_data(
+				(dom_characterdata *) node, from, to - from,
+				&part) != DOM_NO_ERR || part == NULL) {
+			return false;
+		}
+		if (dom_document_create_text_node(doc, part,
+						  &text) != DOM_NO_ERR) {
+			dom_string_unref(part);
+			return false;
+		}
+		dom_string_unref(part);
+
+		if (dom_node_append_child(into, text, &spare) != DOM_NO_ERR) {
+			dom_node_unref(text);
+			return false;
+		}
+		dom_node_unref(spare);
+		dom_node_unref(text);
+	}
+
+	ok = true;
+
+	if (action != RANGE_CLONE) {
+		if (dom_characterdata_delete_data((dom_characterdata *) node,
+						  from, to - from) !=
+		    DOM_NO_ERR) {
+			ok = false;
+		}
+	}
+
+	return ok;
+}
+
+/* Move or copy a whole node into \a into. */
+static bool range_process_node(enum range_action action, dom_node *node,
+			       dom_node *into)
+{
+	dom_node *spare = NULL;
+	dom_node *copy = NULL;
+
+	switch (action) {
+	case RANGE_CLONE:
+		if (dom_node_clone_node(node, true, &copy) != DOM_NO_ERR) {
+			return false;
+		}
+		if (dom_node_append_child(into, copy, &spare) != DOM_NO_ERR) {
+			dom_node_unref(copy);
+			return false;
+		}
+		dom_node_unref(spare);
+		dom_node_unref(copy);
+		return true;
+
+	case RANGE_EXTRACT:
+		/* appendChild moves the node, which is the removal too */
+		if (dom_node_append_child(into, node, &spare) != DOM_NO_ERR) {
+			return false;
+		}
+		dom_node_unref(spare);
+		return true;
+
+	case RANGE_DELETE:
+	default:
+	{
+		dom_node *parent = NULL;
+
+		if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR ||
+		    parent == NULL) {
+			return false;
+		}
+		if (dom_node_remove_child(parent, node,
+					  &spare) == DOM_NO_ERR) {
+			dom_node_unref(spare);
+		}
+		dom_node_unref(parent);
+		return true;
+	}
+	}
+}
+
+/* Recurse into the child at one end that the range only partly covers,
+ * reproducing that child around the part that is in range. */
+static bool range_process_partial(dom_document *doc, enum range_action action,
+				  dom_node *child,
+				  dom_node *sc, uint32_t so,
+				  dom_node *ec, uint32_t eo,
+				  dom_node *into)
+{
+	dom_node *shell = NULL;
+	dom_node *spare = NULL;
+	bool ok;
+
+	if (action == RANGE_DELETE) {
+		return range_process(doc, action, sc, so, ec, eo, NULL);
+	}
+
+	if (dom_node_clone_node(child, false, &shell) != DOM_NO_ERR) {
+		return false;
+	}
+
+	ok = range_process(doc, action, sc, so, ec, eo, shell);
+
+	if (ok && dom_node_append_child(into, shell, &spare) == DOM_NO_ERR) {
+		dom_node_unref(spare);
+	} else {
+		ok = false;
+	}
+
+	dom_node_unref(shell);
+
+	return ok;
+}
+
+static bool range_process(dom_document *doc, enum range_action action,
+			  dom_node *sc, uint32_t so,
+			  dom_node *ec, uint32_t eo,
+			  dom_node *into)
+{
+	dom_node *cac = NULL, *child = NULL;
+	dom_node_type type = DOM_ELEMENT_NODE;
+	uint32_t idx = 0;
+	bool ok = true;
+
+	if (sc == NULL || ec == NULL) {
+		return false;
+	}
+	if (nsk_range_compare_points(sc, so, ec, eo) >= 0) {
+		return true; /* collapsed: nothing to do */
+	}
+
+	/* Both ends in the same text node: a substring, and no tree surgery
+	 * at all. This is the overwhelmingly common shape. */
+	if (sc == ec &&
+	    dom_node_get_node_type(sc, &type) == DOM_NO_ERR &&
+	    (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE)) {
+		return range_process_chars(doc, action, sc, so, eo, into);
+	}
+
+	cac = nsk_range_common_ancestor(sc, ec);
+	if (cac == NULL) {
+		return false;
+	}
+
+	/* The start end. Either it is the common ancestor itself -- in which
+	 * case the range simply starts between two of its children -- or it
+	 * runs into one particular child, which has to be reproduced around
+	 * the part of it that is covered. */
+	if (sc != cac) {
+		dom_node *first = NULL;
+		dom_node *n = sc;
+
+		dom_node_ref(n);
+		while (n != NULL) {
+			dom_node *parent = NULL;
+
+			if (dom_node_get_parent_node(n, &parent) !=
+			    DOM_NO_ERR) {
+				parent = NULL;
+			}
+			if (parent == cac) {
+				first = n;	/* keeps the reference */
+				dom_node_unref(parent);
+				break;
+			}
+			dom_node_unref(n);
+			n = parent;
+		}
+
+		if (first != NULL) {
+			if (dom_node_get_node_type(sc, &type) == DOM_NO_ERR &&
+			    (type == DOM_TEXT_NODE ||
+			     type == DOM_CDATA_SECTION_NODE) && sc == first) {
+				ok = range_process_chars(doc, action, sc, so,
+							 nsk_node_length(sc),
+							 into);
+			} else {
+				ok = range_process_partial(doc, action, first,
+						sc, so, first,
+						nsk_node_length(first), into);
+			}
+			dom_node_unref(first);
+		}
+	}
+
+	/* Everything between the two ends, in document order. A child is
+	 * wholly in range when both of its own boundary points are. */
+	if (dom_node_get_first_child(cac, &child) != DOM_NO_ERR) {
+		child = NULL;
+	}
+	while (child != NULL && ok) {
+		dom_node *next = NULL;
+
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+
+		if (nsk_range_compare_points(cac, idx, sc, so) >= 0 &&
+		    nsk_range_compare_points(cac, idx + 1, ec, eo) <= 0) {
+			ok = range_process_node(action, child, into);
+			/* A moved or removed child leaves the index where it
+			 * is; the following siblings have shifted down. */
+			if (action != RANGE_CLONE) {
+				idx--;
+			}
+		}
+
+		dom_node_unref(child);
+		child = next;
+		idx++;
+	}
+	if (child != NULL) {
+		dom_node_unref(child);
+	}
+
+	/* The end end, mirror image of the start. */
+	if (ok && ec != cac) {
+		dom_node *last = NULL;
+		dom_node *n = ec;
+
+		dom_node_ref(n);
+		while (n != NULL) {
+			dom_node *parent = NULL;
+
+			if (dom_node_get_parent_node(n, &parent) !=
+			    DOM_NO_ERR) {
+				parent = NULL;
+			}
+			if (parent == cac) {
+				last = n;
+				dom_node_unref(parent);
+				break;
+			}
+			dom_node_unref(n);
+			n = parent;
+		}
+
+		if (last != NULL) {
+			if (dom_node_get_node_type(ec, &type) == DOM_NO_ERR &&
+			    (type == DOM_TEXT_NODE ||
+			     type == DOM_CDATA_SECTION_NODE) && ec == last) {
+				ok = range_process_chars(doc, action, ec, 0,
+							 eo, into);
+			} else {
+				ok = range_process_partial(doc, action, last,
+						last, 0, ec, eo, into);
+			}
+			dom_node_unref(last);
+		}
+	}
+
+	dom_node_unref(cac);
+
+	return ok;
+}
+
+/* The document a range's boundaries live in. Caller owns the reference. */
+static dom_document *range_document(range_private_t *priv)
+{
+	dom_document *doc = NULL;
+	dom_node_type type = DOM_ELEMENT_NODE;
+
+	if (priv->sc == NULL) {
+		return NULL;
+	}
+
+	/* A document has no ownerDocument -- it IS one. That is not a corner
+	 * case here: `document.createRange()` returns a range collapsed at
+	 * the document node, so every method that starts by asking which
+	 * document it is working in got NULL and gave up, silently. Google's
+	 * SafeHtml did `document.createRange().createContextualFragment(...)`
+	 * and read `.childNodes` off the undefined that came back. */
+	if (dom_node_get_node_type(priv->sc, &type) == DOM_NO_ERR &&
+	    type == DOM_DOCUMENT_NODE) {
+		return (dom_document *) dom_node_ref(priv->sc);
+	}
+
+	if (dom_node_get_owner_document(priv->sc, &doc) != DOM_NO_ERR) {
+		return NULL;
+	}
+
+	return doc;
+}
+%}
+
+/* A fresh range starts collapsed at the start of its document, which is
+ * what `document.createRange()` is defined to produce. */
+init Range(struct dom_node *doc)
+%{
+	priv->sc = doc != NULL ? dom_node_ref(doc) : NULL;
+	priv->so = 0;
+	priv->ec = doc != NULL ? dom_node_ref(doc) : NULL;
+	priv->eo = 0;
+%}
+
+fini Range()
+%{
+	if (priv->sc != NULL) {
+		dom_node_unref(priv->sc);
+		priv->sc = NULL;
+	}
+	if (priv->ec != NULL) {
+		dom_node_unref(priv->ec);
+		priv->ec = NULL;
+	}
+%}
+
+getter Range::startContainer()
+%{
+	if (priv->sc == NULL) {
+		return JS_NULL;
+	}
+	return nsq_node(ctx, priv->sc);
+%}
+
+getter Range::startOffset()
+%{
+	return JS_NewUint32(ctx, priv->so);
+%}
+
+getter Range::endContainer()
+%{
+	if (priv->ec == NULL) {
+		return JS_NULL;
+	}
+	return nsq_node(ctx, priv->ec);
+%}
+
+getter Range::endOffset()
+%{
+	return JS_NewUint32(ctx, priv->eo);
+%}
+
+getter Range::collapsed()
+%{
+	return JS_NewBool(ctx, priv->sc == priv->ec && priv->so == priv->eo);
+%}
+
+getter Range::commonAncestorContainer()
+%{
+	dom_node *cac = nsk_range_common_ancestor(priv->sc, priv->ec);
+
+	if (cac == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_node_take(ctx, cac);
+%}
+
+method Range::setStart()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "setStart", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	uint32_t off;
+
+	if (JS_ToUint32(ctx, &off, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	range_set_boundary(priv, true, node, off);
+	range_enforce_order(priv, true);
+	return JS_UNDEFINED;
+%}
+
+method Range::setEnd()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "setEnd", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	uint32_t off;
+
+	if (JS_ToUint32(ctx, &off, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	range_set_boundary(priv, false, node, off);
+	range_enforce_order(priv, false);
+	return JS_UNDEFINED;
+%}
+
+method Range::setStartBefore()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "setStartBefore", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	range_set_at_node(priv, true, node, false);
+	return JS_UNDEFINED;
+%}
+
+method Range::setStartAfter()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "setStartAfter", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	range_set_at_node(priv, true, node, true);
+	return JS_UNDEFINED;
+%}
+
+method Range::setEndBefore()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "setEndBefore", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	range_set_at_node(priv, false, node, false);
+	return JS_UNDEFINED;
+%}
+
+method Range::setEndAfter()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "setEndAfter", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	range_set_at_node(priv, false, node, true);
+	return JS_UNDEFINED;
+%}
+
+method Range::collapse()
+%{
+	if (JS_ToBool(ctx, argv[0]) == 1) {
+		range_set_boundary(priv, false, priv->sc, priv->so);
+	} else {
+		range_set_boundary(priv, true, priv->ec, priv->eo);
+	}
+	return JS_UNDEFINED;
+%}
+
+method Range::selectNode()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "selectNode", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	if (range_set_at_node(priv, true, node, false)) {
+		range_set_at_node(priv, false, node, true);
+	}
+	return JS_UNDEFINED;
+%}
+
+method Range::selectNodeContents()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "selectNodeContents", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	range_set_boundary(priv, true, node, 0);
+	range_set_boundary(priv, false, node, nsk_node_length(node));
+	return JS_UNDEFINED;
+%}
+
+method Range::cloneRange()
+%{
+	JSValue r = nsq_range___new(ctx, priv->sc);
+	range_private_t *copy = nsq_unwrap(r, NSQ_CLASS_RANGE);
+
+	if (copy != NULL) {
+		range_set_boundary(copy, true, priv->sc, priv->so);
+		range_set_boundary(copy, false, priv->ec, priv->eo);
+	}
+	return r;
+%}
+
+/* detach() has done nothing since DOM4 -- a range stays usable afterwards.
+ * It is here so that the call is not a TypeError, which is the only reason
+ * anything still calls it. */
+method Range::detach()
+%{
+	return JS_UNDEFINED;
+%}
+
+method Range::compareBoundaryPoints()
+%{
+	range_private_t *other;
+	dom_node *an, *bn;
+	uint32_t ao, bo, how;
+
+	if (JS_ToUint32(ctx, &how, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	other = nsq_unwrap(argv[1], NSQ_CLASS_RANGE);
+	if (other == NULL) {
+		return JS_ThrowTypeError(ctx, "Failed to execute "
+			"'compareBoundaryPoints' on 'Range': parameter 2 "
+			"is not of type 'Range'.");
+	}
+	switch (how) {
+	case 0:
+		an = priv->sc; ao = priv->so;
+		bn = other->sc; bo = other->so;
+		break;
+	case 1:
+		an = priv->ec; ao = priv->eo;
+		bn = other->sc; bo = other->so;
+		break;
+	case 2:
+		an = priv->ec; ao = priv->eo;
+		bn = other->ec; bo = other->eo;
+		break;
+	case 3:
+		an = priv->sc; ao = priv->so;
+		bn = other->ec; bo = other->eo;
+		break;
+	default:
+		return nsq_throw_dom_named(ctx, "NotSupportedError",
+					   "invalid comparison type");
+	}
+	return JS_NewInt32(ctx, nsk_range_compare_points(an, ao, bn, bo));
+%}
+
+method Range::isPointInRange()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "isPointInRange", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	uint32_t off;
+
+	if (JS_ToUint32(ctx, &off, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	return JS_NewBool(ctx,
+		nsk_range_compare_points(node, off, priv->sc, priv->so) >= 0 &&
+		nsk_range_compare_points(node, off, priv->ec, priv->eo) <= 0);
+%}
+
+method Range::comparePoint()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "comparePoint", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	uint32_t off;
+
+	if (JS_ToUint32(ctx, &off, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsk_range_compare_points(node, off, priv->sc, priv->so) < 0) {
+		return JS_NewInt32(ctx, -1);
+	}
+	if (nsk_range_compare_points(node, off, priv->ec, priv->eo) > 0) {
+		return JS_NewInt32(ctx, 1);
+	}
+	return JS_NewInt32(ctx, 0);
+%}
+
+method Range::intersectsNode()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "intersectsNode", 1);
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	return JS_NewBool(ctx,
+		nsk_range_compare_points(node, 0, priv->ec, priv->eo) < 0 &&
+		nsk_range_compare_points(node, nsk_node_length(node),
+					 priv->sc, priv->so) > 0);
+%}
+
+/* The stringifier: the characters the range covers, with no markup. This is
+ * what `String(range)` and `range.toString()` both reach, and what a page
+ * reads a selection out through. */
+method Range::toString()
+%{
+	char *text = nsk_range_to_string(priv->sc, priv->so,
+					 priv->ec, priv->eo);
+	JSValue r;
+
+	if (text == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	r = JS_NewString(ctx, text);
+	free(text);
+	return r;
+%}
+
+/* CSSOM-view. The rects are the reason this binding exists; see the file
+ * comment. Both are reported in viewport coordinates, like Element's. */
+method Range::getClientRects()
+%{
+	return range_rects(ctx, priv, false);
+%}
+
+method Range::getBoundingClientRect()
+%{
+	return range_rects(ctx, priv, true);
+%}
+
+method Range::insertNode()
+%{
+	dom_node *node = nsq_arg_node(ctx, argv[0], "Range", "insertNode", 1);
+	dom_node *before = NULL;
+	dom_node *spare = NULL;
+	dom_node_type type = DOM_ELEMENT_NODE;
+	dom_exception err;
+
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (priv->sc == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	/* Inserting in the middle of a text node splits it, and the range
+	 * then starts before the second half. */
+	if (dom_node_get_node_type(priv->sc, &type) == DOM_NO_ERR &&
+	    (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE)) {
+		dom_node *parent = NULL;
+		dom_text *tail = NULL;
+
+		if (dom_node_get_parent_node(priv->sc, &parent) !=
+		    DOM_NO_ERR || parent == NULL) {
+			return JS_UNDEFINED;
+		}
+
+		if (dom_text_split_text((dom_text *) priv->sc, priv->so,
+					&tail) == DOM_NO_ERR && tail != NULL) {
+			before = (dom_node *) tail;	/* owns the ref */
+		}
+
+		err = dom_node_insert_before(parent, node, before, &spare);
+		if (err == DOM_NO_ERR) {
+			dom_node_unref(spare);
+		}
+
+		if (before != NULL) {
+			dom_node_unref(before);
+		}
+		dom_node_unref(parent);
+
+		if (err != DOM_NO_ERR) {
+			return nsq_throw_dom(ctx, err, "insertNode");
+		}
+
+		return JS_UNDEFINED;
+	}
+
+	before = range_child_at(priv->sc, priv->so);
+
+	err = dom_node_insert_before(priv->sc, node, before, &spare);
+	if (err == DOM_NO_ERR) {
+		dom_node_unref(spare);
+	}
+	if (before != NULL) {
+		dom_node_unref(before);
+	}
+
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "insertNode");
+	}
+
+	return JS_UNDEFINED;
+%}
+
+method Range::deleteContents()
+%{
+	dom_document *doc = range_document(priv);
+
+	if (doc == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	range_process(doc, RANGE_DELETE, priv->sc, priv->so,
+		      priv->ec, priv->eo, NULL);
+
+	/* Whatever the range covered is gone, so it collapses to its start. */
+	range_set_boundary(priv, false, priv->sc, priv->so);
+
+	dom_node_unref(doc);
+
+	return JS_UNDEFINED;
+%}
+
+method Range::extractContents()
+%{
+	dom_document *doc = range_document(priv);
+	dom_document_fragment *frag = NULL;
+	dom_exception err;
+
+	if (doc == NULL) {
+		return JS_NULL;
+	}
+	err = dom_document_create_document_fragment(doc, &frag);
+	if (err != DOM_NO_ERR) {
+		dom_node_unref(doc);
+		return nsq_throw_dom(ctx, err, "extractContents");
+	}
+	range_process(doc, RANGE_EXTRACT, priv->sc, priv->so,
+		      priv->ec, priv->eo, (dom_node *) frag);
+	range_set_boundary(priv, false, priv->sc, priv->so);
+	dom_node_unref(doc);
+	return nsq_node_take(ctx, (dom_node *) frag);
+%}
+
+method Range::cloneContents()
+%{
+	dom_document *doc = range_document(priv);
+	dom_document_fragment *frag = NULL;
+	dom_exception err;
+
+	if (doc == NULL) {
+		return JS_NULL;
+	}
+	err = dom_document_create_document_fragment(doc, &frag);
+	if (err != DOM_NO_ERR) {
+		dom_node_unref(doc);
+		return nsq_throw_dom(ctx, err, "cloneContents");
+	}
+	range_process(doc, RANGE_CLONE, priv->sc, priv->so,
+		      priv->ec, priv->eo, (dom_node *) frag);
+	dom_node_unref(doc);
+	return nsq_node_take(ctx, (dom_node *) frag);
+%}
+
+method Range::surroundContents()
+%{
+	dom_node *wrapper = nsq_arg_node(ctx, argv[0], "Range",
+					 "surroundContents", 1);
+	dom_document *doc;
+	dom_document_fragment *frag = NULL;
+	dom_node *child = NULL, *spare = NULL, *before = NULL;
+
+	if (wrapper == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	doc = range_document(priv);
+	if (doc == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	if (dom_document_create_document_fragment(doc, &frag) != DOM_NO_ERR) {
+		dom_node_unref(doc);
+		return JS_UNDEFINED;
+	}
+
+	range_process(doc, RANGE_EXTRACT, priv->sc, priv->so,
+		      priv->ec, priv->eo, (dom_node *) frag);
+	range_set_boundary(priv, false, priv->sc, priv->so);
+
+	/* Move what was extracted inside the wrapper, then put the wrapper
+	 * where the range was. */
+	while (dom_node_get_first_child(frag, &child) == DOM_NO_ERR &&
+	       child != NULL) {
+		if (dom_node_append_child(wrapper, child,
+					  &spare) != DOM_NO_ERR) {
+			dom_node_unref(child);
+			break;
+		}
+		dom_node_unref(spare);
+		dom_node_unref(child);
+	}
+
+	if (priv->sc != NULL) {
+		before = range_child_at(priv->sc, priv->so);
+		if (dom_node_insert_before(priv->sc, wrapper, before,
+					   &spare) == DOM_NO_ERR) {
+			dom_node_unref(spare);
+		}
+		if (before != NULL) {
+			dom_node_unref(before);
+		}
+	}
+
+	dom_node_unref(frag);
+	dom_node_unref(doc);
+
+	return JS_UNDEFINED;
+%}
+
+/* Parse markup as if it were written at the range's position.
+ *
+ * The context element decides both the tokeniser's content model and the
+ * insertion mode, which is why this is not the same as parsing into a bare
+ * document: `range.createContextualFragment("<tr><td>x")` inside a <tbody>
+ * has to come back as a row and a cell rather than a stray text node. */
+method Range::createContextualFragment()
+%{
+	size_t len = 0;
+	const char *html;
+	dom_hubbub_parser_params params;
+	dom_hubbub_parser *parser = NULL;
+	dom_document_fragment *parsed = NULL;
+	dom_document_fragment *out = NULL;
+	dom_document *doc = NULL;
+	dom_string *ctx_name = NULL, *ctx_ns = NULL;
+	dom_hubbub_error herr;
+	dom_node *ctx_node = priv->sc;
+	dom_node_type type = DOM_ELEMENT_NODE;
+	dom_node *child = NULL, *spare = NULL;
+
+	doc = range_document(priv);
+	if (doc == NULL) {
+		return JS_NULL;
+	}
+	html = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (html == NULL) {
+		dom_node_unref(doc);
+		return JS_EXCEPTION;
+	}
+
+	/* The context has to be an element; a range that starts inside a text
+	 * node parses in that text's parent. */
+	if (ctx_node != NULL &&
+	    dom_node_get_node_type(ctx_node, &type) == DOM_NO_ERR &&
+	    type != DOM_ELEMENT_NODE) {
+		dom_node *parent = NULL;
+
+		if (dom_node_get_parent_node(ctx_node, &parent) ==
+		    DOM_NO_ERR && parent != NULL) {
+			ctx_node = parent;
+			dom_node_unref(parent); /* the tree holds it */
+		}
+	}
+
+	/* Re-read the type: the walk above may have landed on the parent, and
+	 * a start node that is the document itself has no parent to land on.
+	 * Only an element names a parse context; anything else falls through
+	 * to the <body> substitution below. */
+	if (ctx_node != NULL &&
+	    (dom_node_get_node_type(ctx_node, &type) != DOM_NO_ERR ||
+	     type != DOM_ELEMENT_NODE)) {
+		ctx_node = NULL;
+	}
+
+	if (ctx_node != NULL &&
+	    dom_node_get_node_name(ctx_node, &ctx_name) != DOM_NO_ERR) {
+		ctx_name = NULL;
+	}
+
+	/* An <html> context -- or no element at all -- parses as if the
+	 * context were a fresh <body>. That substitution is in the spec
+	 * (createContextualFragment step 4) and it is not cosmetic: hubbub's
+	 * reset_insertion_mode() puts an HTML fragment context in BEFORE_HEAD,
+	 * so "<b>x</b>" comes back as <head></head><body><b>x</b></body>
+	 * instead of a bare <b>.
+	 *
+	 * It is the common case, not a corner: selectNode(el) starts the range
+	 * at el's PARENT, so selecting a document's <body> -- which is what
+	 * Google's SafeHtml sanitiser does to its scratch document -- leaves
+	 * <html> as the start container every time. */
+	if (ctx_name == NULL ||
+	    dom_string_caseless_isequal(ctx_name, corestring_dom_HTML)) {
+		if (ctx_name != NULL) {
+			dom_string_unref(ctx_name);
+		}
+		ctx_name = dom_string_ref(corestring_dom_BODY);
+	}
+
+	params.enc = "UTF-8";
+	params.fix_enc = true;
+	params.enable_script = false;
+	params.msg = NULL;
+	params.script = NULL;
+	params.ctx = NULL;
+	params.daf = NULL;
+
+	if (ctx_node != NULL &&
+	    dom_node_get_namespace(ctx_node, &ctx_ns) != DOM_NO_ERR) {
+		ctx_ns = NULL;
+	}
+	herr = dom_hubbub_fragment_parser_create_in_context_ns(&params, doc,
+			ctx_name, ctx_ns, &parser, &parsed);
+	if (ctx_ns != NULL) {
+		dom_string_unref(ctx_ns);
+	}
+	if (herr != DOM_HUBBUB_OK) {
+		goto out;
+	}
+
+	if (dom_hubbub_parser_parse_chunk(parser, (const uint8_t *) html,
+					  len) != DOM_HUBBUB_OK) {
+		goto out;
+	}
+	if (dom_hubbub_parser_completed(parser) != DOM_HUBBUB_OK) {
+		goto out;
+	}
+
+	/* The parser hands back its own fragment holding a manufactured root;
+	 * the result the caller wants is that root's children in a fragment
+	 * belonging to this document. */
+	if (dom_document_create_document_fragment(doc, &out) != DOM_NO_ERR) {
+		out = NULL;
+		goto out;
+	}
+
+	if (dom_node_get_first_child(parsed, &child) != DOM_NO_ERR) {
+		child = NULL;
+	}
+	if (child != NULL) {
+		dom_node *root = child;
+		dom_node *inner = NULL;
+
+		if (dom_node_get_first_child(root, &inner) != DOM_NO_ERR) {
+			inner = NULL;
+		}
+		while (inner != NULL) {
+			dom_node *next = NULL;
+
+			if (dom_node_append_child((dom_node *) out, inner,
+						  &spare) == DOM_NO_ERR) {
+				dom_node_unref(spare);
+			}
+			/* appendChild moved it, so the next child is now the
+			 * root's new first one. */
+			if (dom_node_get_first_child(root,
+						     &next) != DOM_NO_ERR) {
+				next = NULL;
+			}
+			dom_node_unref(inner);
+			inner = next;
+		}
+		dom_node_unref(root);
+	}
+
+out:
+	if (ctx_name != NULL) {
+		dom_string_unref(ctx_name);
+	}
+	if (parser != NULL) {
+		dom_hubbub_parser_destroy(parser);
+	}
+	if (parsed != NULL) {
+		dom_node_unref(parsed);
+	}
+	dom_node_unref(doc);
+	JS_FreeCString(ctx, html);
+
+	if (out == NULL) {
+		return nsq_throw_dom_named(ctx, "SyntaxError",
+					   "createContextualFragment failed");
+	}
+
+	range_unmark_fragment_scripts((dom_node *) out);
+	return nsq_node_take(ctx, (dom_node *) out);
+%}

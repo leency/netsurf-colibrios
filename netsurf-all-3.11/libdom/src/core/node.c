@@ -38,7 +38,7 @@
 #include "utils/validate.h"
 #include "events/mutation_event.h"
 
-static bool _dom_node_permitted_child(const dom_node_internal *parent, 
+static bool _dom_node_permitted_child(const dom_node_internal *parent,
 		const dom_node_internal *child);
 static inline dom_exception _dom_node_attach(dom_node_internal *node, 
 		dom_node_internal *parent,
@@ -65,6 +65,14 @@ static const struct dom_node_vtable node_vtable = {
 static const struct dom_node_protect_vtable node_protect_vtable = {
 	DOM_NODE_PROTECT_VTABLE
 };
+
+/* The public dom_element_get_attribute() inline reads the node type at this
+ * fixed offset to refuse dispatch on a non-element (see element.h). If the
+ * struct ever moves, this line refuses to compile rather than letting the
+ * inline read garbage. */
+typedef char nsk_node_type_offset_check[
+		(offsetof(struct dom_node_internal, type) ==
+			NSK_DOM_ELEMENT_TYPE_OFFSET) ? 1 : -1];
 
 
 
@@ -247,11 +255,35 @@ void _dom_node_finalise(dom_node_internal *node)
 		node->namespace = NULL;
 	}
 
-	/* Destroy all the child nodes of this node */
+	/* Destroy all the child nodes of this node.
+	 *
+	 * The list comes OFF the node before the walk, because destroying a
+	 * child can re-enter this teardown: a child that sat on the owning
+	 * document's pending list takes itself off it at the end of its own
+	 * finalise and calls _dom_document_try_destroy(), which walks the
+	 * document's children again. With the list still attached, the child
+	 * currently being destroyed is met a second time and finalised twice
+	 * -- which is how a <!DOCTYPE> came to unref its public_id and
+	 * system_id twice and page-fault on freed strings, at a random point
+	 * in whatever page happened to be unloading. */
 	p = node->first_child;
+	node->first_child = NULL;
+	node->last_child = NULL;
+
 	while (p != NULL) {
 		n = p->next;
 		p->parent = NULL;
+		/* Sever the sibling links too (hackaday.io, 2026-09-11). A
+		 * child that something still holds -- the hover chain, a JS
+		 * wrapper -- outlives this teardown on the pending list with
+		 * parent NULL, which is right, and previous/next still aimed
+		 * at siblings this loop is about to free, which is not: the
+		 * next get_next_sibling() on it walked straight into a
+		 * finalised node (html_style_cache_drop_following_structural
+		 * under hover_invalidate_chain, vtable 0x0DEAD0DE). A node
+		 * with no parent has no siblings. */
+		p->previous = NULL;
+		p->next = NULL;
 		dom_node_try_destroy(p);
 		p = n;
 	}
@@ -290,6 +322,20 @@ void _dom_node_finalise(dom_node_internal *node)
 			 * the document. */
 			_dom_document_try_destroy(node->owner);
 		}
+	}
+
+	/* Poison both vtables on the way out (reddit, 2026-09-11). A node
+	 * used after its finalise otherwise carries whatever the block's
+	 * next tenant wrote -- there it was 0, and the dispatch called
+	 * through the executable header. 0x0DEAD0DE never maps, and the
+	 * page fault's CRREG names it, so a stale node reads as one.
+	 *
+	 * Not a document: _dom_document_finalise() can answer "not yet"
+	 * when nodes are still pending, and the document then lives on --
+	 * and is called through -- until the last of them lets it go. */
+	if (node->type != DOM_DOCUMENT_NODE) {
+		node->base.vtable = (const void *) 0x0DEAD0DE;
+		node->vtable = (const void *) 0x0DEAD0DE;
 	}
 }
 
@@ -692,6 +738,78 @@ dom_exception _dom_node_get_owner_document(dom_node_internal *node,
 }
 
 /**
+ * Give a node, and everything under it, to another document
+ *
+ * \param node  Root of the subtree to re-own
+ * \param doc   Document the subtree is to belong to
+ *
+ * The DOM standard's first pre-insert step is "adopt node into parent's node
+ * document", and adopting is a move: the same node object comes out the other
+ * side, still carrying its listeners and its script wrapper. Pages depend on
+ * that whenever they lift a node out of a DOMParser result or an XHR
+ * responseXML and append it -- refusing with WRONG_DOCUMENT_ERR is DOM Level
+ * 2 behaviour that no current engine has.
+ *
+ * A node records the document it belongs to, and so does every attribute node
+ * on an element and any Text a attribute holds, so all three are walked. One
+ * left pointing at the source document would run that document's destructor
+ * from its own finalise, long after the parse result it came from was
+ * dropped.
+ *
+ * Pending-list membership needs no moving: only a parentless node is on one,
+ * which inside a subtree means the root alone, and both callers take the root
+ * off the list while it still has its old owner.
+ *
+ * Iterative rather than recursive because the subtree is author-controlled
+ * and this port's stack is not generous.
+ */
+void _dom_node_reown(dom_node_internal *node, struct dom_document *doc)
+{
+	dom_node_internal *n = node;
+
+	while (n != NULL) {
+		n->owner = doc;
+
+		if (n->type == DOM_ELEMENT_NODE) {
+			dom_element *e = (dom_element *) n;
+			uint32_t i;
+
+			for (i = 0; i < e->n_attributes; i++) {
+				dom_attr *attr = NULL;
+				dom_node_internal *a, *kid;
+
+				if (_dom_element_get_attr_node_at(e, i, &attr)
+						!= DOM_NO_ERR || attr == NULL)
+					continue;
+
+				a = (dom_node_internal *) attr;
+				a->owner = doc;
+				/* An attribute holds its value as Text
+				 * children, one level deep. */
+				for (kid = a->first_child; kid != NULL;
+						kid = kid->next)
+					kid->owner = doc;
+
+				dom_node_unref(attr);
+			}
+		}
+
+		if (n->first_child != NULL) {
+			n = n->first_child;
+			continue;
+		}
+
+		while (n != node && n->next == NULL)
+			n = n->parent;
+
+		if (n == node)
+			break;
+
+		n = n->next;
+	}
+}
+
+/**
  * Insert a child into a node
  *
  * \param node       Node to insert into
@@ -731,13 +849,22 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
 	
 	assert(node != NULL);
 	
-	/* Ensure that new_child and node are owned by the same document */
-	if ((new_child->type == DOM_DOCUMENT_TYPE_NODE && 
-			new_child->owner != NULL && 
-			new_child->owner != node->owner) ||
-			(new_child->type != DOM_DOCUMENT_TYPE_NODE &&
-			new_child->owner != node->owner))
+	/* A node from another document is adopted, not refused -- see
+	 * _dom_node_reown(). A DocumentType is the one exception the standard
+	 * keeps: it is bound to the document that created it. */
+	if (new_child->type == DOM_DOCUMENT_TYPE_NODE &&
+			new_child->owner != NULL &&
+			new_child->owner != node->owner)
 		return DOM_WRONG_DOCUMENT_ERR;
+
+	/* An ownerless doctype adopts the document it is inserted into:
+	 * createDocumentType() builds them unowned, and scripts read
+	 * doctype.ownerDocument after handing one to createDocument(). */
+	if (new_child->type == DOM_DOCUMENT_TYPE_NODE &&
+			new_child->owner == NULL) {
+		new_child->owner = (node->type == DOM_DOCUMENT_NODE)
+				? (dom_document *) node : node->owner;
+	}
 
 	/* Ensure node isn't read only */
 	if (_dom_node_readonly(node))
@@ -775,18 +902,38 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
 		_dom_node_detach(new_child);
 	}
 
-	/* When a Node is attached, it should be removed from the pending 
+	/* When a Node is attached, it should be removed from the pending
 	 * list */
 	dom_node_remove_pending(new_child);
+
+	/* Adopt, now that the node is off its old document's pending list and
+	 * out of its old tree. */
+	if (new_child->owner != node->owner)
+		_dom_node_reown(new_child, node->owner);
 
 	/* If new_child is a DocumentFragment, insert its children.
 	 * Otherwise, insert new_child */
 	if (new_child->type == DOM_DOCUMENT_FRAGMENT_NODE) {
 		/* Test the children of the docment fragment can be appended */
 		dom_node_internal *c = new_child->first_child;
-		for (; c != NULL; c = c->next)
+		for (; c != NULL; c = c->next) {
+			/* reddit 2026-09-11, second crash: a live fragment
+			 * whose child list held __idata_start -- vtable 0,
+			 * type 0 -- passed the permitted-child test and was
+			 * dispatched at. The fragment itself is sane (the
+			 * binding checked it); its links are not. Refuse the
+			 * insert and name fragment and child. */
+			if (c->base.vtable == NULL ||
+			    !DOM_REFCNT_SANE(c->base.refcnt)) {
+				if (dom_refcnt_bogus_report != NULL)
+					dom_refcnt_bogus_report(c, new_child,
+						"insert_before_fragment_child"
+						"(from=fragment)");
+				return DOM_HIERARCHY_REQUEST_ERR;
+			}
 			if (!_dom_node_permitted_child(node, c))
 				return DOM_HIERARCHY_REQUEST_ERR;
+		}
 
 		if (new_child->first_child != NULL) {
 			err = _dom_node_attach_range(new_child->first_child,
@@ -877,9 +1024,7 @@ dom_exception _dom_node_replace_child(dom_node_internal *node,
 			new_child->type == DOM_ELEMENT_NODE))
 		return DOM_NOT_SUPPORTED_ERR;
 
-	/* Ensure that new_child and node are owned by the same document */
-	if (new_child->owner != node->owner)
-		return DOM_WRONG_DOCUMENT_ERR;
+	/* A node from another document is adopted below, not refused. */
 
 	/* Ensure node isn't read only */
 	if (_dom_node_readonly(node))
@@ -920,27 +1065,30 @@ dom_exception _dom_node_replace_child(dom_node_internal *node,
 		return DOM_NO_ERR;
 	}
 
-	/* If new_child is already in the tree and 
-	 * its parent isn't read only, remove it */
-	if (new_child->parent != NULL) {
-		if (_dom_node_readonly(new_child->parent))
-			return DOM_NO_MODIFICATION_ALLOWED_ERR;
+	/* Insert, then remove, through the public paths. Those dispatch
+	 * DOMNodeInserted / DOMNodeRemoved / DOMSubtreeModified; the direct
+	 * pointer swap this used to do dispatched nothing, so a renderer
+	 * listening for mutations never heard the old child leave. Monaco
+	 * redraws its line-number margin with replaceChild(), and every old
+	 * line kept its box beside the new one: stale active line numbers
+	 * stacked up under the fresh ones. */
+	{
+		dom_exception err;
+		dom_node_internal *ins = NULL, *rem = NULL;
 
-		_dom_node_detach(new_child);
+		err = dom_node_insert_before(node, new_child, old_child,
+				(void *) &ins);
+		if (err != DOM_NO_ERR)
+			return err;
+		if (ins != NULL)
+			dom_node_unref(ins);
+
+		err = dom_node_remove_child(node, old_child, (void *) &rem);
+		if (err != DOM_NO_ERR)
+			return err;
+
+		*result = rem;
 	}
-
-	/* When a Node is attached, it should be removed from the pending 
-	 * list */
-	dom_node_remove_pending(new_child);
-
-	/* Perform the replacement */
-	_dom_node_replace(old_child, new_child);
-
-	/* Sort out the return value */
-	dom_node_ref(old_child);
-	/* The replaced node should be marded pending */
-	dom_node_mark_pending(old_child);
-	*result = old_child;
 
 	return DOM_NO_ERR;
 }
@@ -970,11 +1118,16 @@ dom_exception _dom_node_remove_child(dom_node_internal *node,
 	dom_exception err;
 	bool success = true;
 
-	/* We don't support removal of DocumentType or root Element nodes */
-	if (node->type == DOM_DOCUMENT_NODE &&
-			(old_child->type == DOM_DOCUMENT_TYPE_NODE ||
-			old_child->type == DOM_ELEMENT_NODE))
-		return DOM_NOT_SUPPORTED_ERR;
+	/* The root Element and the DocumentType were both refused here, on
+	 * the strength of DOM3 Core. The DOM standard has since dropped that
+	 * restriction -- every browser lets a script detach documentElement
+	 * or the doctype -- and the ban made it impossible to give DOMParser
+	 * an XML parse the right shape, since undoing the <html> wrapper
+	 * hubbub fabricates means taking the root element off the document,
+	 * or to empty a document for document.open(), which must clear the
+	 * doctype along with everything else. A document with neither is a
+	 * state the rest of libdom already copes with: that is exactly how a
+	 * document starts out. */
 
 	/* Ensure old_child is a child of node */
 	if (old_child->parent != node)
@@ -984,13 +1137,19 @@ dom_exception _dom_node_remove_child(dom_node_internal *node,
 	if (_dom_node_readonly(node))
 		return DOM_NO_MODIFICATION_ALLOWED_ERR;
 
-	/* Dispatch a DOMNodeRemoval event */
-	err = dom_node_dispatch_node_change_event(node->owner, old_child, node,
-			DOM_MUTATION_REMOVAL, &success);
-	if (err != DOM_NO_ERR)
-		return err;
-
-	/* Detach the node */
+	/* Detach the node. This dispatches the DOMNodeRemoved event itself,
+	 * from _dom_node_detach_range(), with the node's own parent and
+	 * sibling pointers still intact -- which is the only moment at which a
+	 * listener can see where the node was.
+	 *
+	 * There used to be a dispatch here as well, so every removeChild()
+	 * announced itself TWICE while insertion announced itself once. Page
+	 * listeners saw the removal twice, a custom element's
+	 * disconnectedCallback ran twice, and a MutationObserver reported two
+	 * identical records for one removal. Every other path that unlinks a
+	 * node (insertBefore/replaceChild moving one, detaching a range) goes
+	 * through _dom_node_detach() alone, so this is the odd one out rather
+	 * than the rule. */
 	_dom_node_detach(old_child);
 
 	/* When a Node is removed, it should be destroy. When its refcnt is not 
@@ -1101,17 +1260,32 @@ dom_exception _dom_node_has_child_nodes(dom_node_internal *node, bool *result)
  * of clone. Special clones like Attr/EntitiReference stated above should 
  * provide their overload of this interface in their implementation file. 
  */
+static bool dom_clone_deep;
+
+/* Exported in core/node.h. */
+bool _dom_node_cloning_deep(void)
+{
+	return dom_clone_deep;
+}
+
 dom_exception _dom_node_clone_node(dom_node_internal *node, bool deep,
 		dom_node_internal **result)
 {
 	dom_node_internal *n, *child, *r;
 	dom_exception err;
 	dom_user_data *ud;
+	bool was_deep = dom_clone_deep;
 
 	assert(node->owner != NULL);
 
+	/* Published for the DOM_NODE_CLONED handlers below, which are handed
+	 * the source and the copy but not the depth. Saved and restored
+	 * rather than just assigned: this recurses. */
+	dom_clone_deep = deep;
+
 	err = dom_node_copy(node, &n);
 	if (err != DOM_NO_ERR) {
+		dom_clone_deep = was_deep;
 		return err;
 	}
 
@@ -1121,12 +1295,14 @@ dom_exception _dom_node_clone_node(dom_node_internal *node, bool deep,
 			err = dom_node_clone_node(child, deep, (void *) &r);
 			if (err != DOM_NO_ERR) {
 				dom_node_unref(n);
+				dom_clone_deep = was_deep;
 				return err;
 			}
 
 			err = dom_node_append_child(n, r, (void *) &r);
 			if (err != DOM_NO_ERR) {
 				dom_node_unref(n);
+				dom_clone_deep = was_deep;
 				return err;
 			}
 			
@@ -1144,10 +1320,12 @@ dom_exception _dom_node_clone_node(dom_node_internal *node, bool deep,
 	ud = node->user_data;
 	while (ud != NULL) {
 		if (ud->handler != NULL)
-			ud->handler(DOM_NODE_CLONED, ud->key, ud->data, 
+			ud->handler(DOM_NODE_CLONED, ud->key, ud->data,
 					(dom_node *) node, (dom_node *) n);
 		ud = ud->next;
 	}
+
+	dom_clone_deep = was_deep;
 
 	return DOM_NO_ERR;
 }
@@ -1421,11 +1599,84 @@ dom_exception _dom_node_get_base(dom_node_internal *node,
 dom_exception _dom_node_compare_document_position(dom_node_internal *node,
 		dom_node_internal *other, uint16_t *result)
 {
-	UNUSED(node);
-	UNUSED(other);
-	UNUSED(result);
+	/* Long an unimplemented stub; the JS Node.compareDocumentPosition
+	 * binding runs on it. Follows the DOM spec: the result describes
+	 * `other` relative to `node`. */
+	dom_node_internal *n;
+	dom_node_internal *node_chain;
+	dom_node_internal *other_chain;
+	dom_node_internal *node_child;
+	dom_node_internal *other_child;
+	uint16_t node_depth = 0, other_depth = 0;
 
-	return DOM_NOT_SUPPORTED_ERR;
+	if (node == other) {
+		*result = 0;
+		return DOM_NO_ERR;
+	}
+
+	/* Depths, to walk the two parent chains in step. */
+	for (n = node; n != NULL; n = n->parent)
+		node_depth++;
+	for (n = other; n != NULL; n = n->parent)
+		other_depth++;
+
+	node_chain = node;
+	other_chain = other;
+	node_child = NULL;
+	other_child = NULL;
+
+	while (node_depth > other_depth) {
+		node_child = node_chain;
+		node_chain = node_chain->parent;
+		node_depth--;
+	}
+	while (other_depth > node_depth) {
+		other_child = other_chain;
+		other_chain = other_chain->parent;
+		other_depth--;
+	}
+
+	while (node_chain != other_chain) {
+		node_child = node_chain;
+		other_child = other_chain;
+		node_chain = node_chain->parent;
+		other_chain = other_chain->parent;
+	}
+
+	if (node_chain == NULL) {
+		/* Different trees. The spec wants an arbitrary but consistent
+		 * order; pointer comparison provides one. */
+		*result = DOM_DOCUMENT_POSITION_DISCONNECTED |
+			DOM_DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC |
+			(((uintptr_t)other < (uintptr_t)node) ?
+				DOM_DOCUMENT_POSITION_PRECEDING :
+				DOM_DOCUMENT_POSITION_FOLLOWING);
+		return DOM_NO_ERR;
+	}
+
+	if (node_chain == other) {
+		/* other is an ancestor of node */
+		*result = DOM_DOCUMENT_POSITION_CONTAINS |
+			DOM_DOCUMENT_POSITION_PRECEDING;
+		return DOM_NO_ERR;
+	}
+
+	if (other_chain == node) {
+		/* other is a descendant of node */
+		*result = DOM_DOCUMENT_POSITION_CONTAINED_BY |
+			DOM_DOCUMENT_POSITION_FOLLOWING;
+		return DOM_NO_ERR;
+	}
+
+	/* Siblings under the common ancestor decide document order. */
+	for (n = node_child; n != NULL; n = n->next) {
+		if (n == other_child) {
+			*result = DOM_DOCUMENT_POSITION_FOLLOWING;
+			return DOM_NO_ERR;
+		}
+	}
+	*result = DOM_DOCUMENT_POSITION_PRECEDING;
+	return DOM_NO_ERR;
 }
 
 /**
@@ -1504,6 +1755,18 @@ dom_exception _dom_node_set_text_content(dom_node_internal *node,
 			return err;
 		/* The returned node was reffed, so unref it */
 		dom_node_unref(r);
+	}
+
+	/* "String replace all" only manufactures a Text node when the string
+	 * is non-empty -- an empty assignment leaves the node childless. The
+	 * stock code appended an empty Text node regardless, and jQuery leans
+	 * on this hard: buildFragment() clears its scratch fragment with
+	 * `fragment.textContent = ""` before appending the parsed nodes, so
+	 * every `$("<div ...>")` came back as TWO nodes, a stray text node in
+	 * front of the element. Scripts index the result -- `$(html)[0]` --
+	 * and got the text node, so `.dataset`/`.getAttribute` on it threw. */
+	if (content == NULL || dom_string_byte_length(content) == 0) {
+		return DOM_NO_ERR;
 	}
 
 	doc = node->owner;
@@ -2088,6 +2351,9 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
 	bool success = true;
 	dom_node_internal *n;
 
+	/* getElementById's index is keyed on tree membership. */
+	_dom_document_id_index_dirty(parent->owner);
+
 	first->previous = previous;
 	last->next = next;
 
@@ -2101,11 +2367,52 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
 	else
 		parent->last_child = last;
 
-	for (n = first; n != last->next; n = n->next) {
-		n->parent = parent;
-		/* Dispatch a DOMNodeInserted event */
-		err = dom_node_dispatch_node_change_event(parent->owner, 
-				n, parent, DOM_MUTATION_ADDITION, &success);
+	/* Snapshot the range before the first event goes out (reddit
+	 * r/kolibrios, 2026-09-11). A DOMNodeInserted listener may move the
+	 * nodes it is told about, and walking n->next up to last->next after
+	 * each dispatch then reads links that changed under it: a node moved
+	 * away has next == NULL while last->next is still ref_child, the walk
+	 * went on through NULL->next -- the zero page is mapped, so that is
+	 * the executable header -- and cycled NULL -> __idata_start -> NULL
+	 * for ever. Parent every node while the list is still the one we
+	 * built, then dispatch at the nodes we attached, held by reference. */
+	{
+		dom_node_internal *stack_nodes[16];
+		dom_node_internal **nodes = stack_nodes;
+		size_t count = 0, i;
+
+		for (n = first; n != NULL; n = n->next) {
+			count++;
+			if (n == last)
+				break;
+		}
+		if (count > 16) {
+			nodes = malloc(count * sizeof(*nodes));
+			if (nodes == NULL)
+				return DOM_NO_MEM_ERR;
+		}
+
+		i = 0;
+		for (n = first; n != NULL && i < count; n = n->next) {
+			n->parent = parent;
+			dom_node_ref(n);
+			nodes[i++] = n;
+		}
+		count = i;
+
+		err = DOM_NO_ERR;
+		for (i = 0; i < count; i++) {
+			/* Dispatch a DOMNodeInserted event -- unless an
+			 * earlier listener already took this node elsewhere */
+			if (err == DOM_NO_ERR && nodes[i]->parent == parent)
+				err = dom_node_dispatch_node_change_event(
+						parent->owner, nodes[i], parent,
+						DOM_MUTATION_ADDITION, &success);
+			dom_node_unref(nodes[i]);
+		}
+
+		if (nodes != stack_nodes)
+			free(nodes);
 		if (err != DOM_NO_ERR)
 			return err;
 	}
@@ -2134,6 +2441,8 @@ dom_exception _dom_node_detach_range(dom_node_internal *first,
 	dom_node_internal *parent;
 	dom_node_internal *n;
 	dom_exception err = DOM_NO_ERR;
+
+	_dom_document_id_index_dirty(first->owner);
 
 	if (first->previous != NULL)
 		first->previous->next = last->next;
@@ -2272,6 +2581,15 @@ dom_exception _dom_node_try_destroy(dom_node_internal *node)
 
 	if (node->parent == NULL) {
 		if (node->base.refcnt == 0) {
+			/* A node about to be freed must not still be reachable
+			 * from a sibling: whoever walks that sibling's list
+			 * next lands on freed memory (2026-09-11). Detach
+			 * clears both links; name the caller that did not. */
+			if ((node->next != NULL || node->previous != NULL) &&
+			    dom_refcnt_bogus_report != NULL)
+				dom_refcnt_bogus_report(node,
+					__builtin_return_address(0),
+					"destroy_with_sibling_links");
 			dom_node_destroy(node);
 		} else if (node->pending_list.prev == &node->pending_list){
 			assert (node->pending_list.next == &node->pending_list);
@@ -2418,6 +2736,26 @@ static inline dom_exception _dom_event_targets_expand(
  *         DOM_INVALID_CHARACTER_ERR      If the type of this event is not a
  *                                        valid NCName.
  */
+/* The embedder's propagation-parent step (dom_node_set_event_parent_hook()).
+ * Without one the path is the DOM parent chain, as it always was. */
+static dom_node_event_parent_fn dom_node_event_parent_hook = NULL;
+
+/* exported interface documented in dom/core/node.h */
+void dom_node_set_event_parent_hook(dom_node_event_parent_fn fn)
+{
+	dom_node_event_parent_hook = fn;
+}
+
+static inline dom_node_internal *_dom_node_event_parent(
+		dom_node_internal *node, dom_node_internal *target,
+		struct dom_event *evt)
+{
+	if (dom_node_event_parent_hook != NULL) {
+		return dom_node_event_parent_hook(node, target, evt);
+	}
+	return node->parent;
+}
+
 dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		struct dom_event *evt, bool *success)
 {
@@ -2435,9 +2773,12 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	/* To test whether this event is in dispatch */
 	if (evt->in_dispatch == true) {
 		return DOM_DISPATCH_REQUEST_ERR;
-	} else {
-		evt->in_dispatch = true;
 	}
+
+	/* The early exits come before the flag is raised: the flag is only
+	 * lowered at the normal exit, so raising it first left a rejected
+	 * event undispatchable for good. */
+	*success = true;
 
 	if (evt->type == NULL || dom_string_byte_length(evt->type) == 0) {
 		return DOM_UNSPECIFIED_EVENT_TYPE_ERR;
@@ -2449,16 +2790,25 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		 * no document at all, do nothing for this kind of node */
 		return DOM_NO_ERR;
 	}
-	
-	*success = true;
+
+	evt->in_dispatch = true;
 
 	/* Initialise array of targets for capture/bubbling phases */
 	targets = NULL;
 	ntargets_allocated = 0;
 	ntargets = 0;
 
-	/* Add interested event listeners to array */
-	for (; target != NULL; target = target->parent) {
+	/* Add interested event listeners to array.
+	 *
+	 * The step from a node to the next one on the path is the
+	 * embedder's when it has installed a hook: for a document with
+	 * shadow trees that is the COMPOSED path (slot, then host), for
+	 * everything else it is the DOM parent. Either way the pointer is
+	 * borrowed -- the tree holds the nodes for the whole dispatch, and
+	 * the array below takes its own references. */
+	for (; target != NULL;
+	     target = _dom_node_event_parent(target,
+				(dom_node_internal *) et, evt)) {
 		struct listener_entry *le = target->eti.listeners;
 		bool target_has_listener = false;
 
@@ -2495,7 +2845,7 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	}
 
 	/* Fill the target of the event */
-	evt->target = et;
+	_dom_event_set_target(evt, et);
 	evt->phase = DOM_CAPTURING_PHASE;
 
 	/* The started callback of default action */
@@ -2521,14 +2871,22 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 			goto cleanup;
 		}
 		/* If the stopImmediatePropagation or stopPropagation is
-		 * called, we should break */
+		 * called, we should break.
+		 *
+		 * Stopping PROPAGATION must not stop the DEFAULT ACTION:
+		 * per spec only preventDefault() affects it. This used to
+		 * jump straight to cleanup, so one page script calling
+		 * stopPropagation() in a mutation-event listener silently
+		 * disconnected the browser's own default actions -- for
+		 * NetSurf that is the DOM->box re-conversion bookkeeping,
+		 * and www.bbc.com froze mid-hydration exactly that way. */
 		if (evt->stop_now == true || evt->stop == true)
-			goto cleanup;
+			goto default_action;
 	}
 
 	/* Target phase */
 	evt->phase = DOM_AT_TARGET;
-	evt->current = et;
+	_dom_event_set_current(evt, et);
 	err = _dom_event_target_dispatch(et, &((dom_node_internal *) et)->eti,
 			evt, DOM_AT_TARGET, success);
 	if (err != DOM_NO_ERR) {
@@ -2536,12 +2894,19 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		goto cleanup;
 	}
 	if (evt->stop_now == true || evt->stop == true)
-		goto cleanup;
+		goto default_action;
 
-	/* Bubbling phase */
+	/* Bubbling phase.
+	 *
+	 * Only for an event that bubbles: the flag was stored by
+	 * dom_event_init() and then never consulted, so mouseenter,
+	 * mouseleave, focus, blur and load all reached ancestor listeners.
+	 * That is observably wrong -- a mouseenter handler on a container
+	 * fired for every descendant entered, which is exactly the
+	 * distinction mouseenter exists to draw against mouseover. */
 	evt->phase = DOM_BUBBLING_PHASE;
 
-	for (targetnr = 0; targetnr < ntargets; ++targetnr) {
+	for (targetnr = 0; evt->bubble && targetnr < ntargets; ++targetnr) {
 		dom_node_internal *node =
 			(dom_node_internal *) targets[targetnr];
 		err = _dom_event_target_dispatch(targets[targetnr],
@@ -2551,14 +2916,13 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 			goto cleanup;
 		}
 		/* If the stopImmediatePropagation or stopPropagation is
-		 * called, we should break */
+		 * called, we should break (but still run the default
+		 * action -- see the capture phase above) */
 		if (evt->stop_now == true || evt->stop == true)
-			goto cleanup;
+			break;
 	}
 
-	if (dei->actions == NULL)
-		goto cleanup;
-
+default_action:
 	if (dei->actions != NULL) {
 		dom_default_action_phase phase = DOM_DEFAULT_ACTION_END;
 		if (evt->prevent_default == true)
@@ -2590,6 +2954,18 @@ cleanup:
 		}
 	}
 
+	/* Outside a dispatch there is no current target: the DOM says the
+	 * property reads null, and holding the last node walked would keep it
+	 * alive for as long as script keeps the event. */
+	_dom_event_set_current(evt, NULL);
+
+	/* The dispatch is over: clear the in-dispatch and propagation-stop
+	 * flags so the same event object can be dispatched again, which the
+	 * DOM permits (and Acid3 test 30 exercises three times over). */
+	evt->in_dispatch = false;
+	evt->stop = false;
+	evt->stop_now = false;
+
 	return ret;
 }
 
@@ -2609,7 +2985,19 @@ dom_exception _dom_node_dispatch_node_change_event(dom_document *doc,
 	/* Fire document change event at subtree */
 	target = node->first_child;
 	while (target != NULL) {
-		err = _dom_dispatch_node_change_document_event(doc, target, 
+		/* reddit 2026-09-11: node->first_child was crt0's __cmdline
+		 * buffer -- the inserted node's memory had been reused --
+		 * and dispatching at it called through a zero vtable. Name
+		 * the pair and stop walking links that lead nowhere. `from`
+		 * is the inserted node, not a return address. */
+		if (target->base.vtable == NULL ||
+		    !DOM_REFCNT_SANE(target->base.refcnt)) {
+			if (dom_refcnt_bogus_report != NULL)
+				dom_refcnt_bogus_report(target, node,
+					"node_change_subtree(from=inserted)");
+			return DOM_NO_ERR;
+		}
+		err = _dom_dispatch_node_change_document_event(doc, target,
 				change, success);
 		if (err != DOM_NO_ERR)
 			return err;

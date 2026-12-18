@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>form.action vs a control named "action"</title>
+
+<!--
+A form's named controls are exposed on the form object, but the interface's
+own IDL attributes win: `form.action` is the action URL even when a control
+is called "action". Get that backwards and `form.action` answers with an
+element; code that reads the property and writes it straight back then
+stores the string "[object HTMLInputElement]" in the attribute, reads the
+element again, and writes for ever. chatgpt.com's hydration does exactly
+that, and the browser never leaves the timer callback it started in -- the
+page never reaches layout at all.
+
+The same shadowing rule covers `method`, `target`, `elements`, `length`,
+`submit` and `reset`, so each gets a check.
+-->
+
+<form id="f" action="/submit" method="post" target="_self">
+  <input name="action" value="A">
+  <input name="method" value="M">
+  <input name="target" value="T">
+  <input name="elements" value="E">
+  <input name="length" value="L">
+  <input name="submit" value="S">
+  <input name="reset" value="R">
+  <input name="plain" value="P">
+</form>
+
+<pre id="out"></pre>
+
+<script>
+var f = document.getElementById('f');
+var lines = [];
+var bad = 0;
+
+function check(what, got, want) {
+  var ok = (got === want);
+  if (!ok) { bad++; }
+  lines.push((ok ? 'PASS ' : 'FAIL ') + what +
+             ' = ' + got + (ok ? '' : '   (want ' + want + ')'));
+}
+
+/* The IDL attributes. Each must answer with its own value, not the control
+ * that happens to share its name. */
+check('typeof f.action', typeof f.action, 'string');
+check('f.action ends /submit',
+      String(f.action).slice(-7), '/submit');
+check('f.method', f.method, 'post');
+check('f.target', f.target, '_self');
+check('typeof f.submit', typeof f.submit, 'function');
+check('typeof f.reset', typeof f.reset, 'function');
+check('typeof f.length', typeof f.length, 'number');
+
+/* elements is an IDL attribute too, so it stays the collection. */
+check('f.elements has length',
+      typeof (f.elements && f.elements.length), 'number');
+
+/* A name that clashes with nothing IS reachable on the form. */
+check('f.plain is the input',
+      f.plain && f.plain.value, 'P');
+
+/* And the shadowed controls are still reachable the documented way. */
+check('f.elements.action is the input',
+      f.elements && f.elements.action && f.elements.action.value, 'A');
+
+/* The loop itself, in miniature: read the property, write it back, read the
+ * attribute. A correct engine leaves the URL alone. */
+f.action = f.action;
+check('after f.action = f.action, attribute is a URL',
+      f.getAttribute('action').indexOf('[object') === -1, true);
+
+lines.push(bad === 0 ? 'RESULT all passed' : 'RESULT ' + bad + ' failed');
+document.getElementById('out').textContent = lines.join('\n');
+for (var i = 0; i < lines.length; i++) {
+  console.log(lines[i]);
+}
+</script>

@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>BigInt cost</title>
+<meta name="ns-sweep" content="measure">
+<!-- What MTProto's auth-key handshake costs on this machine. Telegram's DH is
+     a 2048-bit modular exponentiation in BigInt, and its first message cannot
+     be sent until two of them are done. -->
+<style>body { font: 13px monospace; margin: 12px } td { padding: 2px 12px }</style>
+<h1>BigInt</h1>
+<table id="out"><tr><td>running...</td></tr></table>
+<script>
+var out = document.getElementById('out');
+
+function row(name, ms, note) {
+  var tr = document.createElement('tr');
+  var a = document.createElement('td');
+  var b = document.createElement('td');
+  var c = document.createElement('td');
+
+  a.textContent = name;
+  b.textContent = ms + ' ms';
+  c.textContent = note || '';
+  tr.appendChild(a); tr.appendChild(b); tr.appendChild(c);
+  out.appendChild(tr);
+  console.log('BIGINT ' + name + ' = ' + ms + ' ms ' + (note || ''));
+}
+
+function timeit(name, fn, note) {
+  var t0 = Date.now();
+  var r = fn();
+  row(name, Date.now() - t0, note || (r === undefined ? '' : ('-> ' + r)));
+}
+
+/* Telegram's dh_prime. */
+var P = BigInt('0xC71CAEB9C6B1C9048E6C522F70F13F73980D40238E3E21C14934D037563D930F' +
+               '48198A0AA7C14058229493D22530F4DBFA336F6E0AC925139543AED44CCE7C37' +
+               '20FD51F69458705AC68CD4FE6B6B13ABDC9746512969328454F18FAF8C595F64' +
+               '2477FE96BB2A941D5BCD1D4AC8CC49880708FA9B378E3C4F3A9060BEE67CF9A4' +
+               'A4A695811051907E162753B56B0F6B410DBA74D8A84B2A14B3144E0EF1284754' +
+               'FD17ED950D5965B4B9DD46582DB1178D169C6BC465B0D6FF9CA3928FEF5B9AE4' +
+               'E418FC15E83EBEA0F87FA9FF5EED70050DED2849F47BF959D956850CE929851F' +
+               '0D8115F635B105EE2E4E15D04B2454BF6F4FADF034B10403119CD8E3B92FCC5B');
+
+function modPow(b, e, m) {
+  var r = 1n;
+
+  b %= m;
+  while (e > 0n) {
+    if (e & 1n) { r = r * b % m; }
+    e >>= 1n;
+    b = b * b % m;
+  }
+  return r;
+}
+
+window.onload = function () {
+  var i, x;
+
+  /* A plain interpreted loop, to size the emulation penalty. */
+  timeit('10M integer adds', function () {
+    var s = 0;
+    for (i = 0; i < 10000000; i++) { s += i & 7; }
+    return s;
+  });
+
+  timeit('2000 x 2048-bit multiply', function () {
+    var a = P - 3n, b = P - 12345n;
+    for (i = 0; i < 2000; i++) { x = a * b; }
+  }, '');
+
+  timeit('2000 x 4096 % 2048 remainder', function () {
+    var big = (P - 3n) * (P - 12345n);
+    for (i = 0; i < 2000; i++) { x = big % P; }
+  }, '');
+
+  timeit('one 2048-bit modpow (this is the DH step)', function () {
+    return (modPow(3n, BigInt('0x' + '9F'.repeat(256)), P) % 65536n)
+             .toString(16);
+  });
+
+  console.log('BIGINT done');
+};
+</script>

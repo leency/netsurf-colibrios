@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SVG gradients as real paint</title>
+<!-- Visual fixture for SVG gradients after they stopped being a triangle mesh.
+
+     What changed, because it decides what these sections may look like:
+
+     - libsvgtiny used to APPROXIMATE a gradient by cutting the shape into a
+       fan of flat-coloured triangles. That banded visibly, lost every hole in
+       a multi-subpath outline (a ring came out a solid blob), could not do
+       spreadMethod or a focal point, and multiplied the shape count. The
+       gradient is now carried as a paint: geometry in its own space plus a
+       matrix into the diagram's, handed to plutovg's paint server.
+
+     - Consequently the ramp is smooth at any size, fill-rule holes survive,
+       and the shape count no longer depends on the gradient.
+
+     - A gradient that degenerates -- one stop, a zero-length vector, a zero
+       radius, a zero-area bounding box -- becomes a FLAT fill of the ramp's
+       midpoint colour rather than nothing. Same for a renderer that cannot
+       paint ramps at all: every shape carries that colour regardless.
+
+     - Stops are capped at 16. Past that the ramp is finer than an icon can
+       show.
+
+     Every section says what it should look like. Compare against a desktop
+     browser; anything that differs is a bug. -->
+<style>
+body { background: #fff; color: #111; font: 14px sans-serif;
+       margin: 16px; max-width: 860px; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+h2 { font-size: 14px; font-weight: bold; color: #036; margin: 24px 0 4px; }
+p.note { color: #666; font-size: 12px; margin: 2px 0 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.cell { border: 1px solid #ddd; padding: 6px; }
+.cell b { display: block; font-size: 11px; font-weight: normal;
+          color: #666; margin-top: 4px; }
+svg { display: block; background: #f6f6f6; }
+</style>
+</head>
+<body>
+
+<h1>SVG: gradients as real paint</h1>
+<p class="note">Each cell states what it should look like.</p>
+
+<h2>1. The ramp is smooth</h2>
+<p class="note">A single wide band. The old triangle-mesh approximation showed
+this as a row of flat vertical strips with visible steps between them; there
+must be no banding and no seams.</p>
+<div class="row">
+<div class="cell">
+<svg width="400" height="60" viewBox="0 0 400 60">
+  <defs><linearGradient id="smooth">
+    <stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/>
+  </linearGradient></defs>
+  <rect width="400" height="60" fill="url(#smooth)"/>
+</svg>
+<b>black to white, continuous &mdash; no strips, no seams</b>
+</div>
+</div>
+
+<h2>2. objectBoundingBox units follow the shape</h2>
+<p class="note">One gradient, three shapes of different sizes and positions.
+The default units are fractions of each shape's own bounding box, so all three
+show the WHOLE ramp end to end &mdash; not a slice of a shared one.</p>
+<div class="row">
+<div class="cell">
+<svg width="300" height="120" viewBox="0 0 300 120">
+  <defs><linearGradient id="obb">
+    <stop offset="0" stop-color="#c00"/><stop offset="1" stop-color="#00c"/>
+  </linearGradient></defs>
+  <rect x="10" y="10" width="80" height="30" fill="url(#obb)"/>
+  <rect x="10" y="50" width="280" height="20" fill="url(#obb)"/>
+  <rect x="180" y="80" width="60" height="30" fill="url(#obb)"/>
+</svg>
+<b>each rectangle runs the full red&rarr;blue ramp across its own width</b>
+</div>
+</div>
+
+<h2>3. userSpaceOnUse is shared</h2>
+<p class="note">The same three shapes with
+<code>gradientUnits="userSpaceOnUse"</code> and the vector spanning x=0..300.
+Now the ramp belongs to the drawing, so each shape shows only the SLICE of it
+that it covers: the small rectangles are nearly flat, and the top-left one is
+red while the bottom-right one is blue.</p>
+<div class="row">
+<div class="cell">
+<svg width="300" height="120" viewBox="0 0 300 120">
+  <defs><linearGradient id="uso" gradientUnits="userSpaceOnUse"
+      x1="0" y1="0" x2="300" y2="0">
+    <stop offset="0" stop-color="#c00"/><stop offset="1" stop-color="#00c"/>
+  </linearGradient></defs>
+  <rect x="10" y="10" width="80" height="30" fill="url(#uso)"/>
+  <rect x="10" y="50" width="280" height="20" fill="url(#uso)"/>
+  <rect x="180" y="80" width="60" height="30" fill="url(#uso)"/>
+</svg>
+<b>top-left reddish, bottom-right bluish, wide bar the full ramp</b>
+</div>
+</div>
+
+<h2>4. Direction and stop placement</h2>
+<p class="note">Four two-stop gradients differing only in their vector, then
+one with an off-centre middle stop.</p>
+<div class="row">
+<div class="cell">
+<svg width="360" height="80" viewBox="0 0 360 80">
+  <defs>
+    <linearGradient id="dh"><stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#063"/></linearGradient>
+    <linearGradient id="dv" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#063"/></linearGradient>
+    <linearGradient id="dd" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#063"/></linearGradient>
+    <linearGradient id="dr" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#063"/></linearGradient>
+    <linearGradient id="dm"><stop offset="0" stop-color="#fff"/>
+      <stop offset="0.8" stop-color="#fff"/>
+      <stop offset="1" stop-color="#063"/></linearGradient>
+  </defs>
+  <rect x="10"  y="10" width="60" height="60" fill="url(#dh)"/>
+  <rect x="80"  y="10" width="60" height="60" fill="url(#dv)"/>
+  <rect x="150" y="10" width="60" height="60" fill="url(#dd)"/>
+  <rect x="220" y="10" width="60" height="60" fill="url(#dr)"/>
+  <rect x="290" y="10" width="60" height="60" fill="url(#dm)"/>
+</svg>
+<b>left&rarr;right &middot; top&rarr;bottom &middot; corner to corner &middot;
+right&rarr;left &middot; last one stays white for four fifths, then dives</b>
+</div>
+</div>
+
+<h2>5. spreadMethod</h2>
+<p class="note">The same gradient over x=0..0.25 of the box, with the three
+spread methods. <code>pad</code> holds the end colour, <code>reflect</code>
+mirrors, <code>repeat</code> restarts with a hard edge at each period.</p>
+<div class="row">
+<div class="cell">
+<svg width="360" height="70" viewBox="0 0 360 70">
+  <defs>
+    <linearGradient id="sp" x2="0.25"><stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#036"/></linearGradient>
+    <linearGradient id="sr" x2="0.25" spreadMethod="reflect">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#036"/></linearGradient>
+    <linearGradient id="sq" x2="0.25" spreadMethod="repeat">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#036"/></linearGradient>
+  </defs>
+  <rect x="10" y="5"  width="340" height="18" fill="url(#sp)"/>
+  <rect x="10" y="27" width="340" height="18" fill="url(#sr)"/>
+  <rect x="10" y="49" width="340" height="18" fill="url(#sq)"/>
+</svg>
+<b>row 1: one ramp then flat dark &middot; row 2: four mirrored bands, no hard
+edges &middot; row 3: four bands with a hard white/dark edge between each</b>
+</div>
+</div>
+
+<h2>6. Radial gradients</h2>
+<p class="note">Default (concentric), an off-centre focal point, a smaller
+radius, and one on a non-square box &mdash; where objectBoundingBox units make
+the circle an ELLIPSE, which is what the spec asks for.</p>
+<div class="row">
+<div class="cell">
+<svg width="380" height="110" viewBox="0 0 380 110">
+  <defs>
+    <radialGradient id="r1"><stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#606"/></radialGradient>
+    <radialGradient id="r2" fx="0.3" fy="0.3">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#606"/></radialGradient>
+    <radialGradient id="r3" r="0.25"><stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#606"/></radialGradient>
+  </defs>
+  <circle cx="55"  cy="55" r="45" fill="url(#r1)"/>
+  <circle cx="155" cy="55" r="45" fill="url(#r2)"/>
+  <circle cx="255" cy="55" r="45" fill="url(#r3)"/>
+  <rect x="305" y="10" width="65" height="90" fill="url(#r1)"/>
+</svg>
+<b>even glow &middot; highlight up and left &middot; small bright core, wide
+dark rim &middot; the rectangle's highlight is a TALL ellipse, not a circle</b>
+</div>
+</div>
+
+<h2>7. Stop opacity</h2>
+<p class="note">A gradient fading to nothing, over a background bar. This needs
+per-stop alpha, not just per-shape: the left end must be opaque and the right
+end fully see-through.</p>
+<div class="row">
+<div class="cell">
+<svg width="300" height="60" viewBox="0 0 300 60">
+  <defs><linearGradient id="fade">
+    <stop offset="0" stop-color="#c00" stop-opacity="1"/>
+    <stop offset="1" stop-color="#c00" stop-opacity="0"/>
+  </linearGradient></defs>
+  <rect y="20" width="300" height="20" fill="#fc0"/>
+  <rect width="300" height="60" fill="url(#fade)"/>
+</svg>
+<b>solid red on the left, the yellow bar showing through on the right</b>
+</div>
+</div>
+
+<h2>8. gradientTransform</h2>
+<p class="note">The same horizontal gradient rotated, skewed and scaled by
+<code>gradientTransform</code>. The transform composes with the bounding-box
+mapping, so it is applied in the box's own space.</p>
+<div class="row">
+<div class="cell">
+<svg width="290" height="80" viewBox="0 0 290 80">
+  <defs>
+    <linearGradient id="g0"><stop offset="0" stop-color="#fc0"/>
+      <stop offset="1" stop-color="#036"/></linearGradient>
+    <linearGradient id="g90" gradientTransform="rotate(90)">
+      <stop offset="0" stop-color="#fc0"/>
+      <stop offset="1" stop-color="#036"/></linearGradient>
+    <linearGradient id="g45" gradientTransform="rotate(45)">
+      <stop offset="0" stop-color="#fc0"/>
+      <stop offset="1" stop-color="#036"/></linearGradient>
+    <linearGradient id="ghalf" gradientTransform="scale(0.5)">
+      <stop offset="0" stop-color="#fc0"/>
+      <stop offset="1" stop-color="#036"/></linearGradient>
+  </defs>
+  <rect x="10"  y="10" width="60" height="60" fill="url(#g0)"/>
+  <rect x="80"  y="10" width="60" height="60" fill="url(#g90)"/>
+  <rect x="150" y="10" width="60" height="60" fill="url(#g45)"/>
+  <rect x="220" y="10" width="60" height="60" fill="url(#ghalf)"/>
+</svg>
+<b>horizontal &middot; vertical &middot; diagonal &middot; the ramp finishes
+halfway across, then holds dark</b>
+</div>
+</div>
+
+<h2>9. Inheriting stops through href</h2>
+<p class="note">One gradient defines the stops; the others reference it with
+<code>xlink:href</code> and only override the geometry. All three must be
+coloured &mdash; a failure here paints nothing at all, since a paint reference
+that resolves to no stops means "not rendered".</p>
+<div class="row">
+<div class="cell">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="290" height="80" viewBox="0 0 290 80">
+  <defs>
+    <linearGradient id="base"><stop offset="0" stop-color="#093"/>
+      <stop offset="1" stop-color="#903"/></linearGradient>
+    <linearGradient id="inh1" xlink:href="#base" x1="0" y1="0" x2="0" y2="1"/>
+    <linearGradient id="inh2" href="#base" x1="1" y1="0" x2="0" y2="0"/>
+    <radialGradient id="inh3" xlink:href="#base"/>
+  </defs>
+  <rect x="10"  y="10" width="60" height="60" fill="url(#base)"/>
+  <rect x="80"  y="10" width="60" height="60" fill="url(#inh1)"/>
+  <rect x="150" y="10" width="60" height="60" fill="url(#inh2)"/>
+  <rect x="220" y="10" width="60" height="60" fill="url(#inh3)"/>
+</svg>
+<b>same two colours four ways: left&rarr;right, top&rarr;bottom,
+right&rarr;left, radial &mdash; none of them blank</b>
+</div>
+</div>
+
+<h2>10. Gradients on strokes</h2>
+<p class="note">A gradient as <code>stroke</code> rather than
+<code>fill</code>, including one shape that has a gradient on both. The first
+line is a trap: a horizontal line has a bounding box of zero height, and with
+the default <code>objectBoundingBox</code> units SVG says such an element is
+NOT RENDERED. The second line states the same gradient in user space, where
+there is no box to be degenerate, and does paint.</p>
+<div class="row">
+<div class="cell">
+<svg width="290" height="80" viewBox="0 0 290 80">
+  <defs>
+    <linearGradient id="sk"><stop offset="0" stop-color="#c00"/>
+      <stop offset="1" stop-color="#00c"/></linearGradient>
+    <linearGradient id="sk2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd"/>
+      <stop offset="1" stop-color="#8a0"/></linearGradient>
+    <linearGradient id="skus" gradientUnits="userSpaceOnUse"
+        x1="10" y1="0" x2="90" y2="0">
+      <stop offset="0" stop-color="#c00"/>
+      <stop offset="1" stop-color="#00c"/></linearGradient>
+  </defs>
+  <line x1="10" y1="26" x2="90" y2="26" stroke="url(#sk)" stroke-width="10"/>
+  <line x1="10" y1="54" x2="90" y2="54" stroke="url(#skus)" stroke-width="10"/>
+  <circle cx="150" cy="40" r="30" fill="none" stroke="url(#sk)"
+          stroke-width="8"/>
+  <rect x="220" y="12" width="56" height="56" fill="url(#sk2)"
+        stroke="url(#sk)" stroke-width="6"/>
+</svg>
+<b>NOTHING at the top left (zero-height box) &middot; below it the same ramp in
+user space, red&rarr;blue &middot; the ring's ramp runs round it &middot; the
+square has a green fill and a red&rarr;blue border</b>
+</div>
+</div>
+
+<h2>11. Holes survive</h2>
+<p class="note">The case the triangle mesh got wrong: a path of several
+subpaths with <code>fill-rule="evenodd"</code>. The gradient must fill the ring
+and the counter of the letter must stay open &mdash; not be flooded into a
+solid blob.</p>
+<div class="row">
+<div class="cell">
+<svg width="240" height="100" viewBox="0 0 240 100">
+  <defs><linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#f80"/><stop offset="1" stop-color="#08f"/>
+  </linearGradient></defs>
+  <path fill-rule="evenodd" fill="url(#ring)"
+        d="M50 10 A40 40 0 1 1 49.9 10 Z M50 30 A20 20 0 1 0 50.1 30 Z"/>
+  <path fill-rule="evenodd" fill="url(#ring)"
+        d="M130 10 h80 v80 h-80 Z M150 30 h40 v40 h-40 Z"/>
+</svg>
+<b>an annulus and a square frame, both with a hole right through and a
+continuous ramp across them</b>
+</div>
+</div>
+
+<h2>12. Gradients under a transform</h2>
+<p class="note">The same shape and gradient at three scales, inside
+transformed groups. The ramp is anchored to the shape, so all three look
+identical apart from size &mdash; the gradient must not stay behind at the
+origin or shear.</p>
+<div class="row">
+<div class="cell">
+<svg width="330" height="110" viewBox="0 0 330 110">
+  <defs><radialGradient id="tg"><stop offset="0" stop-color="#fff"/>
+    <stop offset="1" stop-color="#036"/></radialGradient></defs>
+  <g transform="translate(10,25)">
+    <circle cx="25" cy="25" r="25" fill="url(#tg)"/></g>
+  <g transform="translate(80,15) scale(1.4)">
+    <circle cx="25" cy="25" r="25" fill="url(#tg)"/></g>
+  <g transform="translate(190,5) rotate(20) scale(1.8)">
+    <circle cx="25" cy="25" r="25" fill="url(#tg)"/></g>
+</svg>
+<b>three spheres lit the same way, differing only in size</b>
+</div>
+</div>
+
+<h2>13. Degenerate gradients</h2>
+<p class="note">None of these may make the shape vanish. SVG names the colour
+each degenerate case takes: a zero-length vector and a zero radius are painted
+with the LAST stop, which is why the middle two are white and not mid-grey.</p>
+<div class="row">
+<div class="cell">
+<svg width="340" height="70" viewBox="0 0 340 70">
+  <defs>
+    <linearGradient id="d1"><stop offset="0" stop-color="#808"/></linearGradient>
+    <linearGradient id="d2" x1="0.5" y1="0" x2="0.5" y2="0">
+      <stop offset="0" stop-color="#000"/>
+      <stop offset="1" stop-color="#fff"/></linearGradient>
+    <radialGradient id="d3" r="0"><stop offset="0" stop-color="#000"/>
+      <stop offset="1" stop-color="#fff"/></radialGradient>
+    <linearGradient id="d4"><stop offset="0" stop-color="#000"/>
+      <stop offset="0" stop-color="#000"/></linearGradient>
+  </defs>
+  <rect x="10"  y="10" width="60" height="50" fill="url(#d1)"/>
+  <rect x="80"  y="10" width="60" height="50" fill="url(#d2)"/>
+  <rect x="150" y="10" width="60" height="50" fill="url(#d3)"/>
+  <rect x="220" y="10" width="60" height="50" fill="url(#d4)"/>
+  <rect x="290" y="10" width="40" height="50" fill="url(#nope)"/>
+</svg>
+<b>one stop (purple) &middot; zero-length vector (WHITE, the last stop)
+&middot; zero radius (WHITE) &middot; two stops at the same offset (black)
+&mdash; four flat squares, all present. The fifth references an id that does
+not exist and is correctly NOT rendered.</b>
+</div>
+</div>
+
+<h2>14. Many stops</h2>
+<p class="note">A ten-stop ramp, to check the stops arrive in order and none
+is dropped.</p>
+<div class="row">
+<div class="cell">
+<svg width="400" height="50" viewBox="0 0 400 50">
+  <defs><linearGradient id="many">
+    <stop offset="0.0" stop-color="#f00"/>
+    <stop offset="0.1" stop-color="#f80"/>
+    <stop offset="0.2" stop-color="#ff0"/>
+    <stop offset="0.3" stop-color="#8f0"/>
+    <stop offset="0.4" stop-color="#0f0"/>
+    <stop offset="0.5" stop-color="#0f8"/>
+    <stop offset="0.6" stop-color="#0ff"/>
+    <stop offset="0.7" stop-color="#08f"/>
+    <stop offset="0.8" stop-color="#00f"/>
+    <stop offset="1.0" stop-color="#808"/>
+  </linearGradient></defs>
+  <rect width="400" height="50" fill="url(#many)"/>
+</svg>
+<b>a full spectrum sweep, red through blue to purple, in that order</b>
+</div>
+</div>
+
+<h2>15. Gradient plus clip and dash</h2>
+<p class="note">The combination real artwork uses: a gradient fill inside a
+clip, with a gradient-stroked dashed ring over it.</p>
+<div class="row">
+<div class="cell">
+<svg width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <linearGradient id="cg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fc0"/><stop offset="1" stop-color="#c03"/>
+    </linearGradient>
+    <linearGradient id="cs"><stop offset="0" stop-color="#036"/>
+      <stop offset="1" stop-color="#9cf"/></linearGradient>
+    <clipPath id="cc"><circle cx="100" cy="100" r="80"/></clipPath>
+  </defs>
+  <rect width="200" height="200" fill="url(#cg)" clip-path="url(#cc)"/>
+  <circle cx="100" cy="100" r="60" fill="none" stroke="url(#cs)"
+          stroke-width="6" stroke-dasharray="10 6"/>
+</svg>
+<b>a gradient disc (square corners clipped away) with a dashed
+blue&rarr;pale-blue ring on it</b>
+</div>
+</div>
+
+</body>
+</html>

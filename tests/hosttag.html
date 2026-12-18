@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- `:host(<tag>)` in a declarative shadow root, both ways a shadow tree can
+     be styled. The rewrite has to put the TYPE selector first
+     (`x-a[data-ns-shadow]`), not after the attribute, or libcss drops the
+     whole rule. nytimes' video carousel is
+     `:host(nyt-betamax-pool){display:contents}`.
+
+     PASS = three green 60x60 squares in a row, no red anywhere. -->
+<style>
+  body { font: 13px sans-serif; background: #fff }
+  .row { display: grid; grid-auto-flow: column; grid-auto-columns: 60px;
+         grid-column-gap: 10px; width: 400px }
+  .cell { height: 60px; background: red }
+</style>
+
+<p>1. inline &lt;style&gt; in shadow, <code>:host(x-a)</code> sets background:</p>
+<x-a>
+  <template shadowrootmode="open">
+    <style>
+      :host(x-a) { display: block; width: 60px; height: 60px;
+                   background: green }
+      :host(x-nope) { background: red }
+    </style>
+  </template>
+</x-a>
+
+<p>2. <code>:host(x-b)</code> with <code>display:contents</code>: the light
+   child must become a grid item of the row, i.e. 60px wide, not full width:</p>
+<div class="row">
+  <x-b>
+    <template shadowrootmode="open">
+      <style>:host(x-b) { display: contents }</style>
+      <slot></slot>
+    </template>
+    <div class="cell" id="c1" style="background:green"></div>
+  </x-b>
+</div>
+
+<p>3. <code>:host(x-c) img</code> — descendant of the functional host form:</p>
+<x-c>
+  <template shadowrootmode="open">
+    <style>
+      :host(x-c) { display: block }
+      :host(x-c) span { display: block; width: 60px; height: 60px;
+                        background: green }
+    </style>
+    <span>&nbsp;</span>
+  </template>
+</x-c>
+
+<p id="out">measuring…</p>
+<script>
+window.onload = function () {
+  var out = document.getElementById('out');
+  var c1 = document.getElementById('c1');
+  var msg = [];
+  /* display:contents on the host makes the cell a grid item: one 60px
+     column, not the row's full 400px. */
+  msg.push('cell width=' + c1.offsetWidth + (c1.offsetWidth === 60 ?
+        ' PASS' : ' FAIL(want 60)'));
+  out.textContent = msg.join('; ');
+};
+</script>

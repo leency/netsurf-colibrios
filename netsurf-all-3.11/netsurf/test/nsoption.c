@@ -221,9 +221,9 @@ struct format_test_vec_s format_test_vec[] = {
 		"http_proxy:0"
 	},
 	{
-		NSOPTION_enable_javascript,
-		"<tr><th>enable_javascript</th><td>boolean</td><td>user</td><td>true</td></tr>",
-		"enable_javascript:1"
+		NSOPTION_enable_js,
+		"<tr><th>enable_js</th><td>boolean</td><td>user</td><td>true</td></tr>",
+		"enable_js:1"
 	},
 	{
 		NSOPTION_http_proxy_port,

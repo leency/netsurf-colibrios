@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>initial containing block origin</title>
+<style>
+  /* Acid3's own root geometry: a margin on <html>, no top/left border. CSS
+   * 2.1 10.1 says an absolutely positioned box with no positioned ancestor
+   * is laid out in the INITIAL containing block, which is anchored at the
+   * canvas origin -- NOT at the root element's box. So every marker below
+   * should land at exactly the coordinates it names. */
+  html { margin: 1em; border: 2cm solid gray; border-width: 0 0.2em 0.2em 0;
+         width: 32em; font: 20px sans-serif; }
+  body { padding: 2em 2em 0; border: solid 1px black;
+         margin: -0.2em 0 0 -0.2em; background: white; }
+
+  .m { position: absolute; width: 20px; height: 20px; background: red; }
+  #m0 { left: 0;     top: 0; }
+  #m1 { left: 100px; top: 100px; }
+  #m2 { left: 300px; top: 40px; background: blue; }
+  /* the same thing as generated content, which is what acid3 uses */
+  #host::after { content: ""; position: absolute; left: 100px; top: 140px;
+                 width: 20px; height: 20px; background: green; }
+  #host { position: static; }
+  /* ...and one whose containing block IS a positioned ancestor: it must be
+   * relative to THAT, so it is the control that says the machinery works. */
+  #rel { position: relative; margin-top: 200px; height: 60px;
+         background: #eee; }
+  #rel .m { left: 10px; top: 10px; background: orange; }
+</style>
+</head>
+<body>
+ <p>ICB origin probe. Each marker names its own coordinates; a correct
+ engine puts them there, measured from the canvas corner.</p>
+ <div id="host"></div>
+ <div class="m" id="m0"></div>
+ <div class="m" id="m1"></div>
+ <div class="m" id="m2"></div>
+ <div id="rel">relative parent<div class="m" id="m3"></div></div>
+ <pre id="out">running</pre>
+<script>
+window.addEventListener('load', function () {
+  setTimeout(function () {
+    var want = {m0: [0, 0], m1: [100, 100], m2: [300, 40]};
+    var ids = ['m0', 'm1', 'm2', 'm3'], i, bad = 0;
+    /* The lines go into the page as well as the console: an unattended sweep
+     * collects the DOM text and would otherwise see nothing but the title. */
+    var lines = [];
+    for (i = 0; i < ids.length; i++) {
+      var r = document.getElementById(ids[i]).getBoundingClientRect();
+      var w = want[ids[i]];
+      var line = 'ICB ' + ids[i] + ' at ' + Math.round(r.left) + ',' +
+                 Math.round(r.top);
+      if (w) {
+        var ok = Math.abs(r.left - w[0]) < 1 && Math.abs(r.top - w[1]) < 1;
+        line += ' want ' + w[0] + ',' + w[1] + ' ' + (ok ? 'PASS' : 'FAIL');
+        if (!ok) bad++;
+      } else {
+        line += ' (relative parent, no absolute expectation)';
+      }
+      console.log(line);
+      lines.push(line);
+    }
+    console.log('ICB bad=' + bad);
+    lines.push(bad ? 'FAIL ' + bad + ' marker(s) off the ICB origin'
+                   : 'PASS all markers at the ICB origin');
+    document.getElementById('out').textContent = lines.join('\n');
+    document.title = bad ? 'ICB origin: ' + bad + ' FAIL'
+                         : 'ICB origin: all pass';
+  }, 800);
+});
+</script>
+</body>
+</html>

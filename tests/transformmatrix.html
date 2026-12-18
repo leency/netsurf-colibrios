@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>getComputedStyle().transform is a matrix</title>
+<!--
+  The resolved value of `transform` is never the function list the author
+  wrote: CSSOM says it is `matrix(a, b, c, d, e, f)`, with percentages already
+  resolved against the border box.
+
+  This port answered with the inline text ("translateY(-50%)"), because the
+  computed-to-text mapping only knew how to say "none". imgur.com animates
+  with popmotion, which measures an element's x as
+
+      transform.match(/^matrix[(](.+)[)]$/)[1].split(", ")[4]
+
+  so a non-matrix answer made the match null and the subscript a TypeError --
+  thrown inside a React render, which unmounts the whole tree. The home page
+  painted and then went to a flat #2e3035 with an empty <div id="root">
+  (2026-09-07).
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 30em; }
+
+/* A fixed 200x100 host so the percentages are exact whatever the window is. */
+#host { position: absolute; left: -9999px; top: 0; width: 200px; }
+#host div { width: 200px; height: 100px; background: #eee; }
+</style>
+
+<h1>Computed <code>transform</code></h1>
+<p class=lede><code>getComputedStyle(el).transform</code> is one
+<code>matrix()</code>, whatever functions the sheet used.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=host>
+  <div id=plain></div>
+  <div id=tx    style="transform:translateX(10px)"></div>
+  <div id=txy   style="transform:translate(10px, 20px)"></div>
+  <div id=tpct  style="transform:translate(50%, -50%)"></div>
+  <div id=sc    style="transform:scale(2)"></div>
+  <div id=scxy  style="transform:scale(2, 3)"></div>
+  <div id=rot   style="transform:rotate(90deg)"></div>
+  <div id=rotd  style="transform:rotate(0.25turn)"></div>
+  <div id=trot  style="transform:translate(10px, 20px) rotate(90deg)"></div>
+  <div id=scrot style="transform:scale(2) translateX(10px)"></div>
+  <div id=skx   style="transform:skewX(45deg)"></div>
+  <div id=sky   style="transform:skewY(45deg)"></div>
+</div>
+
+<script>
+window.addEventListener('load', function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+
+	function check(name, want, got) {
+		var ok = String(got) === String(want);
+		var cls = ok ? 'ok' : 'bad';
+		var tr;
+
+		if (ok) {
+			pass++;
+		} else {
+			fail++;
+			try {
+				console.log('TRANSFORMMATRIX FAIL ' + name +
+					    ': want ' + want + ', got ' + got);
+			} catch (e) { }
+		}
+		tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = got;
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function t(id) {
+		return window.getComputedStyle(
+			document.getElementById(id)).transform;
+	}
+
+	/* Chrome prints more decimals than this port does, so the numbers are
+	 * compared as numbers: the shape of the string is checked separately
+	 * below, and it is the shape a reader depends on. */
+	function nums(id) {
+		var m = /^matrix[(](.+)[)]$/.exec(t(id));
+
+		if (m === null) {
+			return t(id);
+		}
+		return m[1].split(', ').map(function (s) {
+			return Math.round(parseFloat(s) * 1000) / 1000;
+		}).join(' ');
+	}
+
+	check('no transform reads "none"', 'none', t('plain'));
+
+	check('translateX(10px)', '1 0 0 1 10 0', nums('tx'));
+	check('translate(10px, 20px)', '1 0 0 1 10 20', nums('txy'));
+	/* 50% of the 200x100 border box. */
+	check('translate(50%, -50%) resolves against the border box',
+	      '1 0 0 1 100 -50', nums('tpct'));
+
+	check('scale(2)', '2 0 0 2 0 0', nums('sc'));
+	check('scale(2, 3)', '2 0 0 3 0 0', nums('scxy'));
+
+	check('rotate(90deg)', '0 1 -1 0 0 0', nums('rot'));
+	check('rotate(0.25turn) is the same quarter turn',
+	      '0 1 -1 0 0 0', nums('rotd'));
+
+	/* The functions apply left to right, so the order shows in the
+	 * translation: a translate before a scale is not scaled, after it is. */
+	check('translate(10px,20px) rotate(90deg)',
+	      '0 1 -1 0 10 20', nums('trot'));
+	check('scale(2) translateX(10px) scales the translation',
+	      '2 0 0 2 20 0', nums('scrot'));
+
+	check('skewX(45deg)', '1 0 1 1 0 0', nums('skx'));
+	check('skewY(45deg)', '1 1 0 1 0 0', nums('sky'));
+
+	/* What popmotion actually does with the answer. */
+	(function () {
+		var s = t('txy');
+		var m = /^matrix[(](.+)[)]$/.exec(s);
+
+		check('the string matches /^matrix[(](.+)[)]$/', true,
+		      m !== null);
+		check('  ...and its numbers split on ", "', '10',
+		      m === null ? s : m[1].split(', ')[4]);
+	}());
+
+	document.getElementById('summary').innerHTML =
+		'<span class="' + (fail ? 'bad' : 'ok') + '">' +
+		pass + ' pass, ' + fail + ' fail</span>';
+	try {
+		console.log('TRANSFORMMATRIX ' + pass + ' pass, ' +
+			    fail + ' fail');
+	} catch (e) { }
+});
+</script>

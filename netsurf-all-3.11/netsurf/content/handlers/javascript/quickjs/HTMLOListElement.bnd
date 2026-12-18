@@ -1,0 +1,48 @@
+/* HTML ol element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLOListElement(struct dom_html_element *html_o_list_element::html_element);
+
+getter HTMLOListElement::compact();
+setter HTMLOListElement::compact();
+getter HTMLOListElement::start();
+setter HTMLOListElement::start();
+getter HTMLOListElement::type();
+setter HTMLOListElement::type();
+
+getter HTMLOListElement::reversed()
+%{
+	bool has = false;
+
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node,
+				  corestring_dom_reversed, &has);
+	return JS_NewBool(ctx, has);
+%}
+
+setter HTMLOListElement::reversed()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if ((JS_ToBool(ctx, val) == 1)) {
+		dom_string *empty = NULL;
+
+		if (dom_string_create((const uint8_t *)"", 0, &empty) ==
+				DOM_NO_ERR) {
+			dom_element_set_attribute((dom_element *)node,
+					corestring_dom_reversed, empty);
+			dom_string_unref(empty);
+		}
+	} else {
+		dom_element_remove_attribute((dom_element *)node,
+					     corestring_dom_reversed);
+	}
+	return JS_UNDEFINED;
+%}
+

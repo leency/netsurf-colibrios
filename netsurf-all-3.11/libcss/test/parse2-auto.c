@@ -181,13 +181,23 @@ void run_test(const uint8_t *data, size_t len, const char *exp, size_t explen)
 	css_error error;
 	char *buf;
 	size_t buflen;
+	size_t bufsize;
+	size_t produced;
 	static int testnum;
 
-	buf = malloc(2 * explen);
+	/* Twice the expectation was the whole budget, which assumes a dump can
+	 * never be much longer than what was expected. It can: this port emits
+	 * properties CSS 2.1 had no opcode for, so a case whose expectation is
+	 * one line can produce several. dump_sheet() takes no bound, so the
+	 * overrun was silent -- it scribbled past the end for a while, and
+	 * became a crash only once the dump grew. Give it room, and measure
+	 * what was produced against the size handed out. */
+	bufsize = 2 * explen + 8192;
+	buf = malloc(bufsize);
 	if (buf == NULL) {
 		assert(0 && "No memory for result data");
 	}
-	buflen = 2 * explen;
+	buflen = bufsize;
 
 	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
 	params.level = CSS_LEVEL_21;
@@ -219,12 +229,14 @@ void run_test(const uint8_t *data, size_t len, const char *exp, size_t explen)
 
 	dump_sheet(sheet, buf, &buflen);
 
-	if (2 * explen - buflen != explen ||
+	produced = bufsize - buflen;
+
+	if (produced != explen ||
 			(explen > 0 && memcmp(buf, exp, explen) != 0)) {
 		printf("Expected (%u):\n%.*s\n",
 				(int) explen, (int) explen, exp);
-		printf("Result (%u):\n%.*s\n", (int) (2 * explen - buflen),
-			(int) (2 * explen - buflen), buf);
+		printf("Result (%u):\n%.*s\n", (int) produced,
+			(int) produced, buf);
 		assert(0 && "Result doesn't match expected");
 	}
 

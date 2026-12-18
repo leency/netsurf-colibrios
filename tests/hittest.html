@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- grades real clicks; a synthetic click would skip the hit test -->
+<meta name="ns-sweep" content="manual">
+<title>hit test: inline target, inline padding, scaled box, hashchange</title>
+<style>
+body { font: 16px Tahoma, sans-serif; margin: 20px; }
+#log { white-space: pre; border: 1px solid #999; padding: 8px; min-height: 6em; }
+nav a { padding: 10px 16px; background: #cfe3ff; border: 2px solid #4477cc; }
+#scaled { width: 200px; height: 80px; background: #ffd28a;
+          transform: scale(0.5); transform-origin: 0 0; margin-top: 30px; }
+.pane { display: none; margin-top: 10px; }
+.pane.visible { display: block; }
+</style>
+</head>
+<body>
+
+<nav>
+	<a href="#one" id="a1">pane one</a>
+	<a href="#two" id="a2">pane two</a>
+</nav>
+
+<div class="pane visible" id="one">PANE ONE</div>
+<div class="pane" id="two">PANE TWO</div>
+
+<div id="scaled">scaled 0.5 from its top-left: click its VISIBLE half</div>
+
+<div id="log">click things; each line is one result</div>
+
+<script>
+var log = document.getElementById("log");
+/* console.log lands in NSDBG.TXT as JSLOG, so the run is checkable from the
+ * log alone -- the on-screen copy only helps when someone is watching. */
+function say(s) { log.textContent += "\n" + s; console.log("HITTEST " + s); }
+
+/* 1. target of a click on a nav link must be the <a>, not the <li>/<nav>.
+   2. the link's 10px/16px padding must count as the link. */
+document.querySelectorAll("nav a").forEach(function (a) {
+	a.addEventListener("click", function (e) {
+		e.preventDefault();
+		say("PASS target=" + e.target.nodeName + "#" + e.target.id +
+		    " (want A#" + a.id + ")");
+		location.hash = a.getAttribute("href").slice(1);
+	});
+});
+
+/* 3. a scaled box must answer to clicks where it is PAINTED. With
+      scale(.5) and origin 0 0 the live area is the top-left quarter;
+      clicking the bottom-right of the old 200x80 area must MISS. */
+document.getElementById("scaled").addEventListener("click", function (e) {
+	say("PASS scaled box hit at " + e.clientX + "," + e.clientY);
+});
+
+/* 4. hashchange must fire on a same-document fragment navigation. */
+window.onhashchange = function (e) {
+	var id = location.hash.slice(1);
+	var vis = document.getElementsByClassName("visible")[0];
+	if (vis) vis.classList.remove("visible");
+	var pane = document.getElementById(id);
+	if (pane) pane.classList.add("visible");
+	/* An empty id means location.hash did not carry the fragment: the
+	 * event arrived but there is nothing in it to act on. */
+	say((id ? "PASS" : "FAIL") + " hashchange location.hash=[" +
+	    location.hash + "] pane=" + (pane ? "found" : "MISSING"));
+	/* 5. HashChangeEvent's own members. */
+	say((e && e.oldURL && e.newURL ? "PASS" : "FAIL") +
+	    " hashchange urls old=" + (e && e.oldURL) +
+	    " new=" + (e && e.newURL));
+};
+
+say("ready");
+</script>
+
+</body>
+</html>

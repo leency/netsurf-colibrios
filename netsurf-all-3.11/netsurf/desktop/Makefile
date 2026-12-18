@@ -13,7 +13,7 @@ desktop/version.c: testament $(OBJROOT)/testament.h
 # S_BROWSER are sources related to full browsers but are common
 # between RISC OS, GTK, BeOS and AmigaOS builds
 S_BROWSER := bitmap.c browser.c browser_window.c browser_history.c \
-	download.c frames.c netsurf.c cw_helper.c \
+	download.c frames.c netsurf.c cw_helper.c post_message.c \
 	save_complete.c save_text.c selection.c textinput.c gui_factory.c \
 	save_pdf.c font_haru.c
 

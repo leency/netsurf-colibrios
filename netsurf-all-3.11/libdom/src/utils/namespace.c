@@ -144,8 +144,11 @@ dom_exception _dom_namespace_validate_qname(dom_string *qname,
 			return DOM_NO_ERR;
 	}
 
+	/* Invalid characters in the name are INVALID_CHARACTER_ERR (5), as
+	 * this function's own contract documents; NAMESPACE_ERR (14) is
+	 * reserved for structurally-malformed qualified names below. */
 	if (_dom_validate_name(qname) == false)
-		return DOM_NAMESPACE_ERR;
+		return DOM_INVALID_CHARACTER_ERR;
 
 	len = dom_string_length(qname);
 
@@ -246,6 +249,62 @@ dom_exception _dom_namespace_validate_qname(dom_string *qname,
  * ::prefix and ::localname will be referenced. The caller should unreference
  * them once finished.
  */
+/**
+ * Does \a qname match the QName production of Namespaces in XML?
+ *
+ * `_dom_validate_name()` only tests the XML Name production, and a colon is a
+ * perfectly good NameChar there -- so "a:", ":b" and "a:b:c" all pass it while
+ * being malformed as qualified names. The DOM Standard's "validate" step
+ * checks the QName production and throws InvalidCharacterError when it does
+ * not match, which is what Acid3's test 25 provokes with
+ * `createDocumentType('a:', '', '')`.
+ *
+ * QName is `Prefix ':' LocalPart` or a bare LocalPart, both of which are
+ * NCName -- a Name with no colon in it. Since the pieces here are split ON the
+ * colon they cannot contain one, so validating each as a Name is exactly the
+ * NCName test.
+ *
+ * \param qname  Name to test
+ * \return true if it is a well-formed qualified name
+ */
+bool _dom_namespace_is_qname(dom_string *qname)
+{
+	uint32_t colon, len;
+	dom_string *prefix = NULL, *lname = NULL;
+	bool ok;
+
+	if (qname == NULL)
+		return false;
+
+	len = dom_string_length(qname);
+	if (len == 0)
+		return false;
+
+	colon = dom_string_index(qname, ':');
+
+	if (colon == (uint32_t) -1)
+		return _dom_validate_name(qname);
+
+	/* A prefix and a local part, both non-empty and colon-free. */
+	if (colon == 0 || colon == len - 1)
+		return false;
+
+	if (dom_string_substr(qname, 0, colon, &prefix) != DOM_NO_ERR)
+		return false;
+	if (dom_string_substr(qname, colon + 1, len, &lname) != DOM_NO_ERR) {
+		dom_string_unref(prefix);
+		return false;
+	}
+
+	ok = _dom_validate_name(prefix) && _dom_validate_name(lname) &&
+		dom_string_index(lname, ':') == (uint32_t) -1;
+
+	dom_string_unref(lname);
+	dom_string_unref(prefix);
+
+	return ok;
+}
+
 dom_exception _dom_namespace_split_qname(dom_string *qname,
 		dom_string **prefix, dom_string **localname)
 {

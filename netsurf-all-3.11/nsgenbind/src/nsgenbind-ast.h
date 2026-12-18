@@ -54,6 +54,8 @@ enum genbind_method_type {
         GENBIND_METHOD_TYPE_PROLOGUE, /**< method is a prologue */
         GENBIND_METHOD_TYPE_EPILOGUE, /**< method is a epilogue */
         GENBIND_METHOD_TYPE_POSTFACE, /**< method is a postface */
+        GENBIND_METHOD_TYPE_CONSTRUCTOR, /**< `new X(...)` from script */
+        GENBIND_METHOD_TYPE_GCMARK, /**< mark JSValues the private holds */
 };
 
 struct genbind_node;

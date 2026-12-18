@@ -1,0 +1,30 @@
+/* One block per idiom cp_close_hidden recognises, so the gate in front of
+ * them is proved not to swallow any. Paired with a near-miss where noted. */
+
+/* 1. sr_only via an empty clip-path (ebay's skip link) */
+.sr-a{clip-path:inset(50%);position:static}
+
+/* 2. sr_only via the classic absolute + clip:rect + 1px box */
+.sr-b{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden}
+
+/* 3. not_sr_only -- the author's own un-hide rule */
+.sr-b.focus{clip:auto;position:static;overflow:visible;width:auto;height:auto}
+
+/* 4. hidden via a zeroing scale */
+.menu{transform:scale(0);transition:transform .2s}
+
+/* 5. hidden via fixed + opacity:0 (olx skip-to-content) */
+.skip{position:fixed;opacity:0;left:-9999px}
+
+/* 6. entry animation -- opacity:0 plus a named animation */
+.fade{opacity:0;animation:fadein .3s ease forwards}
+
+/* 7. hover-reveal twin: the :hover rule arms the set, the base is hidden */
+.card .label{opacity:0}
+.card:hover .label{opacity:1}
+
+/* near-misses that must stay untouched */
+.lazy{position:absolute;opacity:0}          /* absolute, not fixed: habr thumbs */
+.off{display:none;position:fixed;opacity:0} /* author already said display:none */
+.anim-none{opacity:0;animation:none}
+.plain{color:red;margin:0}

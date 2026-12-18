@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>individual transforms: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.box { width: 100px; height: 50px; background: #48c; margin: 20px 0; color: #fff; }
+/* Each individual property must land exactly where its transform()
+   spelling lands: the pairs below are laid out side by side. */
+#t1 { translate: 30px 10px; }
+#t2 { transform: translate(30px, 10px); }
+#s1 { scale: 2 0.5; }
+#s2 { transform: scale(2, 0.5); }
+#r1 { rotate: 90deg; }
+#r2 { transform: rotate(90deg); }
+/* composition order: translate, rotate, scale, then transform */
+#c1 { translate: 50px 0; rotate: 90deg; scale: 0.5; transform: translateX(20px); }
+#c2 { transform: translate(50px, 0) rotate(90deg) scale(0.5) translateX(20px); }
+/* the properties cascade independently: one rule's rotate does not
+   erase another rule's scale (Tailwind writes them in separate rules) */
+.rot { rotate: 90deg; }
+.big { scale: 1.5; }
+#rb2 { transform: rotate(90deg) scale(1.5); }
+#n { translate: none; scale: none; rotate: none; }
+</style>
+</head>
+<body>
+
+<h1>CSS Transforms 2: translate, scale, rotate</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div class="box" id="ref">reference</div>
+<div class="box" id="t1">translate</div>
+<div class="box" id="t2">transform: translate()</div>
+<div class="box" id="s1">scale</div>
+<div class="box" id="s2">transform: scale()</div>
+<div class="box" id="r1">rotate</div>
+<div class="box" id="r2">transform: rotate()</div>
+<div class="box" id="c1">composed</div>
+<div class="box" id="c2">transform: all four</div>
+<div class="box rot big" id="rb1">rotate + scale, two rules</div>
+<div class="box" id="rb2">transform: rotate scale</div>
+<div class="box" id="n">none</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function rect(id) { return document.getElementById(id).getBoundingClientRect(); }
+function r(v) { return Math.round(v); }
+/* the rect of a box, relative to where an untransformed box in that slot
+ * would sit (each box is 70px below the previous one) */
+function rel(id, slot) {
+	var q = rect(id), ref = rect("ref");
+	return [r(q.left - ref.left), r(q.top - (ref.top + 70 * slot)),
+		r(q.width), r(q.height)].join(",");
+}
+function same(label, a, sa, b, sb) {
+	check(label + " == its transform() twin", rel(a, sa), rel(b, sb));
+}
+
+window.onload = function () {
+	var cs = getComputedStyle(document.getElementById("t1"));
+
+	check("translate: computed value", cs.translate, "30px 10px");
+	check("translate moves the box right by 30", r(rect("t1").left - rect("ref").left), 30);
+	same("translate", "t1", 1, "t2", 2);
+	same("scale", "s1", 3, "s2", 4);
+	same("rotate", "r1", 5, "r2", 6);
+	same("translate rotate scale transform", "c1", 7, "c2", 8);
+	same("rotate and scale from two rules", "rb1", 9, "rb2", 10);
+	check("none: untouched", rel("n", 11), "0,0,100,50");
+	check("getComputedStyle scale", getComputedStyle(document.getElementById("s1")).scale, "2 0.5");
+	check("getComputedStyle rotate", getComputedStyle(document.getElementById("rb1")).rotate, "90deg");
+	check("getComputedStyle none", getComputedStyle(document.getElementById("n")).translate, "none");
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "individual transforms: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

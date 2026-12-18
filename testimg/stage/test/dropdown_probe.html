@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>dropdown probe</title>
+<style>
+  #menu { display: none; border: 1px solid #888; padding: 8px; }
+  #menu.visible { display: block; }
+  #out { white-space: pre; font: 12px monospace; margin-top: 12px; }
+</style>
+</head>
+<body>
+
+<!-- Same shape as Gitea's "Add File": the menu lives *inside* the button. -->
+<button id="dd">Add File
+  <div id="menu">
+    <a href="#">New File</a>
+    <a href="#">Upload File</a>
+  </div>
+</button>
+
+<div id="out"></div>
+
+<script>
+var out = document.getElementById('out');
+function say(s) { console.log(s); out.appendChild(document.createTextNode(s + '\n')); }
+
+var dd = document.getElementById('dd');
+var menu = document.getElementById('menu');
+
+/* Round 1 showed identity and containment are fine, and that a document
+ * handler bound *during* the click never sees that click -- so "click outside
+ * closes me" is not what shuts the menu. The remaining suspect is the module's
+ * own handler running twice for one click: fomantic's handler toggles, so two
+ * calls are show-then-hide, which is exactly the log's signature.
+ *
+ * So: count. Every listener below is bound before the click, and each one
+ * reports how many times it has been entered and in which phase. */
+var n = { ddCapture: 0, ddTarget: 0, docBubble: 0, docCapture: 0, bodyBubble: 0 };
+
+function tag(ev) {
+  return ev.type + ' target=' + (ev.target ? ev.target.nodeName : '?') +
+         ' current=' + (ev.currentTarget ? ev.currentTarget.nodeName : '?') +
+         ' phase=' + ev.eventPhase;
+}
+
+document.addEventListener('click', function (ev) {
+  say('doc capture #' + (++n.docCapture) + ': ' + tag(ev));
+}, true);
+
+document.addEventListener('click', function (ev) {
+  say('doc bubble  #' + (++n.docBubble) + ': ' + tag(ev));
+}, false);
+
+document.body.addEventListener('click', function (ev) {
+  say('body bubble #' + (++n.bodyBubble) + ': ' + tag(ev));
+}, false);
+
+dd.addEventListener('click', function (ev) {
+  say('dd capture  #' + (++n.ddCapture) + ': ' + tag(ev));
+}, true);
+
+/* The fomantic-shaped one: a plain toggle. If it is entered twice for a single
+ * click the menu opens and closes and nothing is ever seen. */
+dd.addEventListener('click', function (ev) {
+  say('dd handler  #' + (++n.ddTarget) + ': ' + tag(ev));
+  if (menu.classList.contains('visible')) {
+    menu.classList.remove('visible');
+    say('  toggle -> hidden');
+  } else {
+    menu.classList.add('visible');
+    say('  toggle -> shown');
+  }
+}, false);
+
+/* The rest of the sequence a real button gets, in order. A stray extra click,
+ * or a focus/blur landing between the two, would show up here. */
+['mousedown', 'mouseup', 'focus', 'blur', 'focusin', 'focusout'].forEach(function (t) {
+  dd.addEventListener(t, function (ev) { say('dd ' + t); }, false);
+});
+
+say('identity: document.body === document.body -> ' +
+    (document.body === document.body));
+say('identity: getElementById twice -> ' +
+    (document.getElementById('dd') === document.getElementById('dd')));
+say('identity: menu.parentNode === dd -> ' + (menu.parentNode === dd));
+say('ready. click the button ONCE.');
+</script>
+</body>
+</html>

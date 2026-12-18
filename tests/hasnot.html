@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hasnot</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}
+.cp{display:inline-block;height:0}
+/* subject is .cp, the :has() sits on its parent -- reddit's shape */
+#a .lc:has(textarea:placeholder-shown) .cp{height:11px}
+#b .lc:has(textarea) .cp{height:12px}
+#c .lc:not(:has(textarea)) .cp{height:13px}
+#d .lc:not(:has(.zzz)) .cp{height:14px}
+#e .lc:not(:has(textarea:placeholder-shown)) .cp{height:15px}
+#f .lc:not(:has(span.marker)) .cp{height:16px}
+/* the child-combinator form inside :has() */
+#g .lc:has(> span > textarea) .cp{height:17px}
+#h .lc:has(span textarea) .cp{height:18px}
+</style>
+<pre id="out">running...</pre>
+
+<!-- phshown2.html: `.lc:has(textarea:placeholder-shown) textarea` matches, but
+     `.lc:not(:has(textarea:placeholder-shown)) .cp` ALSO applies -- the two
+     cannot both be right. This isolates which of :not, :has, the node state
+     and the combinator inside :has() is responsible. Every row has the same
+     tree; only the selector changes. -->
+
+<div id="a"><div class="lc"><span class="cp">a</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="b"><div class="lc"><span class="cp">b</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="c"><div class="lc"><span class="cp">c</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="d"><div class="lc"><span class="cp">d</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="e"><div class="lc"><span class="cp">e</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="f"><div class="lc"><span class="cp">f</span><span class="marker">m</span></div></div>
+<div id="g"><div class="lc"><span class="cp">g</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="h"><div class="lc"><span class="cp">h</span><span><textarea placeholder="hint"></textarea></span></div></div>
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('HN ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+setTimeout(function () {
+  function h(id) {
+    return getComputedStyle(document.querySelector('#' + id + ' .cp')).height;
+  }
+  chk('a :has(textarea:placeholder-shown)      applies', h('a'), '11px');
+  chk('b :has(textarea)                        applies', h('b'), '12px');
+  chk('c :not(:has(textarea))                  does not', h('c'), '0px');
+  chk('d :not(:has(.zzz))                      applies', h('d'), '14px');
+  chk('e :not(:has(textarea:placeholder-shown)) does not', h('e'), '0px');
+  chk('f :not(:has(span.marker))               does not', h('f'), '0px');
+  chk('g :has(> span > textarea)               applies', h('g'), '17px');
+  chk('h :has(span textarea)                   applies', h('h'), '18px');
+  say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+  document.getElementById('out').textContent = lines.join('\n');
+}, 350);
+</script>

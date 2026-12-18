@@ -32,14 +32,18 @@ static inline css_unit css__to_css_unit(uint32_t u)
 	case UNIT_VMIN: return CSS_UNIT_VMIN;
 	case UNIT_VMAX: return CSS_UNIT_VMAX;
 	case UNIT_Q:    return CSS_UNIT_Q;
+	case UNIT_CQW:  return CSS_UNIT_CQW;
 	case UNIT_PCT:  return CSS_UNIT_PCT;
 	case UNIT_DEG:  return CSS_UNIT_DEG;
 	case UNIT_GRAD: return CSS_UNIT_GRAD;
 	case UNIT_RAD:  return CSS_UNIT_RAD;
+	case UNIT_TURN: return CSS_UNIT_TURN;
 	case UNIT_MS:   return CSS_UNIT_MS;
 	case UNIT_S:    return CSS_UNIT_S;
 	case UNIT_HZ:   return CSS_UNIT_HZ;
 	case UNIT_KHZ:  return CSS_UNIT_KHZ;
+	case UNIT_CALC: return CSS_UNIT_CALC;
+	case UNIT_GRID_FR: return CSS_UNIT_FR;
 	}
 
 	return 0;

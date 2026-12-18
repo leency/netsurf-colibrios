@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS.supports(): script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; overflow-wrap: anywhere; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+.note { color: #666; margin: 0.3em 0 0.6em; }
+</style>
+</head>
+<body>
+
+<!-- Regression fixture for the CSSOM side of @supports: CSS.supports().
+     tests/supports.html covers the AT-RULE; this one covers the function,
+     and in particular its ONE-ARGUMENT form.
+
+     CSSOM says CSS.supports(text) is a <supports-condition> or, failing
+     that, a bare <declaration>. This port only knew the condition, so
+     `CSS.supports("aspect-ratio: 1")` -- no parentheses, which is the
+     spelling nearly every feature test in the wild uses -- threw out of the
+     condition parser and reported false for EVERY property.
+
+     discuss.codemirror.net is where that showed. Discourse's
+     assets/js/browser-detect-*.js runs eight checks joined by `||`, any one
+     of them false sets window.unsupportedBrowser, and the server then
+     serves its crawler HTML instead of booting Ember: a static list of
+     topics with "your browser is unsupported" across the top. The last
+     section here is that gate, reproduced verbatim.
+
+     If the title still reads "script did not run", no script executed:
+     JavaScript is off by default in this frontend, so click the "JS" button
+     at the right end of the toolbar and reload. -->
+
+<h1>CSS.supports()</h1>
+
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<script>
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+/* Compared exactly -- these are booleans, and a numeric comparison with any
+   slop in it would make every false assertion pass. */
+function ok(name, cond, detail) {
+	var good = (cond === true);
+	total++;
+	if (!good) failed++;
+	if (current) {
+		current.total++;
+		if (good) current.pass++;
+		renderCount(current);
+	}
+	row(good ? "pass" : "fail", (good ? "PASS  " : "FAIL  ") + name +
+		(detail === undefined ? "" : "  (" + detail + ")"));
+}
+
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+var sup = null;
+
+function yes(text, why) {
+	ok("supports(" + JSON.stringify(text) + ")  " + why,
+	   sup(text) === true, "got " + sup(text));
+}
+
+function no(text, why) {
+	ok("supports(" + JSON.stringify(text) + ")  " + why,
+	   sup(text) === false, "got " + sup(text));
+}
+
+window.onload = function () {
+	var verdict, gate, i, allGood;
+
+	if (typeof CSS === "undefined" || typeof CSS.supports !== "function") {
+		document.getElementById("verdict").textContent =
+			"FAILED -- CSS.supports is not a function";
+		document.getElementById("verdict").className = "fail";
+		document.title = "FAIL: CSS.supports";
+		return;
+	}
+	/* Called unbound on purpose: a page holds `var s = CSS.supports` all
+	   the time, and an implementation that needs its receiver breaks
+	   there rather than here. */
+	sup = CSS.supports;
+
+	section("the one-argument DECLARATION form");
+	row("probe", "No parentheses. Every one of these answered false " +
+		"before, whatever the property.");
+	/* Discourse's probe, character for character. */
+	yes("aspect-ratio: 1", "-- the Discourse probe, verbatim");
+	yes("display: grid", "-- a declaration the engine applies");
+	yes("color: red", "-- and the simplest one there is");
+	yes("DISPLAY : GRID", "-- name and value are case-insensitive");
+	yes("  width: 1px  ", "-- leading and trailing space");
+	yes("--anything: whatever", "-- a custom property takes any value");
+	no("display: nonsense", "-- known property, bad value");
+	no("frobnicate: 1", "-- unknown property");
+	no("display", "-- no colon at all is not a declaration");
+	no("", "-- the empty string");
+	no("garbage", "-- a bare identifier");
+
+	section("the one-argument CONDITION form still works");
+	row("probe", "Tried first; the declaration form is the fallback.");
+	yes("(display: grid)", "-- parenthesised");
+	no("(frobnicate: 1)", "-- false is still false");
+	yes("(display: grid) and (width: 1px)", "-- and");
+	no("(display: grid) and (frobnicate: 1)", "-- and, one false");
+	yes("(frobnicate: 1) or (display: grid)", "-- or");
+	yes("not (frobnicate: 1)", "-- not, over a false");
+	yes("selector(a:hover)", "-- selector()");
+	no("selector(a:frobnicate)", "-- a selector the engine rejects");
+
+	section("a condition is not re-read as a declaration");
+	row("probe", "There is a colon in each of these, but inside " +
+		"parentheses. A fallback that split on the first colon " +
+		"would answer true for all of them.");
+	no("not (display: grid)", "-- a true condition, negated");
+	no("(display: grid) and (display: nonsense)", "-- and, one false");
+	no("(display: grid) or (frobnicate: 1) and (width: 1px)",
+	   "-- and/or mixed without parentheses is invalid, not a decl");
+
+	section("the two-argument form");
+	row("probe", "Never broken; asserted so the shared path cannot " +
+		"regress it silently.");
+	ok('supports("display", "grid")',
+	   sup("display", "grid") === true, sup("display", "grid"));
+	ok('supports("display", "nonsense")',
+	   sup("display", "nonsense") === false, sup("display", "nonsense"));
+	ok('supports("aspect-ratio", "1")',
+	   sup("aspect-ratio", "1") === true, sup("aspect-ratio", "1"));
+	ok('supports("frobnicate", "1")',
+	   sup("frobnicate", "1") === false, sup("frobnicate", "1"));
+
+	section("element.style is the same gate");
+	row("probe", "CSS.supports and a style assignment ask the engine " +
+		"the same question, so they must not disagree.");
+	(function () {
+		var d = document.createElement("div");
+
+		d.style.setProperty("aspect-ratio", "1");
+		probe("style['aspect-ratio'] after setting it",
+		      d.style.getPropertyValue("aspect-ratio"));
+		ok("a supported declaration sticks",
+		   d.style.getPropertyValue("aspect-ratio") !== "",
+		   "[" + d.style.getPropertyValue("aspect-ratio") + "]");
+
+		d.style.setProperty("frobnicate", "1");
+		ok("an unsupported one does not",
+		   d.style.getPropertyValue("frobnicate") === "",
+		   "[" + d.style.getPropertyValue("frobnicate") + "]");
+
+		/* libcss has no `subgrid` value, but css.c's rewrite pass
+		   mints a --ns-subgrid-* carrier for the declaration and
+		   layout_grid.c reads it, so the declaration really is
+		   applied -- see tests/subgrid.html. The gate has to agree. */
+		d.style.setProperty("grid-template-rows", "subgrid");
+		probe("style['grid-template-rows'] after 'subgrid'",
+		      d.style.getPropertyValue("grid-template-rows"));
+		ok("grid-template-rows: subgrid sticks",
+		   d.style.getPropertyValue("grid-template-rows") !== "",
+		   "[" + d.style.getPropertyValue("grid-template-rows") + "]");
+	}());
+
+	section("Discourse's browser gate, in full");
+	row("probe", "assets/js/browser-detect-*.js. Eight checks joined " +
+		"by ||; any single false serves the crawler HTML.");
+	gate = [
+		["weakMap", !!window.WeakMap],
+		["promise", !!window.Promise],
+		["globalThis", typeof globalThis !== "undefined"],
+		["replaceAll", !!String.prototype.replaceAll],
+		["supports", typeof CSS.supports === "function"],
+		["aspectRatio", CSS.supports("aspect-ratio: 1")],
+		["relativeColor",
+		 CSS.supports("(color: hsl(from white h s l))")],
+		["subgrid", CSS.supports("(grid-template-rows: subgrid)")]
+	];
+	allGood = true;
+	for (i = 0; i < gate.length; i++) {
+		ok("browser-detect: " + gate[i][0], gate[i][1] === true,
+		   gate[i][1]);
+		if (gate[i][1] !== true) allGood = false;
+	}
+	/* The one that also has to hold: WeakMap.prototype.has must accept a
+	   falsy key, because Ember's isClassicDecorator hands it one. */
+	(function () {
+		var threw = false;
+
+		try { new WeakMap().has(0); } catch (e) { threw = true; }
+		ok("browser-detect: WeakMap().has(0) does not throw", !threw);
+		if (threw) allGood = false;
+	}());
+	ok("the whole gate passes -- Discourse would hydrate", allGood);
+
+	verdict = document.getElementById("verdict");
+	current = null;
+	verdict.textContent = failed === 0 ?
+		("PASS -- " + total + " checks") :
+		("FAILED -- " + failed + " of " + total + " checks");
+	verdict.className = failed === 0 ? "pass" : "fail";
+	document.title = (failed === 0 ? "PASS" : "FAIL") + ": CSS.supports";
+};
+</script>
+</body>
+</html>

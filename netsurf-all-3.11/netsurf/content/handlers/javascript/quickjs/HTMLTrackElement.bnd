@@ -1,0 +1,92 @@
+/* HTMLTrackElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* <track> carries the subtitles for a media element.  Nothing here was
+ * implemented, so a player reading `track.kind` to decide which of its own
+ * menus to build got undefined for every one of them. */
+
+prologue HTMLTrackElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLTrackElement::src()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "src");
+%}
+
+setter HTMLTrackElement::src()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "src", val);
+%}
+
+getter HTMLTrackElement::srclang()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "srclang");
+%}
+
+setter HTMLTrackElement::srclang()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "srclang", val);
+%}
+
+getter HTMLTrackElement::label()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "label");
+%}
+
+setter HTMLTrackElement::label()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "label", val);
+%}
+
+getter HTMLTrackElement::kind()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "kind");
+%}
+
+setter HTMLTrackElement::kind()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "kind", val);
+%}
+
+getter HTMLTrackElement::default()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "default");
+%}
+
+setter HTMLTrackElement::default()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "default", val);
+%}
+
+/* NONE (0): the cue data is never fetched, so the track never leaves the
+ * state it starts in.  Reporting LOADED would have a player wait for cues
+ * that are not coming. */
+getter HTMLTrackElement::readyState()
+%{
+	return JS_NewUint32(ctx, 0);
+%}
+
+/* There is no TextTrack object to hand back and no cue parser behind it.
+ * null is what a player tests for before falling back to its own subtitle
+ * rendering, which is the outcome that actually shows the user text. */
+getter HTMLTrackElement::track()
+%{
+	return JS_NULL;
+%}

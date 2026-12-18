@@ -1,0 +1,170 @@
+/* HTML script element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLScriptElement()
+%{
+#include "utils/corestrings.h"
+#include "utils/nsurl.h"
+#include "html/private.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+
+/* The html_content that owns a node, for base-URL resolution. */
+static html_content *nsk_script_owner_htmlc(dom_node *node)
+{
+	return nsk_node_content(node);
+}
+
+/* The value stored under __ns_key_script_async_set: only its address
+ * matters, the key is a flag rather than a payload. */
+static const char nsk_script_async_set;
+%}
+
+init HTMLScriptElement(struct dom_html_element *html_script_element::html_element);
+
+getter HTMLScriptElement::charset();
+setter HTMLScriptElement::charset();
+
+getter HTMLScriptElement::defer();
+setter HTMLScriptElement::defer();
+
+getter HTMLScriptElement::event();
+setter HTMLScriptElement::event();
+
+getter HTMLScriptElement::htmlFor();
+setter HTMLScriptElement::htmlFor();
+
+/* Per spec a URL-reflecting attribute getter returns the RESOLVED absolute
+ * URL, not the raw attribute. Turbopack's chunk loader keys chunks by
+ * script.src and compares against absolute URLs -- given the raw attribute
+ * the executing chunk never matches the key hydrate() awaits, so next.js
+ * waits on whenEntrypoint() forever and bbc.com sits inert with no error
+ * logged anywhere. */
+getter HTMLScriptElement::src()
+%{
+	dom_string *attr = NULL;
+	html_content *htmlc;
+	nsurl *abs = NULL;
+	JSValue ret;
+
+	if (dom_element_get_attribute(((node_private_t *)priv)->node, corestring_dom_src, &attr) !=
+			DOM_NO_ERR || attr == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	htmlc = nsk_script_owner_htmlc(((node_private_t *)priv)->node);
+	if (htmlc != NULL && htmlc->base_url != NULL &&
+	    nsurl_join(htmlc->base_url, dom_string_data(attr), &abs) ==
+			NSERROR_OK) {
+		ret = JS_NewString(ctx, nsurl_access(abs));
+		nsurl_unref(abs);
+	} else {
+		ret = nsq_dom_string(ctx, attr);
+	}
+	dom_string_unref(attr);
+	return ret;
+%}
+setter HTMLScriptElement::src();
+
+getter HTMLScriptElement::text();
+setter HTMLScriptElement::text();
+
+getter HTMLScriptElement::type();
+setter HTMLScriptElement::type();
+
+getter HTMLScriptElement::crossOrigin()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_crossorigin);
+%}
+
+setter HTMLScriptElement::crossOrigin()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_crossorigin, val);
+%}
+
+getter HTMLScriptElement::nonce()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_nonce);
+%}
+
+setter HTMLScriptElement::nonce()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_nonce, val);
+%}
+
+
+/* script.noModule, reflecting the `nomodule` content attribute.
+ *
+ * Nothing here reads it -- html_script_exec() decides on the attribute
+ * itself -- but its EXISTENCE is the standard feature test for module
+ * support: `"noModule" in document.createElement("script")` is how a page
+ * asks whether it is talking to a browser that runs `type="module"`.
+ *
+ * MusicKit asks exactly that (`const r = "noModule" in t`) and, told no,
+ * loaded `musickit-components.js` without `type="module"`. That file is
+ * `export * from './esm/index.js'` whatever its name says, so it reached the
+ * compiler as a classic script and died with "SyntaxError: unsupported
+ * keyword: export" -- tv.apple.com lost every <musickit-*> web component
+ * over a property that was not there.
+ */
+getter HTMLScriptElement::noModule()
+%{
+	bool has = false;
+
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node,
+				  corestring_dom_nomodule, &has);
+	return JS_NewBool(ctx, has);
+%}
+
+setter HTMLScriptElement::noModule()
+%{
+	nsk_set_bool_attr(((node_private_t *)priv)->node,
+			  corestring_dom_nomodule, (JS_ToBool(ctx, val) == 1));
+	return JS_UNDEFINED;
+%}
+
+
+/* script.async.  Dynamic loaders set it false to force execution order --
+ * the one line that makes `document.head.appendChild(s)` ordered rather
+ * than a race.
+ *
+ * A script element the parser did not create carries a "force async" flag,
+ * set at creation.  Assigning to the async IDL attribute -- to EITHER value
+ * -- clears it, and that is what turns the element from "run whenever the
+ * bytes land" into "run in insertion order".  The content attribute alone
+ * cannot record this: `s.async = false` removes it, which is
+ * indistinguishable from never having touched async at all.  So the
+ * assignment is remembered on the node, and html_process_script() reads it
+ * back (see the parse_completed branch there).
+ *
+ * accounts.google.com's loader is `n.async = !1` followed by an append per
+ * module bundle; without this the 14-module bundle ran before the 868KB one
+ * that defines the constructors it calls, `new _.cEb` threw
+ * "TypeError: not a function", and every export after it was missing --
+ * which surfaced later as "cannot read property 'Ra' of undefined" and a
+ * 400 from the sign-in RPC. */
+getter HTMLScriptElement::async()
+%{
+	bool has = false;
+
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node,
+				  corestring_dom_async, &has);
+	return JS_NewBool(ctx, has);
+%}
+
+setter HTMLScriptElement::async()
+%{
+	void *old = NULL;
+
+	nsk_set_bool_attr(((node_private_t *)priv)->node,
+			  corestring_dom_async, (JS_ToBool(ctx, val) == 1));
+	(void) dom_node_set_user_data(((node_private_t *)priv)->node,
+			corestring_dom___ns_key_script_async_set,
+			(void *) &nsk_script_async_set, NULL, &old);
+	return JS_UNDEFINED;
+%}

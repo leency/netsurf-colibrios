@@ -5,6 +5,7 @@
  * Copyright 2009 Bo Yang <struggleyb.nku@gmail.com>
  */
 
+#include <stdbool.h>
 #include <stdlib.h>
 
 #include "events/ui_event.h"
@@ -52,6 +53,14 @@ void _dom_ui_event_finalise(struct dom_ui_event *evt)
 void _virtual_dom_ui_event_destroy(struct dom_event *evt)
 {
 	_dom_ui_event_destroy((dom_ui_event *) evt);
+}
+
+/* Exported function, see include/dom/events/ui_event.h */
+bool _dom_event_is_ui_event(struct dom_event *evt)
+{
+	/* Exact-class check via the file-private vtable, as the mouse and
+	 * keyboard variants do; subclasses install their own. */
+	return evt != NULL && evt->vtable == &_event_vtable;
 }
 
 /*----------------------------------------------------------------------*/

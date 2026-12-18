@@ -3,5 +3,5 @@ group: initial
 steps:
 - action: launch
   options:
-  - enable_javascript=0
+  - enable_js=0
 - action: quit

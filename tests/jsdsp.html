@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html><head><title>jsdsp</title>
+<meta name="ns-sweep" content="measure"></head><body>
+<pre id="out">running...</pre>
+<script src="jsdsp.js"></script>
+<script>
+window.onload = function () {
+	setTimeout(function () {
+		var r = JSDSP(1);
+		console.log(r);
+		document.getElementById('out').textContent = r.split(' ').join('\n');
+	}, 500);
+};
+</script>
+</body></html>

@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>crypto.subtle AES-CTR</title>
+<!-- MTProto's obfuscated transport is AES-CTR, and web.telegram.org/k asks
+     crypto.subtle for it by name. -->
+<style>body { font: 13px monospace; margin: 12px } .fail { color: #b00 }</style>
+<h1>AES-CTR</h1>
+<div id="out">running...</div>
+<script>
+var out = document.getElementById('out');
+var fails = 0;
+
+function ok(name, cond, got) {
+  var d = document.createElement('div');
+  d.className = cond ? 'pass' : 'fail';
+  d.textContent = (cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '  ' + got);
+  out.appendChild(d);
+  console.log('AESCTR ' + d.textContent);
+  if (!cond) { fails++; }
+}
+
+function hex(buf) {
+  var v = new Uint8Array(buf), s = '', i;
+  for (i = 0; i < v.length; i++) {
+    s += ('0' + v[i].toString(16)).slice(-2);
+  }
+  return s;
+}
+
+function bytes(h) {
+  var a = new Uint8Array(h.length / 2), i;
+  for (i = 0; i < a.length; i++) {
+    a[i] = parseInt(h.substr(i * 2, 2), 16);
+  }
+  return a;
+}
+
+window.onload = function () {
+  /* NIST SP 800-38A F.5.1, AES-128-CTR. */
+  var key = bytes('2b7e151628aed2a6abf7158809cf4f3c');
+  var ctr = bytes('f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff');
+  var pt  = bytes('6bc1bee22e409f96e93d7e117393172a' +
+                  'ae2d8a571e03ac9c9eb76fac45af8e51');
+  var want = '874d6191b620e3261bef6864990db6ce' +
+             '9806f66b7970fdff8617187bb9fffdff';
+
+  crypto.subtle.importKey('raw', key, { name: 'AES-CTR' }, false,
+                          ['encrypt', 'decrypt'])
+    .then(function (k) {
+      return crypto.subtle.encrypt(
+          { name: 'AES-CTR', counter: ctr, length: 64 }, k, pt)
+        .then(function (ct) {
+          ok('NIST F.5.1 vector', hex(ct) === want, hex(ct));
+          return crypto.subtle.decrypt(
+              { name: 'AES-CTR', counter: ctr, length: 64 }, k, ct);
+        })
+        .then(function (back) {
+          ok('decrypt round-trips', hex(back) === hex(pt.buffer), hex(back));
+          /* Not a multiple of the block size: CTR does not pad. */
+          var odd = bytes('00112233445566778899aabbccddeeff0011');
+          return crypto.subtle.encrypt(
+              { name: 'AES-CTR', counter: ctr, length: 64 }, k, odd)
+            .then(function (c2) {
+              ok('a partial block keeps its length',
+                 new Uint8Array(c2).length === 18,
+                 new Uint8Array(c2).length + ' bytes');
+              return crypto.subtle.decrypt(
+                  { name: 'AES-CTR', counter: ctr, length: 64 }, k, c2);
+            })
+            .then(function (b2) {
+              ok('partial block round-trips',
+                 hex(b2) === '00112233445566778899aabbccddeeff0011', hex(b2));
+            });
+        });
+    })
+    .then(function () {
+      out.insertBefore(document.createTextNode(
+        fails ? (fails + ' FAILED') : 'ALL PASS'), out.firstChild);
+      console.log('AESCTR ' + (fails ? (fails + ' FAILED') : 'ALL PASS'));
+    })
+    .catch(function (e) {
+      ok('no exception', false, String(e));
+      console.log('AESCTR threw ' + e);
+    });
+};
+</script>

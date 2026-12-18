@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>srcless iframe realm</title>
+<!--
+Smallest page that gives a frame the parent's JS heap: about:blank inherits
+its embedder's origin, so browser_window__settle_jsheap() lends it the heap
+and the frame's realm is built inside it (`PROTORESTORE skipped=borrowed-heap`
+in the log). Used to check that polyfill.js initialises cleanly there.
+-->
+<pre id="out">running...</pre>
+<iframe id="f"></iframe>
+<script>
+var out = document.getElementById('out');
+window.addEventListener('load', function () {
+  var w = document.getElementById('f').contentWindow;
+  var lines = [];
+  lines.push('contentWindow: ' + (w ? 'yes' : 'no'));
+  try {
+    lines.push('frame location: ' + w.location.href);
+    lines.push('frame Promise.finally: ' +
+               (typeof Promise.prototype.finally));
+    lines.push('frame document.title set: ' +
+               ((w.document.title = 'ok'), w.document.title));
+  } catch (e) {
+    lines.push('threw: ' + e);
+  }
+  out.textContent = lines.join('\n');
+});
+</script>

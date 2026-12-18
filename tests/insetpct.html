@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>percentage height in an inset-0 box: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+
+/* The nbcnews.com SHORTS card. The card itself has no declared height --
+   `aspect-ratio` gives it one -- and everything inside lives in an
+   `absolute; inset: 0` wrapper. CSS 2.1 10.5 calls a percentage height
+   against an `height:auto` containing block indeterminate, but this wrapper's
+   height is fixed by its own top/bottom (10.6.4), so it is definite and the
+   caption below really is 100% of it. Read as indeterminate, the caption kept
+   its content height and its `justify-content:flex-end` had no free space to
+   push against, so every headline sat across the TOP of the thumbnail. */
+#card { width: 180px; aspect-ratio: 9 / 16; position: relative;
+        background: #456; }
+#fill { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
+#cap  { height: 100%; display: flex; flex-direction: column;
+        justify-content: flex-end; padding: 0 8px 8px; color: #fff; }
+#head { background: #c33; }
+#meta { background: #393; }
+
+/* Same wrapper, asking for a fraction rather than the whole thing, and for
+   min-/max-height, which are the same CSS 2.1 10.5 test. */
+#half { height: 50%; background: #808; }
+#capped { height: 100%; max-height: 25%; background: #088; }
+#floored { height: 1px; min-height: 10%; background: #880; }
+</style>
+</head>
+<body>
+<h1>percentage height in an inset-0 box</h1>
+<div id="verdict">script did not run</div>
+
+<div id="card">
+  <div id="fill">
+    <div id="cap">
+      <div id="head">headline</div>
+      <div id="meta">00:26</div>
+    </div>
+  </div>
+</div>
+
+<div id="card2" style="width:180px;aspect-ratio:9/16;position:relative">
+  <div id="fill2" style="position:absolute;top:0;right:0;bottom:0;left:0">
+    <div id="half"></div>
+    <div id="capped"></div>
+    <div id="floored"></div>
+  </div>
+</div>
+
+<div id="report"></div>
+
+<script>
+/* ---- harness ---------------------------------------------------------- *
+ * Same section/eq/probe vocabulary and the same classes as vhclamp.html and
+ * jscheck.html; everything here is measured in one load handler. */
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+/* The box tree is integer CSS px and a fraction of the viewport rarely is a
+ * whole number, so allow 1px of slop. Chrome answers in fractional px and
+ * rounds offsetWidth, which lands inside the same tolerance. */
+function near(a, b) { return Math.abs(a - b) <= 1; }
+
+function eq(name, got, want) {
+	var ok = near(got, want);
+	total++;
+	if (!ok) failed++;
+	if (current) {
+		current.total++;
+		if (ok) current.pass++;
+		renderCount(current);
+	}
+	row(ok ? "pass" : "fail", (ok ? "PASS  " : "FAIL  ") + name +
+		(ok ? "  =" + got : "  got [" + got + "] want [" + want + "]"));
+}
+
+/* Prints a value rather than judging it. */
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+function w(id) { return document.getElementById(id).offsetWidth; }
+function h(id) { return document.getElementById(id).offsetHeight; }
+
+/* Measured at load, never inline: NetSurf defers layout, so an offset* read
+ * during the parse returns 0 -- and a 0 quietly satisfies most comparisons.
+ * Chrome hides the mistake by laying out synchronously on an offset* read. */
+
+/* Measured at load, never inline: NetSurf defers layout, so an offset* read
+ * during the parse returns 0 -- and a 0 quietly satisfies most
+ * comparisons. */
+
+/* Measured at load, never inline: NetSurf defers layout, so an offset* read
+ * during the parse returns 0 -- and a 0 quietly satisfies most
+ * comparisons. */
+window.onload = function () {
+	var cardh = 320;	/* 180 * 16 / 9 */
+
+	section("the card under test");
+	probe("#card offsetHeight", h("card"));
+	eq("aspect-ratio sizes the card", h("card"), cardh);
+	eq("inset:0 wrapper fills it", h("fill"), cardh);
+
+	section("height:100% against it");
+	/* content-box, so offsetHeight is the 100% plus the 8px of bottom
+	 * padding -- Chrome says 328 and so should we. */
+	eq("the caption is the full height", h("cap"), cardh + 8);
+	/* What the bug actually looked like: the caption at its 70px content
+	 * height, pinned to the top, with nothing for flex-end to push
+	 * against. */
+	eq("justify-content:flex-end reaches the bottom",
+			document.getElementById("meta").getBoundingClientRect().bottom -
+			document.getElementById("card").getBoundingClientRect().top,
+			cardh);
+
+	section("the same test for a fraction, min- and max-");
+	eq("height:50%", h("half"), cardh / 2);
+	eq("max-height:25% clamps height:100%", h("capped"), cardh / 4);
+	eq("min-height:10% raises height:1px", h("floored"), cardh / 10);
+
+	var v = document.getElementById("verdict");
+	v.textContent = (failed ? "FAIL " + failed + "/" : "PASS ") + total +
+			" checks";
+	v.style.background = failed ? "#fdd" : "#dfd";
+	document.title = (failed ? "FAIL " + failed : "PASS") +
+			" - percentage height in an inset-0 box";
+};
+</script>
+</body>
+</html>

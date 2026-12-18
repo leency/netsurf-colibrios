@@ -246,7 +246,7 @@ static nserror nsico_clone(const struct content *old, struct content **newc)
 
 	if (old->status == CONTENT_STATUS_READY ||
 			old->status == CONTENT_STATUS_DONE) {
-		if (nsico_convert(&ico->base) == false) {
+		if (content__clone_convert(&ico->base) == false) {
 			content_destroy(&ico->base);
 			return NSERROR_CLONE_FAILED;
 		}

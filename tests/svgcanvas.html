@@ -1,0 +1,211 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVG built in the DOM, serialised, drawn on a canvas</title>
+<!-- The pipeline web.telegram.org/k paints its login QR with
+     (qr-code-styling): build the code as an SVG with createElementNS,
+     XMLSerializer it, base64 it into a data: URL, load that as an Image and
+     drawImage it onto a canvas. Every step reports separately, so a blank QR
+     says which one gave out. -->
+<style>
+  body { font: 13px monospace; margin: 12px }
+  .fail { color: #b00; font-weight: bold }
+  canvas { border: 1px solid #999; margin-right: 8px; vertical-align: top }
+  #svghost { border: 1px solid #999; display: inline-block }
+</style>
+<h1>SVG &rarr; canvas</h1>
+<div id="out">running...</div>
+<p>
+  <canvas id="cv" width="120" height="120"></canvas>
+  <canvas id="cv2" width="120" height="120"></canvas>
+  <span id="svghost"></span>
+  <img id="direct" width="120" height="120" alt="">
+</p>
+<script>
+var out = document.getElementById('out');
+var fails = 0;
+
+function ok(name, cond, got) {
+  var d = document.createElement('div');
+
+  d.className = cond ? 'pass' : 'fail';
+  d.textContent = (cond ? 'PASS ' : 'FAIL ') + name +
+                  (cond ? '' : '  ' + got);
+  out.appendChild(d);
+  console.log('SVGCV ' + d.textContent);
+  if (!cond) { fails++; }
+}
+
+function note(what) {
+  var d = document.createElement('div');
+
+  d.textContent = '     ' + what;
+  out.appendChild(d);
+  console.log('SVGCV ' + what);
+}
+
+var NS = 'http://www.w3.org/2000/svg';
+
+/* The same shapes qr-code-styling emits: a background rect and a grid of
+ * small rects, all built through createElementNS. */
+function buildSvg() {
+  var svg = document.createElementNS(NS, 'svg');
+  var bg = document.createElementNS(NS, 'rect');
+  var x, y, r;
+
+  svg.setAttribute('xmlns', NS);
+  svg.setAttribute('width', '120');
+  svg.setAttribute('height', '120');
+  svg.setAttribute('viewBox', '0 0 120 120');
+
+  bg.setAttribute('x', '0');
+  bg.setAttribute('y', '0');
+  bg.setAttribute('width', '120');
+  bg.setAttribute('height', '120');
+  bg.setAttribute('fill', '#ffffff');
+  svg.appendChild(bg);
+
+  for (y = 0; y < 12; y++) {
+    for (x = 0; x < 12; x++) {
+      if (((x * 5 + y * 7) % 3) !== 0) { continue; }
+      r = document.createElementNS(NS, 'rect');
+      r.setAttribute('x', String(x * 10));
+      r.setAttribute('y', String(y * 10));
+      r.setAttribute('width', '10');
+      r.setAttribute('height', '10');
+      r.setAttribute('fill', '#000000');
+      svg.appendChild(r);
+    }
+  }
+  return svg;
+}
+
+function inkOf(canvas) {
+  var ctx = canvas.getContext('2d');
+  var d, i, dark = 0;
+
+  try {
+    d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  } catch (e) {
+    return -1;
+  }
+  /* OPAQUE dark only: an untouched canvas is transparent black, and
+   * counting that as ink is how this fixture first passed against a canvas
+   * with nothing on it at all. */
+  for (i = 0; i < d.length; i += 4) {
+    if (d[i + 3] > 200 && d[i] < 100 && d[i + 1] < 100 && d[i + 2] < 100) {
+      dark++;
+    }
+  }
+  return dark;
+}
+
+function finish() {
+  out.insertBefore(document.createTextNode(
+    fails ? (fails + ' FAILED') : 'ALL PASS'), out.firstChild);
+  console.log('SVGCV ' + (fails ? (fails + ' FAILED') : 'ALL PASS'));
+}
+
+window.onload = function () {
+  var svg = buildSvg();
+  var text, b64, url, urlEnc, img, img2, done = 0;
+
+  /* Show the SVG itself, so a serialisation problem can be told from a
+   * rendering one. */
+  document.getElementById('svghost').appendChild(svg.cloneNode(true));
+
+  ok('XMLSerializer exists', typeof XMLSerializer === 'function',
+     typeof XMLSerializer);
+  if (typeof XMLSerializer !== 'function') { finish(); return; }
+
+  try {
+    text = new XMLSerializer().serializeToString(svg);
+  } catch (e) {
+    ok('serializeToString', false, String(e));
+    finish();
+    return;
+  }
+
+  ok('serializeToString returns markup',
+     typeof text === 'string' && text.length > 100, String(text).length);
+  note('head: ' + String(text).slice(0, 80));
+  ok('the markup names the svg element',
+     /<svg[\s>]/.test(text), 'no <svg> in it');
+  ok('the rects survived', (text.match(/<rect/g) || []).length > 10,
+     (text.match(/<rect/g) || []).length + ' rects');
+  ok('a namespace is declared',
+     text.indexOf('http://www.w3.org/2000/svg') >= 0, 'no xmlns');
+
+  try {
+    b64 = btoa(text);
+  } catch (e) {
+    ok('btoa of the markup', false, String(e));
+    finish();
+    return;
+  }
+  ok('btoa of the markup', b64.length > 100, b64.length);
+
+  url = 'data:image/svg+xml;base64,' + b64;
+  urlEnc = 'data:image/svg+xml,' + encodeURIComponent(text);
+
+  /* The direct <img> path, for comparison -- but of a DIFFERENT picture.
+   * Displaying the same one first warms the content's raster cache, and the
+   * canvas would then be reading a bitmap it did not have to make: the case
+   * that matters (web.telegram.org/k) never shows its QR as an <img>. */
+  document.getElementById('direct').src = 'data:image/svg+xml;base64,' + btoa(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">' +
+    '<circle cx="60" cy="60" r="50" fill="#0a0"/></svg>');
+
+  function step() {
+    if (++done === 2) { finish(); }
+  }
+
+  img = new Image();
+  img.onload = function () {
+    ok('Image(data:image/svg+xml;base64) loads', true, '');
+    note('natural size ' + img.naturalWidth + 'x' + img.naturalHeight);
+    try {
+      document.getElementById('cv').getContext('2d').drawImage(img, 0, 0);
+    } catch (e) {
+      ok('drawImage of the SVG', false, String(e));
+      step();
+      return;
+    }
+    var ink = inkOf(document.getElementById('cv'));
+    ok('the canvas has the QR on it', ink > 500, ink + ' dark pixels');
+    step();
+  };
+  img.onerror = function () {
+    ok('Image(data:image/svg+xml;base64) loads', false, 'error event');
+    step();
+  };
+  img.src = url;
+
+  img2 = new Image();
+  img2.onload = function () {
+    try {
+      document.getElementById('cv2').getContext('2d').drawImage(img2, 0, 0);
+    } catch (e) {
+      ok('drawImage of the percent-encoded SVG', false, String(e));
+      step();
+      return;
+    }
+    var ink = inkOf(document.getElementById('cv2'));
+    ok('percent-encoded data: URL also draws', ink > 500,
+       ink + ' dark pixels');
+    step();
+  };
+  img2.onerror = function () {
+    ok('percent-encoded data: URL also draws', false, 'error event');
+    step();
+  };
+  img2.src = urlEnc;
+
+  setTimeout(function () {
+    if (done < 2) {
+      ok('both images settled', false, 'only ' + done + ' of 2 in 20s');
+      finish();
+      done = 99;
+    }
+  }, 20000);
+};
+</script>

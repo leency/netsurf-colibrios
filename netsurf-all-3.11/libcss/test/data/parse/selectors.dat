@@ -590,5 +590,6 @@ E:not(:first-line) {}
 E:not(:not(bar)) {}
 #errors
 #expected
+| 1 E:not(:not(bar))
 #reset
 

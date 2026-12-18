@@ -17,7 +17,7 @@
 css_error css__cascade_height(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
-	return css__cascade_length_auto(opv, style, state, set_height);
+	return css__cascade_length_intrinsic(opv, style, state, set_height);
 }
 
 css_error css__set_height_from_hint(const css_hint *hint,

@@ -1,0 +1,92 @@
+<html><head><meta charset="utf-8"><title>canvas bench</title></head>
+<body style="margin:0;background:#000;color:#0f0;font:14px monospace">
+<div id="out" style="position:absolute;left:8px;top:8px;z-index:9;white-space:pre"></div>
+<canvas id="c"></canvas>
+<script>
+/* Разделяет время кадра на три части, повторяя нагрузку Bublick.html:
+   A: только JS-математика (canvas не трогаем)
+   B: JS + построение пути, но БЕЗ fill()  -> не создаётся dirty/redraw
+   C: полный кадр (как в демке)
+   C-B = стоимость растеризации + redraw-запросов
+   B-A = стоимость вызовов биндингов moveTo/lineTo
+*/
+var canvas = document.getElementById('c'), ctx = canvas.getContext('2d'), out = document.getElementById('out');
+var W = canvas.width = window.innerWidth, H = canvas.height = window.innerHeight;
+var cx = W/2, cy = H/2, fov = Math.min(W,H)*1.1;
+var R = H/4.85, r0 = R/2.45;
+var TS = Math.max(16, Math.floor(H/10)), US = Math.max(8, Math.floor(H/15)), WC = Math.max(3, Math.floor(H/100));
+var stride = US+1, NV = (TS+1)*stride;
+var vx = new Float64Array(NV), vy = new Float64Array(NV), vz = new Float64Array(NV);
+var aX = 0.6, aY = 0.5, tS = 0;
+var NQ = TS*US;
+var fz = new Float64Array(NQ), fi = new Int32Array(NQ);
+
+function geom() {
+  var cY = Math.cos(aY), sY = Math.sin(aY), cX = Math.cos(aX), sX = Math.sin(aX), cam = 500, k = 0;
+  for (var i = 0; i <= TS; i++) {
+    var u = (i/TS)*Math.PI*2;
+    var rr = r0 + Math.sin(u*WC+tS)*(r0*0.44) + Math.cos(u*WC*2-tS*1.5)*(r0*0.17);
+    var sw = Math.sin(u*3-tS*1.2)*(R*0.25), cu = Math.cos(u), su = Math.sin(u);
+    for (var j = 0; j <= US; j++) {
+      var v = (j/US)*Math.PI*2, cv = Math.cos(v), sv = Math.sin(v);
+      var x = (R+rr*cv)*cu, y = rr*sv+sw, z = (R+rr*cv)*su;
+      var x1 = x*cY - z*sY, z1 = x*sY + z*cY;
+      var y2 = y*cX - z1*sX, z2 = y*sX + z1*cX;
+      var f = fov/(z2+cam);
+      vx[k] = cx + x1*f; vy[k] = cy + y2*f; vz[k] = z2; k++;
+    }
+  }
+  for (var q = 0, i2 = 0; i2 < TS; i2++)
+    for (var j2 = 0; j2 < US; j2++, q++) {
+      var a = i2*stride+j2;
+      fi[q] = a;
+      fz[q] = (vz[a] + vz[a+stride] + vz[a+stride+1] + vz[a+1])*0.25;
+    }
+  aX += 0.01; aY += 0.02; tS += 0.1;
+}
+
+function frame(mode) {
+  geom();
+  if (mode === 0) return;
+  ctx.fillStyle = "#0a0a0a"; ctx.fillRect(0,0,W,H);   // режим 1 = только очистка
+  if (mode === 1) return;
+  for (var q = 0; q < NQ; q++) {
+    var a = fi[q];
+    ctx.beginPath();
+    ctx.moveTo(vx[a], vy[a]);
+    ctx.lineTo(vx[a+stride], vy[a+stride]);
+    ctx.lineTo(vx[a+stride+1], vy[a+stride+1]);
+    ctx.lineTo(vx[a+1], vy[a+1]);
+    ctx.closePath();
+    if (mode === 3) { ctx.fillStyle = "#3080c0"; ctx.fill(); }
+  }
+}
+
+var modes = ["A: только JS-математика", "B: + очистка экрана", "C: + путь, без fill()", "D: полный кадр"];
+var m = 0, n = 0, N = 3, t0 = 0, res = [];
+function show() {
+  var s = "quads/кадр: " + NQ + "  canvas: " + W + "x" + H + "\n";
+  for (var i = 0; i < res.length; i++) s += modes[i] + ": " + res[i].toFixed(0) + " мс/кадр  (" + (1000/res[i]).toFixed(2) + " FPS)\n";
+  if (res.length === 4) {
+    s += "\nJS-математика: " + res[0].toFixed(0) + " мс\n";
+    s += "очистка экрана: " + (res[1]-res[0]).toFixed(0) + " мс\n";
+    s += "вызовы moveTo/lineTo: " + (res[2]-res[1]).toFixed(0) + " мс\n";
+    s += "заливка квадов + redraw: " + (res[3]-res[2]).toFixed(0) + " мс\n";
+  }
+  out.textContent = s;
+}
+function step() {
+  if (n === 0) { t0 = Date.now(); }
+  frame(m);
+  n++;
+  if (n >= N) {
+    res.push((Date.now()-t0)/N);
+    show(); m++; n = 0;
+    if (m >= 4) return;
+  }
+  setTimeout(step, 0);
+}
+out.textContent = "измеряю...";
+setTimeout(step, 200);
+</script>
+</body></html>

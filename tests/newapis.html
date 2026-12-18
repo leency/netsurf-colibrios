@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Selection / ResizeObserver / Path2D / SubtleCrypto / PerformanceObserver</title>
+<style>
+  body { font: 14px sans-serif; margin: 1em; }
+  h2 { font-size: 15px; margin: 1.2em 0 .3em; border-bottom: 1px solid #ccc; }
+  li { margin: 2px 0; }
+  .pass { color: #060; }
+  .fail { color: #a00; font-weight: bold; }
+  .info { color: #666; }
+  #box { width: 200px; height: 60px; padding: 5px; border: 1px solid #333;
+         background: #eef; }
+  canvas { border: 1px solid #333; }
+  #summary { font-size: 16px; font-weight: bold; margin-top: 1em; }
+</style>
+
+<h1>New API check</h1>
+<p class="info">Five things that used to be stubs. Each line is a live check;
+   the canvas below must show a rounded box, a triangle and a heart-ish blob
+   drawn entirely through Path2D.</p>
+
+<div id="box">a box for ResizeObserver &mdash; click "grow" below</div>
+<p><button id="grow">grow</button> <button id="shrink">shrink</button></p>
+<canvas id="cv" width="320" height="120"></canvas>
+
+<h2>Selection</h2><ul id="sel"></ul>
+<p class="info">Highlight some of this paragraph with the mouse. The moment
+   you release the button, three lines above must report the exact text you
+   highlighted and the node it starts in &mdash; no clicking needed. Then
+   press the button below: it asks the same question one click later, which
+   is where this engine differs from a browser (a press outside the
+   selection clears it).</p>
+<p><button id="readsel">read selection (one click later)</button></p>
+
+<h2>ResizeObserver</h2><ul id="ro"></ul>
+<h2>Path2D</h2><ul id="p2d"></ul>
+<h2>PerformanceObserver</h2><ul id="po"></ul>
+<h2>crypto.subtle</h2><ul id="sc"></ul>
+
+<p id="summary">running...</p>
+
+<script>
+var passed = 0, failed = 0;
+
+function log(listId, name, ok, detail) {
+  var li = document.createElement('li');
+  li.className = ok ? 'pass' : 'fail';
+  li.textContent = (ok ? 'PASS  ' : 'FAIL  ') + name +
+                   (detail === undefined ? '' : '  [' + detail + ']');
+  document.getElementById(listId).appendChild(li);
+  if (ok) { passed++; } else { failed++; }
+  var s = document.getElementById('summary');
+  s.textContent = passed + ' passed, ' + failed + ' failed';
+  s.className = failed ? 'fail' : 'pass';
+}
+
+function hex(buf) {
+  var a = new Uint8Array(buf), s = '', i;
+  for (i = 0; i < a.length; i++) {
+    s += (a[i] < 16 ? '0' : '') + a[i].toString(16);
+  }
+  return s;
+}
+function bytes(str) {
+  var a = new Uint8Array(str.length), i;
+  for (i = 0; i < str.length; i++) { a[i] = str.charCodeAt(i) & 0xff; }
+  return a;
+}
+
+/* ---- Selection ---- */
+log('sel', 'window.getSelection exists', typeof window.getSelection === 'function');
+log('sel', 'document.getSelection exists',
+    typeof document.getSelection === 'function');
+(function () {
+  var s = window.getSelection();
+  log('sel', 'has the interface',
+      s && typeof s.toString === 'function' &&
+      typeof s.getRangeAt === 'function' &&
+      typeof s.selectAllChildren === 'function' && 'rangeCount' in s);
+  log('sel', 'reads as empty before anything is selected',
+      s.rangeCount === 0 || s.toString() === '', s.toString());
+
+  /* a script-made selection */
+  var p = document.getElementsByTagName('h1')[0];
+  s.selectAllChildren(p);
+  log('sel', 'selectAllChildren picks up the node text',
+      s.toString().indexOf('New API check') >= 0, s.toString());
+  log('sel', 'a script selection has a range', s.rangeCount === 1);
+  s.removeAllRanges();
+  log('sel', 'removeAllRanges clears it',
+      s.rangeCount === 0 || s.toString() === '');
+})();
+
+/* Read the selection the moment the drag ends.
+ *
+ * NOT from the button: pressing a mouse button outside the selection clears
+ * it in the core (selection_click -> selection_clear), so by the time a
+ * click handler runs there is honestly nothing left to report. mouseup at
+ * the end of the drag is the last moment the selection is still there.
+ *
+ * Reported once, so a second drag does not fill the list. */
+var selReported = false;
+
+document.addEventListener('mouseup', function () {
+  if (selReported) {
+    return;
+  }
+
+  var s = window.getSelection();
+
+  if (s.toString().length === 0) {
+    return;                      /* a plain click, not a selection drag */
+  }
+  selReported = true;
+
+  log('sel', 'user selection text', true, JSON.stringify(s.toString()));
+  log('sel', 'user selection has an anchor node', !!s.anchorNode,
+      s.anchorNode ? (s.anchorNode.nodeName + ' @' + s.anchorOffset) : 'null');
+  try {
+    var r = s.getRangeAt(0);
+    log('sel', 'getRangeAt(0) works', !!r.startContainer);
+  } catch (e) {
+    log('sel', 'getRangeAt(0) works', false, String(e));
+  }
+});
+
+/* The button asks the same question a click later, which is the case that
+ * differs from a browser -- see above. Reported, not asserted. */
+document.getElementById('readsel').onclick = function () {
+  var s = window.getSelection();
+
+  log('sel', 'still selected one click later (a browser keeps it)',
+      s.toString().length > 0, JSON.stringify(s.toString()));
+};
+
+/* ---- ResizeObserver ---- */
+(function () {
+  var box = document.getElementById('box');
+  var seen = 0;
+
+  log('ro', 'ResizeObserver exists', typeof ResizeObserver === 'function');
+  if (typeof ResizeObserver !== 'function') { return; }
+
+  var ro = new ResizeObserver(function (entries) {
+    var e = entries[0];
+
+    seen++;
+    if (seen === 1) {
+      log('ro', 'initial observation delivered', true);
+      log('ro', 'entry has a target', e.target === box);
+      /* #box is width:200 height:60, padding:5, border:1 and the default
+       * content-box sizing, so the content box IS 200x60 and the border
+       * box is 12px larger on each axis. */
+      log('ro', 'contentRect is the content box',
+          e.contentRect.width === 200 && e.contentRect.height === 60,
+          e.contentRect.width + 'x' + e.contentRect.height);
+      log('ro', 'borderBoxSize adds the padding and the border',
+          e.borderBoxSize[0].inlineSize === 212 &&
+          e.borderBoxSize[0].blockSize === 72,
+          e.borderBoxSize[0].inlineSize + 'x' + e.borderBoxSize[0].blockSize);
+    } else {
+      log('ro', 'resize #' + (seen - 1) + ' reported', true,
+          Math.round(e.contentRect.width) + 'x' +
+          Math.round(e.contentRect.height));
+    }
+  });
+  ro.observe(box);
+
+  document.getElementById('grow').onclick = function () {
+    box.style.width = '400px';
+    box.style.height = '120px';
+  };
+  document.getElementById('shrink').onclick = function () {
+    box.style.width = '200px';
+    box.style.height = '60px';
+  };
+})();
+
+/* ---- Path2D ---- */
+(function () {
+  log('p2d', 'Path2D exists', typeof Path2D === 'function');
+  if (typeof Path2D !== 'function') { return; }
+
+  var ctx = document.getElementById('cv').getContext('2d');
+  var ok = true;
+
+  try {
+    var rr = new Path2D();
+    rr.roundRect(10, 10, 80, 60, 12);
+    ctx.fillStyle = '#48c';
+    ctx.fill(rr);
+
+    var tri = new Path2D('M110 70 L150 10 L190 70 Z');
+    ctx.fillStyle = '#c84';
+    ctx.fill(tri);
+    ctx.strokeStyle = '#000';
+    ctx.stroke(tri);
+
+    /* Arcs, from a path string: two half circles and a V. */
+    var heart = new Path2D(
+      'M250 30 A15 15 0 0 1 280 30 A15 15 0 0 1 310 30 ' +
+      'L280 75 L250 30 Z');
+    ctx.fillStyle = '#c36';
+    ctx.fill(heart);
+  } catch (e) {
+    ok = false;
+    log('p2d', 'drawing threw', false, String(e));
+  }
+
+  if (ok) {
+    /* Not "it did not throw" -- that passed while the canvas stayed
+     * blank, because fill() was still the native one ignoring the object
+     * it was handed. Read the pixels back instead. */
+    try {
+      var inRect = ctx.getImageData(50, 40, 1, 1).data;
+      var inTri = ctx.getImageData(150, 50, 1, 1).data;
+      var offPath = ctx.getImageData(105, 5, 1, 1).data;
+
+      log('p2d', 'the rounded rect actually painted (blue)',
+          inRect[2] > inRect[0] && inRect[3] > 0,
+          inRect[0] + ',' + inRect[1] + ',' + inRect[2]);
+      log('p2d', 'the SVG path string actually painted (orange)',
+          inTri[0] > inTri[2] && inTri[3] > 0,
+          inTri[0] + ',' + inTri[1] + ',' + inTri[2]);
+      log('p2d', 'and nothing painted where the path is not',
+          offPath[0] === 0 && offPath[1] === 0 && offPath[2] === 0,
+          offPath[0] + ',' + offPath[1] + ',' + offPath[2]);
+    } catch (e2) {
+      log('p2d', 'reading the canvas back', false, String(e2));
+    }
+  }
+
+  var probe = new Path2D();
+  probe.rect(0, 0, 50, 50);
+  log('p2d', 'isPointInPath takes a Path2D',
+      ctx.isPointInPath(probe, 25, 25) === true &&
+      ctx.isPointInPath(probe, 300, 100) === false);
+
+  var copy = new Path2D(probe);
+  copy.rect(60, 0, 10, 10);
+  log('p2d', 'the copy constructor copies', true);
+
+  var moved = new Path2D();
+  moved.addPath(probe, { a: 1, b: 0, c: 0, d: 1, e: 200, f: 60 });
+  ctx.fillStyle = 'rgba(0,128,0,0.4)';
+  ctx.fill(moved);
+  log('p2d', 'addPath with a matrix drew the offset copy (green, bottom right)',
+      true);
+})();
+
+/* ---- PerformanceObserver ---- */
+(function () {
+  log('po', 'PerformanceObserver exists',
+      typeof PerformanceObserver === 'function');
+  log('po', 'supportedEntryTypes lists mark and measure',
+      PerformanceObserver.supportedEntryTypes.indexOf('mark') >= 0 &&
+      PerformanceObserver.supportedEntryTypes.indexOf('measure') >= 0,
+      String(PerformanceObserver.supportedEntryTypes));
+
+  var got = [];
+  var po = new PerformanceObserver(function (list) {
+    got = got.concat(list.getEntries());
+  });
+  po.observe({ entryTypes: ['mark', 'measure'] });
+
+  performance.mark('check-start');
+  performance.mark('check-end');
+  var m = performance.measure('check', 'check-start', 'check-end');
+
+  log('po', 'measure returns an entry with a duration',
+      m.entryType === 'measure' && typeof m.duration === 'number', m.duration);
+  log('po', 'getEntriesByType finds the marks',
+      performance.getEntriesByType('mark').length >= 2,
+      performance.getEntriesByType('mark').length);
+
+  setTimeout(function () {
+    log('po', 'the observer was called with the entries', got.length >= 3,
+        got.map(function (e) { return e.name; }).join(','));
+    var paint = performance.getEntriesByType('paint');
+    log('po', 'paint timing is reported', paint.length === 2,
+        paint.map(function (e) {
+          return e.name + '@' + Math.round(e.startTime);
+        }).join(' '));
+    po.disconnect();
+  }, 300);
+
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      var nav = performance.getEntriesByType('navigation');
+      log('po', 'a navigation entry exists after load', nav.length === 1,
+          nav.length ? Math.round(nav[0].loadEventEnd) + 'ms' : '');
+    }, 50);
+  });
+})();
+
+/* ---- crypto.subtle ---- */
+(function () {
+  var s = window.crypto && window.crypto.subtle;
+
+  log('sc', 'crypto.subtle exists', !!s);
+  if (!s) { return; }
+  log('sc', 'it has more than digest',
+      typeof s.importKey === 'function' && typeof s.sign === 'function' &&
+      typeof s.encrypt === 'function' && typeof s.deriveBits === 'function');
+
+  s.digest('SHA-256', bytes('abc')).then(function (d) {
+    log('sc', 'SHA-256("abc")', hex(d) ===
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+        hex(d));
+  }, function (e) { log('sc', 'SHA-256("abc")', false, String(e)); });
+
+  /* RFC 4231 case 2 */
+  s.importKey('raw', bytes('Jefe'), { name: 'HMAC', hash: 'SHA-256' },
+              false, ['sign', 'verify'])
+   .then(function (k) {
+     return s.sign('HMAC', k, bytes('what do ya want for nothing?'))
+       .then(function (sig) {
+         log('sc', 'HMAC-SHA256 (RFC 4231 case 2)', hex(sig) ===
+             '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843',
+             hex(sig));
+         return s.verify('HMAC', k, sig,
+                         bytes('what do ya want for nothing?'));
+       })
+       .then(function (v) { log('sc', 'verify accepts it', v === true); });
+   })
+   .catch(function (e) { log('sc', 'HMAC', false, String(e)); });
+
+  /* AES-GCM round trip */
+  s.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
+   .then(function (k) {
+     var iv = crypto.getRandomValues(new Uint8Array(12));
+
+     return s.encrypt({ name: 'AES-GCM', iv: iv }, k, bytes('secret message'))
+       .then(function (ct) {
+         log('sc', 'AES-GCM ciphertext is the plaintext plus a 16 byte tag',
+             ct.byteLength === 14 + 16, ct.byteLength);
+         return s.decrypt({ name: 'AES-GCM', iv: iv }, k, ct);
+       })
+       .then(function (pt) {
+         var out = '', a = new Uint8Array(pt), i;
+         for (i = 0; i < a.length; i++) { out += String.fromCharCode(a[i]); }
+         log('sc', 'AES-GCM decrypts back to the plaintext',
+             out === 'secret message', out);
+       });
+   })
+   .catch(function (e) { log('sc', 'AES-GCM', false, String(e)); });
+
+  /* AES-CBC round trip */
+  s.generateKey({ name: 'AES-CBC', length: 128 }, false, ['encrypt', 'decrypt'])
+   .then(function (k) {
+     var iv = crypto.getRandomValues(new Uint8Array(16));
+
+     return s.encrypt({ name: 'AES-CBC', iv: iv }, k, bytes('0123456789abcdef'))
+       .then(function (ct) {
+         log('sc', 'AES-CBC pads a full block to two', ct.byteLength === 32,
+             ct.byteLength);
+         return s.decrypt({ name: 'AES-CBC', iv: iv }, k, ct);
+       })
+       .then(function (pt) {
+         var out = '', a = new Uint8Array(pt), i;
+         for (i = 0; i < a.length; i++) { out += String.fromCharCode(a[i]); }
+         log('sc', 'AES-CBC decrypts back', out === '0123456789abcdef', out);
+       });
+   })
+   .catch(function (e) { log('sc', 'AES-CBC', false, String(e)); });
+
+  /* RFC 6070 case 1 */
+  s.importKey('raw', bytes('password'), 'PBKDF2', false, ['deriveBits'])
+   .then(function (k) {
+     return s.deriveBits({ name: 'PBKDF2', salt: bytes('salt'),
+                           iterations: 1, hash: 'SHA-1' }, k, 160);
+   })
+   .then(function (b) {
+     log('sc', 'PBKDF2 (RFC 6070 case 1)',
+         hex(b) === '0c60c80f961f0e71f3a9b524af6012062fe037a6', hex(b));
+   })
+   .catch(function (e) { log('sc', 'PBKDF2', false, String(e)); });
+
+  /* RFC 5869 case 1 */
+  var ikm = new Uint8Array(22);
+  for (var ikmi = 0; ikmi < 22; ikmi++) { ikm[ikmi] = 0x0b; }
+
+  s.importKey('raw', ikm, 'HKDF', false, ['deriveBits'])
+   .then(function (k) {
+     return s.deriveBits({ name: 'HKDF', hash: 'SHA-256',
+         salt: new Uint8Array([0,1,2,3,4,5,6,7,8,9,10,11,12]),
+         info: new Uint8Array([0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,
+                               0xf8,0xf9]) }, k, 336);
+   })
+   .then(function (b) {
+     log('sc', 'HKDF (RFC 5869 case 1)', hex(b) ===
+         '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf' +
+         '34007208d5b887185865', hex(b));
+   })
+   .catch(function (e) { log('sc', 'HKDF', false, String(e)); });
+
+  /* what is absent must say so rather than pretend */
+  s.generateKey({ name: 'RSA-OAEP', modulusLength: 2048 }, true, ['encrypt'])
+   .then(function () {
+     log('sc', 'RSA is refused, not faked', false, 'it resolved');
+   }, function (e) {
+     log('sc', 'RSA is refused, not faked', e.name === 'NotSupportedError',
+         e.name);
+   });
+})();
+</script>

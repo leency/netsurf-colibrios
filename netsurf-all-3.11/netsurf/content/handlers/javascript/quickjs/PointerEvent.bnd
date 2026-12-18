@@ -1,0 +1,120 @@
+/* PointerEvent binding for browser using duktape and libdom
+ *
+ * Copyright 2026 The NetSurf Browser Project
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * A PointerEvent is a MouseEvent plus a description of the device that
+ * produced it. There is exactly one device here -- the mouse the front end
+ * reports -- so every one of those extra attributes has a single correct
+ * answer, and the whole interface is the MouseEvent payload libdom already
+ * carries with the constants below layered on top.
+ *
+ * The point of it is not the attributes. It is that a page which registers
+ * only pointerdown/pointermove/pointerup, which is what every current
+ * component library emits, gets its handlers called at all.
+ */
+
+init PointerEvent (struct dom_mouse_event *evt::mouse_event);
+
+/* One device, so one pointer, and it is the primary one. The spec reserves
+ * no particular id for the mouse beyond requiring it be stable; 1 is what
+ * every engine uses. */
+getter PointerEvent::pointerId ()
+%{
+	return JS_NewInt32(ctx, 1);
+%}
+
+getter PointerEvent::isPrimary ()
+%{
+	return JS_NewBool(ctx, true);
+%}
+
+getter PointerEvent::pointerType ()
+%{
+	return JS_NewStringLen(ctx, "mouse", 5);
+%}
+
+/* A mouse has no contact geometry; the spec fixes width and height at 1. */
+getter PointerEvent::width ()
+%{
+	return JS_NewFloat64(ctx, 1.0);
+%}
+
+getter PointerEvent::height ()
+%{
+	return JS_NewFloat64(ctx, 1.0);
+%}
+
+/* pressure for a non-pressure-sensitive device: 0.5 while a button is down,
+ * 0 otherwise. Scripts that fade or scale by pressure rely on the 0.5, and
+ * scripts that test `pressure > 0` use it as "is the button held". */
+getter PointerEvent::pressure ()
+%{
+	dom_exception err;
+	unsigned short buttons;
+
+	err = dom_mouse_event_get_buttons(priv->parent.parent.parent.evt,
+			&buttons);
+	if (err != DOM_NO_ERR) {
+		buttons = 0;
+	}
+
+	return JS_NewFloat64(ctx, buttons != 0 ? 0.5 : 0.0);
+%}
+
+getter PointerEvent::tangentialPressure ()
+%{
+	return JS_NewFloat64(ctx, 0.0);
+%}
+
+getter PointerEvent::tiltX ()
+%{
+	return JS_NewInt32(ctx, 0);
+%}
+
+getter PointerEvent::tiltY ()
+%{
+	return JS_NewInt32(ctx, 0);
+%}
+
+getter PointerEvent::twist ()
+%{
+	return JS_NewInt32(ctx, 0);
+%}
+
+/* Zero tilt, expressed as the spherical pair: straight down at the surface. */
+getter PointerEvent::altitudeAngle ()
+%{
+	(void) priv;
+	return JS_NewFloat64(ctx, 1.5707963267948966); /* pi/2 */
+%}
+
+getter PointerEvent::azimuthAngle ()
+%{
+	return JS_NewFloat64(ctx, 0.0);
+%}
+
+/* Nothing is coalesced: the front end delivers one move per event, so the
+ * only member of the coalesced set is this event itself. A script that draws
+ * from getCoalescedEvents() and falls back to the event only when the array
+ * is empty would otherwise drop every sample. */
+method PointerEvent::getCoalescedEvents ()
+%{
+	JSValue arr = JS_NewArray(ctx);
+
+	(void) priv;
+	if (!JS_IsException(arr)) {
+		JS_SetPropertyUint32(ctx, arr, 0, JS_DupValue(ctx, this_val));
+	}
+	return arr;
+%}
+
+method PointerEvent::getPredictedEvents ()
+%{
+	(void) priv;
+	return JS_NewArray(ctx);
+%}

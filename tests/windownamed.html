@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>named access on the window object</title>
+<!--
+  HTML's "named properties object": an element's id is a property of window,
+  so `<div id=out>` makes a bare `out` resolve to that element. eBay's header
+  (tests/ebayhdr.html) writes its entire report that way -- `out.textContent =
+  ...` -- so without this the whole load handler died on a ReferenceError at
+  its first statement and the page reported nothing at all.
+
+  The spec keeps these on a WindowProperties object between Window.prototype
+  and EventTarget.prototype; the checks below are about what that position
+  means as much as about the lookup itself. Anything the window really has
+  must still win, and a plain assignment must still create an ordinary global
+  rather than being swallowed by the lookup.
+-->
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+li { font-family: monospace; }
+.pass { color: #060; } .fail { color: #b00; font-weight: bold; }
+#verdict { font: bold 15px sans-serif; margin: 8px 0; }
+form { display: none; }
+</style>
+
+<h1>window named access</h1>
+<div id="verdict">running...</div>
+<ul id="out"></ul>
+
+<div id="target">by id</div>
+<div id="dashed-id">id with a dash</div>
+<form name="myform"><input name="field"></form>
+<img name="myimg" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+<span name="notnamed">a span's name is NOT exposed</span>
+
+<script>
+var pass = 0, fail = 0;
+
+function ok(name, cond, detail) {
+	var li = document.createElement('li');
+	li.className = cond ? 'pass' : 'fail';
+	li.textContent = (cond ? 'PASS ' : 'FAIL ') + name +
+			 (detail === undefined ? '' : ' -- ' + detail);
+	document.getElementById('out').appendChild(li);
+	if (cond) { pass++; } else { fail++; }
+}
+
+window.addEventListener('load', function () {
+	/* The idiom itself: a bare identifier resolving to the element. */
+	var byId = null, threw = null;
+	try {
+		byId = target;
+	} catch (e) {
+		threw = String(e);
+	}
+	ok('a bare id resolves to the element', threw === null && byId !== null &&
+		byId === document.getElementById('target'),
+		threw !== null ? threw : String(byId));
+
+	ok('window.<id> reads the same element',
+		window.target === document.getElementById('target'));
+
+	ok("'id' in window is true", ('target' in window) === true);
+
+	/* An id that is not a valid identifier is still a window property. */
+	ok('an id with a dash is reachable as a property',
+		window['dashed-id'] === document.getElementById('dashed-id'));
+
+	/* name= is exposed for the element types the spec lists... */
+	ok('a form is reachable by name',
+		window.myform === document.forms[0], String(window.myform));
+	ok('an img is reachable by name',
+		window.myimg === document.images[0], String(window.myimg));
+
+	/* ...and only those: a <span name=x> is not a named property. */
+	ok("a span's name is not exposed",
+		window.notnamed === undefined, String(window.notnamed));
+
+	/* Nothing real may be shadowed by the lookup. The document carries an
+	 * element with id="document" below, and window.document must still be
+	 * the document. */
+	ok('window.document is not shadowed by <div id=document>',
+		window.document === document && window.document.nodeType === 9);
+
+	/* A missing name still throws, or every typo becomes silent. */
+	var missing = 'not thrown';
+	try {
+		missing = nosuchelementanywhere;
+	} catch (e) {
+		missing = 'threw';
+	}
+	ok('an unknown identifier still throws ReferenceError',
+		missing === 'threw', String(missing));
+	ok("'nosuch' in window is false",
+		('nosuchelementanywhere' in window) === false);
+
+	/* A plain global assignment must land on the window as an ordinary own
+	 * property -- not be absorbed by the proxy target. The name collides
+	 * with an element on purpose. */
+	window.target = 42;
+	ok('an assignment shadows the element', window.target === 42,
+		String(window.target));
+	ok('the assignment is an own property of window',
+		Object.prototype.hasOwnProperty.call(window, 'target'));
+
+	/* The chain must still be the chain. */
+	ok('window is still an EventTarget',
+		typeof EventTarget !== 'function' ||
+		window instanceof EventTarget);
+	ok('window is still a Window',
+		typeof Window !== 'function' || window instanceof Window);
+
+	/* An element added after load is found too: the lookup is live, not a
+	 * snapshot taken while the polyfill ran. */
+	var late = document.createElement('div');
+	late.id = 'lateelement';
+	document.body.appendChild(late);
+	ok('an element added later is reachable', window.lateelement === late);
+
+	var v = document.getElementById('verdict');
+	v.textContent = fail === 0 ?
+		('PASS -- ' + pass + '/' + pass + ' checks') :
+		('FAIL -- ' + fail + ' of ' + (pass + fail) + ' checks failed');
+	v.className = fail === 0 ? 'pass' : 'fail';
+	document.title = (fail === 0 ? 'PASS' : 'FAIL') + ': window named access';
+}, false);
+</script>
+
+<div id="document">an element whose id collides with window.document</div>

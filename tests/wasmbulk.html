@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>wasm bulk memory</title>
+<h1>WebAssembly bulk memory</h1>
+<pre id="out">running...</pre>
+<script>
+/* The three modules from hosttools/wasmbulk.c, byte for byte.
+ *
+ * probe : google maps' own 76-byte feature probe -- DataCount section,
+ *         PASSIVE data segment, memory.init. Stock wasm3 refuses it with
+ *         "restricted opcode" and maps then gives up on its vector
+ *         renderer.
+ * copy  : proves memory.init really copies and data.drop really drops.
+ * mvp   : an ordinary active data segment, to show the old path still works.
+ */
+var PROBE = new Uint8Array([
+  0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,
+  1,0,5,3,1,0,1,7,7,1,3,109,101,109,2,0,
+  12,1,1,10,15,1,13,0,65,0,192,65,0,65,1,252,
+  8,0,0,11,11,4,1,1,1,120,0,16,4,110,97,109,
+  101,2,3,1,0,0,9,4,1,0,1,100
+]);
+var COPY = new Uint8Array([
+  0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,
+  2,1,0,5,3,1,0,1,7,13,2,3,109,101,109,2,
+  0,3,114,117,110,0,0,12,1,1,10,22,1,20,0,65,
+  7,65,0,65,1,252,8,0,0,252,9,0,65,7,45,0,
+  0,11,11,4,1,1,1,81
+]);
+var MVP = new Uint8Array([
+  0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,
+  2,1,0,5,3,1,0,1,7,13,2,3,109,101,109,2,
+  0,3,114,117,110,0,0,10,9,1,7,0,65,3,45,0,
+  0,11,11,7,1,0,65,3,11,1,65
+]);
+
+var lines = [];
+function say(s) {
+  lines.push(s);
+  document.getElementById('out').textContent = lines.join(String.fromCharCode(10));
+  console.log('WASMTEST ' + s);
+}
+
+function check(name, bytes, expect) {
+  return WebAssembly.instantiate(bytes, {}).then(function (r) {
+    var inst = r.instance || r;
+    if (expect === null) {
+      say(name + ': ok (compiled)');
+      return;
+    }
+    var got = inst.exports.run();
+    say(name + (got === expect ? ': ok got 0x' + got.toString(16)
+                               : ': FAIL got ' + got + ' want ' + expect));
+  }, function (e) {
+    say(name + ': FAIL ' + (e && e.message ? e.message : e));
+  });
+}
+
+check('mvp', MVP, 0x41)
+  .then(function () { return check('probe', PROBE, null); })
+  .then(function () { return check('copy', COPY, 0x51); })
+  .then(function () { say('done'); });
+</script>

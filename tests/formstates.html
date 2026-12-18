@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<!-- no script at all: every row is graded by its colour, green on the left
+     and black on the right -->
+<meta name="ns-sweep" content="visual">
+<title>Selectors 4 form and UI states</title>
+<!--
+  One row per pseudo-class. The rule paints the element that SHOULD match
+  green and the one that should NOT match red, so the correct rendering is
+  "left green, right black" all the way down -- any red is a false positive
+  and any black on the left is a false negative.
+
+  Expectations were read out of Chrome on this exact markup.
+-->
+<style>
+html, body { margin: 0; font: 14px/20px sans-serif; }
+table { border-collapse: collapse; }
+th { text-align: left; font-weight: bold; padding: 6px 10px 2px; }
+td { padding: 1px 10px; vertical-align: top; }
+td.sel { font-family: monospace; white-space: nowrap; }
+input, select, textarea { font: inherit; width: 90px; }
+.probe { color: #000; }
+
+/* --- the pseudo-classes under test --- */
+#anylink :any-link      { color: green; }
+#scope :scope           { color: green; }   /* only the root matches */
+#default :default       { color: green; }
+#indet :indeterminate   { color: green; }
+#ph :placeholder-shown  { color: green; }
+#req :required          { color: green; }
+#opt :optional          { color: green; }
+#ro :read-only          { color: green; }
+#rw :read-write         { color: green; }
+#valid :valid           { color: green; }
+#invalid :invalid       { color: green; }
+#inr :in-range          { color: green; }
+#outr :out-of-range     { color: green; }
+#open :open             { color: green; }
+#dir :dir(rtl)          { color: green; }
+
+/* Green means "matched"; anything that matched but should not is painted
+   over in red by the -bad rules below. */
+#anylink .bad:any-link, #default .bad:default, #indet .bad:indeterminate,
+#ph .bad:placeholder-shown, #req .bad:required, #opt .bad:optional,
+#rw .bad:read-write, #valid .bad:valid, #invalid .bad:invalid,
+#inr .bad:in-range, #outr .bad:out-of-range, #open .bad:open,
+#dir .bad:dir(rtl), #scope .bad:scope
+	{ color: red; font-weight: bold; }
+</style>
+
+<table>
+<tr><th>selector</th><th>should match (green)</th><th>should NOT match</th></tr>
+
+<tr id="anylink"><td class="sel">:any-link</td>
+  <td><a href="#x">href link</a></td>
+  <td><a class="bad">anchor, no href</a></td></tr>
+
+<tr id="scope"><td class="sel">:scope</td>
+  <td>&mdash; matches &lt;html&gt; only &mdash;</td>
+  <td><span class="bad">a span is not the root</span></td></tr>
+
+<tr id="default"><td class="sel">:default</td>
+  <td><input type="checkbox" checked> checked-by-markup</td>
+  <td><input type="checkbox" class="bad"> unchecked</td></tr>
+
+<tr id="indet"><td class="sel">:indeterminate</td>
+  <td><form><input type="radio" name="g1"><input type="radio" name="g1"> group with none checked</form></td>
+  <td><form><input type="radio" name="g2" checked class="bad"><input type="radio" name="g2" class="bad"> group with one checked</form></td></tr>
+
+<tr id="ph"><td class="sel">:placeholder-shown</td>
+  <td><input placeholder="type here"></td>
+  <td><input class="bad" placeholder="p" value="typed"><input class="bad"></td></tr>
+
+<tr id="req"><td class="sel">:required</td>
+  <td><input required><textarea required></textarea></td>
+  <td><input class="bad"><input type="hidden" class="bad" required></td></tr>
+
+<tr id="opt"><td class="sel">:optional</td>
+  <td><input><select><option>a</option></select></td>
+  <td><input class="bad" required></td></tr>
+
+<tr id="ro"><td class="sel">:read-only</td>
+  <td><input readonly value="ro"> and every plain element</td>
+  <td>&mdash;</td></tr>
+
+<tr id="rw"><td class="sel">:read-write</td>
+  <td><input value="rw"><textarea>rw</textarea></td>
+  <td><input class="bad" readonly value="ro"><input class="bad" disabled><span class="bad">plain span</span></td></tr>
+
+<tr id="valid"><td class="sel">:valid</td>
+  <td><input value="ok"><input type="email" value="a@b.co"></td>
+  <td><input class="bad" required><input class="bad" type="email" value="not an email"></td></tr>
+
+<tr id="invalid"><td class="sel">:invalid</td>
+  <td><input required><input type="email" value="nope"></td>
+  <td><input class="bad" value="ok"><input class="bad" type="email" value="a@b.co"></td></tr>
+
+<tr id="inr"><td class="sel">:in-range</td>
+  <td><input type="number" min="1" max="10" value="5"></td>
+  <td><input class="bad" type="number" min="1" max="10" value="99"><input class="bad" type="number" value="5"></td></tr>
+
+<tr id="outr"><td class="sel">:out-of-range</td>
+  <td><input type="number" min="1" max="10" value="99"></td>
+  <td><input class="bad" type="number" min="1" max="10" value="5"><input class="bad" type="number" value="99"></td></tr>
+
+<tr id="open"><td class="sel">:open</td>
+  <td><details open><summary>open details</summary>body</details></td>
+  <td><details class="bad"><summary>closed details</summary>body</details></td></tr>
+
+<tr id="dir"><td class="sel">:dir(rtl)</td>
+  <td><span dir="rtl">dir=rtl</span> <span dir="rtl"><span>inherited</span></span></td>
+  <td><span class="bad">no dir</span> <span dir="ltr" class="bad">dir=ltr</span></td></tr>
+</table>

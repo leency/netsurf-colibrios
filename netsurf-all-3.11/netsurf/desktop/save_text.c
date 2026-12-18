@@ -101,6 +101,30 @@ void save_as_text(struct hlcache_handle *c, char *path)
 }
 
 
+/* exported interface documented in desktop/save_text.h */
+char *save_text_from_box(struct box *box, size_t *length_out)
+{
+	struct save_text_state save = { NULL, 0, 0 };
+	save_text_whitespace before = WHITESPACE_NONE;
+	bool first = true;
+
+	if (length_out != NULL) {
+		*length_out = 0;
+	}
+	if (box == NULL) {
+		return NULL;
+	}
+
+	extract_text(box, &first, &before, &save);
+
+	if (length_out != NULL) {
+		*length_out = save.length;
+	}
+
+	return save.block;
+}
+
+
 /**
  * Decide what whitespace to place before the next bit of content-related text
  * that is saved. Any existing whitespace is overridden if the whitespace for

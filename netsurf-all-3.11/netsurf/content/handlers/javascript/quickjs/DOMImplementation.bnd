@@ -1,0 +1,107 @@
+/* DOMImplementation binding for browser using duktape and libdom
+ *
+ * Copyright 2020 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue DOMImplementation ()
+%{
+#include "utils/corestrings.h"
+%}
+
+method DOMImplemention::hasFeature ()
+%{
+	return JS_TRUE;
+%}
+
+method DOMImplementation::createDocumentType ()
+%{
+	const char *qname, *pub = NULL, *sys = NULL;
+	struct dom_document_type *doctype = NULL;
+	dom_exception exc = DOM_NO_ERR;
+	JSValue ret = JS_EXCEPTION;
+
+	(void) priv;
+	qname = JS_ToCString(ctx, argv[0]);
+	if (qname == NULL)
+		return JS_EXCEPTION;
+	pub = JS_ToCString(ctx, argv[1]);
+	if (pub == NULL)
+		goto out;
+	sys = JS_ToCString(ctx, argv[2]);
+	if (sys == NULL)
+		goto out;
+	exc = dom_implementation_create_document_type(qname, pub, sys,
+						      &doctype);
+	if (exc != DOM_NO_ERR) {
+		nsq_throw_dom(ctx, exc, "createDocumentType");
+		goto out;
+	}
+	ret = nsq_node_take(ctx, (struct dom_node *)doctype);
+out:
+	JS_FreeCString(ctx, sys);
+	JS_FreeCString(ctx, pub);
+	JS_FreeCString(ctx, qname);
+	return ret;
+%}
+
+method DOMImplementation::createDocument ()
+%{
+	const char *namespace = NULL, *qname = NULL;
+	struct dom_document_type *doctype = NULL;
+	struct dom_document *doc = NULL;
+	dom_exception exc;
+
+	(void) priv;
+	if (!nsq_is_nullish(argv[0])) {
+		namespace = JS_ToCString(ctx, argv[0]);
+		if (namespace == NULL)
+			return JS_EXCEPTION;
+	}
+	if (!nsq_is_nullish(argv[1])) {
+		qname = JS_ToCString(ctx, argv[1]);
+		if (qname == NULL) {
+			JS_FreeCString(ctx, namespace);
+			return JS_EXCEPTION;
+		}
+	}
+	if (nsq_is(argv[2], NSQ_CLASS_DOCUMENT_TYPE)) {
+		doctype = (struct dom_document_type *)nsq_to_node(argv[2]);
+	}
+	exc = dom_implementation_create_document(DOM_IMPLEMENTATION_HTML,
+		(namespace != NULL && *namespace != '\0') ? namespace : NULL,
+		(qname != NULL && *qname != '\0') ? qname : NULL,
+		doctype, NULL, NULL, &doc);
+	JS_FreeCString(ctx, qname);
+	JS_FreeCString(ctx, namespace);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "createDocument");
+	}
+	return nsq_node_take(ctx, (struct dom_node *)doc);
+%}
+
+method DOMImplementation::createHTMLDocument ()
+%{
+	struct dom_document *doc = NULL;
+	dom_string *title = NULL;
+	dom_exception exc;
+
+	(void) priv;
+	/* the title is optional: no argument, no <title> at all */
+	if (!JS_IsUndefined(argv[0]) &&
+	    nsq_to_dom_string(ctx, argv[0], &title) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = nsk_new_html_document(title, &doc);
+	if (title != NULL) {
+		dom_string_unref(title);
+	}
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "createHTMLDocument");
+	}
+	return nsq_node_take(ctx, (struct dom_node *)doc);
+%}

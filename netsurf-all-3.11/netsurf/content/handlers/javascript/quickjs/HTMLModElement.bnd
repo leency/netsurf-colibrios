@@ -1,0 +1,38 @@
+/* HTMLModElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Plain content-attribute reflection; every member here was a generated
+ * stub reading undefined. */
+
+prologue HTMLModElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLModElement::cite()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "cite");
+%}
+
+setter HTMLModElement::cite()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "cite", val);
+%}
+
+getter HTMLModElement::dateTime()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "datetime");
+%}
+
+setter HTMLModElement::dateTime()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "datetime", val);
+%}

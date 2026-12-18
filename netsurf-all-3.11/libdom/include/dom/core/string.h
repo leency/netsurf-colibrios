@@ -21,11 +21,31 @@ struct dom_string {
 };
 
 
+/* Tripwire for a misdirected refcount operation (x.com 2026-08-26): the
+ * doctype node's vtable word -- the first dword of the object -- came back
+ * decremented by exactly one, which is what dom_string_unref() does when it
+ * is handed something that is not a dom_string (refcnt is the FIRST field
+ * here, where every dom_node keeps its vtable). A real string's refcnt is a
+ * small integer; a pointer mistaken for one is >= the image's data segment.
+ * When the sanity check trips, the count is left alone (the object is not
+ * ours to touch) and the hook reports the caller. NULL hook = stay silent. */
+extern void (*dom_refcnt_bogus_report)(void *obj, void *from,
+		const char *what);
+#define DOM_REFCNT_SANE(v) ((uint32_t)(v) < 0x00100000u)
+
 /* Claim a reference on a DOM string */
 static inline dom_string *dom_string_ref(dom_string *str)
 {
-	if (str != NULL)
+	if (str != NULL) {
+		if (!DOM_REFCNT_SANE(str->refcnt)) {
+			if (dom_refcnt_bogus_report != NULL)
+				dom_refcnt_bogus_report(str,
+					__builtin_return_address(0),
+					"string_ref");
+			return str;
+		}
 		str->refcnt++;
+	}
 	return str;
 }
 
@@ -33,9 +53,18 @@ static inline dom_string *dom_string_ref(dom_string *str)
 void dom_string_destroy(dom_string *str);
 
 /* Release a reference on a DOM string */
-static inline void dom_string_unref(dom_string *str) 
+static inline void dom_string_unref(dom_string *str)
 {
-	if ((str != NULL) && (--(str->refcnt) == 0)) {
+	if (str == NULL)
+		return;
+	if (str->refcnt == 0 || !DOM_REFCNT_SANE(str->refcnt)) {
+		if (dom_refcnt_bogus_report != NULL)
+			dom_refcnt_bogus_report(str,
+				__builtin_return_address(0),
+				"string_unref");
+		return;
+	}
+	if (--(str->refcnt) == 0) {
 		dom_string_destroy(str);
 	}
 }

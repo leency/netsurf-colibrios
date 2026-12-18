@@ -22,12 +22,16 @@
  */
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "utils/nsurl.h"
 
 #include "utils/http.h"
 #include "utils/log.h"
 #include "utils/messages.h"
+#include "utils/nsoption.h"
 #include "utils/ring.h"
 #include "utils/utils.h"
 #include "netsurf/inttypes.h"
@@ -59,7 +63,20 @@ struct hlcache_retrieval_ctx {
 
 	hlcache_child_context child;	/**< Child context */
 
+	/** Fragment of the requested URL. The low-level cache defragments
+	 * before it keys an object -- one file, however many fragments point
+	 * into it -- so a content that needs to know which part of its source
+	 * was asked for (an SVG sprite symbol) cannot get it from its own URL.
+	 * Carried here and handed to the content once it exists. */
+	lwc_string *fragment;
+
 	bool migrate_target;		/**< Whether this context is the migration target */
+
+	/** Client released its handle while this context was migrating.
+	 * hlcache_migrate_ctx() keeps reading ctx->handle after each client
+	 * callback returns, so the release has to be deferred to the end of
+	 * it -- see hlcache_handle_release(). */
+	bool handle_release_pending;
 };
 
 /** High-level cache handle */
@@ -255,8 +272,29 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
 		entry_llcache = content_get_llcache_handle(entry->content);
 
 		if (llcache_handle_references_same_object(entry_llcache,
-				ctx->llcache))
-			break;
+				ctx->llcache) == false)
+			continue;
+
+		/* For a type whose fragment says what the content IS -- an SVG
+		 * sprite symbol -- one low-level object backs many different
+		 * contents, so the fragments have to agree as well. Two
+		 * fragmentless requests agree: they both want the whole file. */
+		if (content_is_fragment_scoped(entry->content)) {
+			lwc_string *entry_frag =
+				content__get_fragment(entry->content);
+			bool same = false;
+
+			if ((entry_frag == NULL) != (ctx->fragment == NULL))
+				continue;
+			if (entry_frag != NULL &&
+					(lwc_string_isequal(entry_frag,
+						ctx->fragment, &same) !=
+							lwc_error_ok ||
+					 same == false))
+				continue;
+		}
+
+		break;
 	}
 
 	if (entry == NULL) {
@@ -273,6 +311,8 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
 			free(entry);
 			return NSERROR_NOMEM;
 		}
+
+		content__set_fragment(entry->content, ctx->fragment);
 
 		/* Insert into cache */
 		entry->prev = NULL;
@@ -336,6 +376,47 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
 	return error;
 }
 
+/* A script fetch answered with a type the script handler does not claim.
+ *
+ * Browsers do not type-check classic scripts: Fetch's "should response to
+ * request be blocked due to its MIME type" refuses only image/*, audio/*,
+ * video/* and text/csv, and everything else is handed to the JS engine as
+ * it stands. Refusing here lost real code in the 2026-09-06 sweep --
+ * foxnews' breakingNews.js served as `text/javsacript` (their typo),
+ * nbcnews' ramen-overrides.js as application/octet-stream -- and a script
+ * a page cannot run is a page that never finishes booting. Answer with
+ * text/javascript for whatever the spec would execute; the four blocked
+ * families stay refused.
+ *
+ * \param eff  The effective type the sniffer settled on
+ * \param out  On true, a new reference to text/javascript
+ * \return true if the fetch should be treated as a script
+ */
+static bool hlcache_script_type_lenient(lwc_string *eff, lwc_string **out)
+{
+	const char *s = lwc_string_data(eff);
+	size_t n = lwc_string_length(eff);
+
+	if ((content_factory_type_from_mime_type(eff) & CONTENT_SCRIPT) != 0)
+		return false;	/* acceptable as it is */
+
+	if ((n >= SLEN("image/") &&
+	     strncasecmp(s, "image/", SLEN("image/")) == 0) ||
+	    (n >= SLEN("audio/") &&
+	     strncasecmp(s, "audio/", SLEN("audio/")) == 0) ||
+	    (n >= SLEN("video/") &&
+	     strncasecmp(s, "video/", SLEN("video/")) == 0) ||
+	    (n == SLEN("text/csv") &&
+	     strncasecmp(s, "text/csv", SLEN("text/csv")) == 0))
+		return false;
+
+	if (lwc_intern_string("text/javascript", SLEN("text/javascript"),
+			out) != lwc_error_ok)
+		return false;
+
+	return true;
+}
+
 /**
  * Migrate a retrieval context into its final destination content
  *
@@ -350,10 +431,48 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 {
 	content_type type = CONTENT_NONE;
 	nserror error = NSERROR_OK;
+	bool attachment = false;
+	lwc_string *script_type = NULL;
 
 	ctx->migrate_target = true;
 
-	if ((effective_type != NULL) &&
+	/* Only a fetch that accepts scripts and nothing else -- an <object>
+	 * or a navigation that happens to accept CONTENT_SCRIPT among other
+	 * things keeps the strict check, so a mistyped download cannot
+	 * become a script. */
+	if (effective_type != NULL &&
+	    ctx->accepted_types == CONTENT_SCRIPT &&
+	    hlcache_script_type_lenient(effective_type, &script_type)) {
+		{ extern void nsk_log(const char *); char b[300];
+		  snprintf(b, sizeof(b),
+		    "HLCSCRIPT eff=[%.60s] -> text/javascript url=%.180s\n",
+		    lwc_string_data(effective_type),
+		    nsurl_access(llcache_handle_get_url(ctx->llcache)));
+		  nsk_log(b); }
+		effective_type = script_type;
+	}
+
+	/* `Content-Disposition: attachment` means "save me", whatever the
+	 * type says.  Deciding on the type alone is only right for the types
+	 * nothing here can display: a sheet exported as text/csv, or a page
+	 * saved as text/html, is a type this build renders perfectly well and
+	 * would therefore have shown in the window instead of writing a file.
+	 * Only a navigation that may download is asked -- a subresource never
+	 * carries the flag, so an attachment header on one changes nothing. */
+	if ((ctx->flags & HLCACHE_RETRIEVE_MAY_DOWNLOAD) != 0) {
+		const char *cd = llcache_handle_get_header(ctx->llcache,
+						"Content-Disposition");
+
+		if (cd != NULL) {
+			while (*cd == ' ' || *cd == '\t') {
+				cd++;
+			}
+			attachment = (strncasecmp(cd, "attachment", 10) == 0);
+		}
+	}
+
+	if (attachment == false &&
+	    (effective_type != NULL) &&
 	    hlcache_type_is_acceptable(effective_type,
 				       ctx->accepted_types,
 				       &type)) {
@@ -375,7 +494,16 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 		}
 	} else if (type == CONTENT_NONE &&
 			(ctx->flags & HLCACHE_RETRIEVE_MAY_DOWNLOAD)) {
-		/* Unknown type, and we can download, so convert */
+		/* Unknown type, or an attachment, and we can download */
+		{ extern void nsk_log(const char *); char b[300];
+		  snprintf(b, sizeof(b),
+		    "HLCDOWNLOAD attach=%d eff=[%.40s] url=%.180s\n",
+		    attachment ? 1 : 0,
+		    (effective_type != NULL) ?
+		        lwc_string_data(effective_type) : "(null)",
+		    nsurl_access(llcache_handle_get_url(ctx->llcache)));
+		  nsk_log(b); }
+
 		llcache_handle_force_stream(ctx->llcache);
 
 		if (ctx->handle->cb != NULL) {
@@ -392,11 +520,29 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 		error = NSERROR_NEED_DATA;
 	} else {
 		/* Unacceptable type: report error */
+		{ extern void nsk_log(const char *); char b[400];
+		  const char *ct = llcache_handle_get_header(ctx->llcache,
+		                                             "Content-Type");
+		  snprintf(b, sizeof(b),
+		    "HLCBAD eff=[%.60s] ct=[%.60s] accept=%x url=%.180s\n",
+		    (effective_type != NULL) ?
+		        lwc_string_data(effective_type) : "(null)",
+		    (ct != NULL) ? ct : "(none)",
+		    (unsigned)ctx->accepted_types,
+		    nsurl_access(llcache_handle_get_url(ctx->llcache)));
+		  nsk_log(b); }
+
 		if (ctx->handle->cb != NULL) {
 			hlcache_event hlevent;
 
 			hlevent.type = CONTENT_MSG_ERROR;
-			hlevent.data.errordata.errorcode = NSERROR_UNKNOWN;
+			/* Not NSERROR_UNKNOWN: the type a server sent is the
+			 * same on the next request, so a client that retries
+			 * transient failures needs to tell this one apart.
+			 * browser_window__handle_error() only consults the
+			 * code when errormsg is NULL, so naming it here costs
+			 * nothing there. */
+			hlevent.data.errordata.errorcode = NSERROR_BAD_CONTENT;
 			hlevent.data.errordata.errormsg = messages_get("UnacceptableType");
 
 			ctx->handle->cb(ctx->handle, &hlevent,
@@ -409,10 +555,27 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 
 	ctx->migrate_target = false;
 
+	if (script_type != NULL)
+		lwc_string_unref(script_type);
+
 	/* No longer require retrieval context */
 	RING_REMOVE(hlcache->retrieval_ctx_ring, ctx);
+	if (ctx->fragment != NULL)
+		lwc_string_unref(ctx->fragment);
 	free((char *) ctx->child.charset);
-	free(ctx);
+	{
+		/* The client let go of its handle from inside one of the
+		 * callbacks above; nothing reads ctx->handle after this
+		 * point, so honour it now that the context is off the ring
+		 * (hlcache_handle_release() walks that ring). */
+		hlcache_handle *deferred = ctx->handle_release_pending ?
+				ctx->handle : NULL;
+
+		free(ctx);
+
+		if (deferred != NULL)
+			hlcache_handle_release(deferred);
+	}
 
 	return error;
 }
@@ -434,6 +597,29 @@ hlcache_llcache_callback(llcache_handle *handle,
 	lwc_string *effective_type = NULL;
 	nserror error;
 
+	/* A context that is midway through hlcache_migrate_ctx() must not be
+	 * re-entered. By that point it has either handed its low-level handle
+	 * to a content or released it outright (hlcache_find_content() calls
+	 * llcache_handle_release() and leaves ctx->llcache dangling), and the
+	 * outer frame still owns the teardown that follows the switch below.
+	 *
+	 * Upstream asserts this cannot happen, and upstream is right for
+	 * upstream: it only ever pumps the cache from the scheduler, so a
+	 * client callback is a leaf. This port pumps it synchronously from
+	 * inside client code -- fetch_sync_poll() + llcache_sync_catch_up()
+	 * under getComputedStyle(), see html_css_flush_pending_styles() -- so
+	 * a callback can drive JavaScript that re-enters the cache and
+	 * delivers an event for some other object straight back into this
+	 * migrating context. Gitea's "Upload file" does it every time: the
+	 * 303 to /user/login loads a page whose bundle calls
+	 * getComputedStyle() while three module scripts are still arriving,
+	 * and NetSurf aborted on the assertion.
+	 *
+	 * Dropping the event is the whole fix: the outer frame is already
+	 * delivering this context's real state to its client. */
+	if (ctx->migrate_target)
+		return NSERROR_OK;
+
 	assert(ctx->llcache == handle);
 
 	switch (event->type) {
@@ -449,9 +635,38 @@ hlcache_llcache_callback(llcache_handle *handle,
 		}
 		break;
 	case LLCACHE_EVENT_HAD_HEADERS:
+		/* 204 No Content / 205 Reset Content: there is no entity, so
+		 * there is no content to create and nothing to sniff. Left to
+		 * run on, a 204 without a Content-Type sat here forever --
+		 * the header sniff asked for data that a bodiless response
+		 * never brings -- so the client was never told anything at
+		 * all: the throbber stopped, the status bar kept saying
+		 * "Loading", and the window's own JS timers stopped firing.
+		 * Say so instead and let the client decide; for a navigation
+		 * that means keeping the document already on screen (HTML
+		 * "navigate": a 204 or 205 abandons the navigation). */
+		{
+			long code = llcache_handle_get_http_code(handle);
+
+			if ((code == 204 || code == 205) &&
+			    ctx->handle->cb != NULL) {
+				hlcache_event hlevent;
+
+				hlevent.type = CONTENT_MSG_ERROR;
+				hlevent.data.errordata.errorcode =
+						NSERROR_NO_CONTENT;
+				hlevent.data.errordata.errormsg = NULL;
+
+				ctx->handle->cb(ctx->handle, &hlevent,
+						ctx->handle->pw);
+				return NSERROR_OK;
+			}
+		}
+
 		error = mimesniff_compute_effective_type(llcache_handle_get_header(handle, "Content-Type"), NULL, 0,
 				ctx->flags & HLCACHE_RETRIEVE_SNIFF_TYPE,
 				ctx->accepted_types == CONTENT_IMAGE,
+				ctx->accepted_types == CONTENT_FONT,
 				&effective_type);
 		if (error == NSERROR_OK || error == NSERROR_NOT_FOUND) {
 			/* If the sniffer was successful or failed to find
@@ -476,6 +691,7 @@ hlcache_llcache_callback(llcache_handle *handle,
 				event->data.data.buf, event->data.data.len,
 				ctx->flags & HLCACHE_RETRIEVE_SNIFF_TYPE,
 				ctx->accepted_types == CONTENT_IMAGE,
+				ctx->accepted_types == CONTENT_FONT,
 				&effective_type);
 		if (error != NSERROR_OK) {
 			assert(0 && "MIME sniff failed with data");
@@ -492,7 +708,7 @@ hlcache_llcache_callback(llcache_handle *handle,
 		/* DONE event before we could determine the effective MIME type.
 		 */
 		error = mimesniff_compute_effective_type(llcache_handle_get_header(handle, "Content-Type"),
-				NULL, 0, false, false, &effective_type);
+				NULL, 0, false, false, false, &effective_type);
 		if (error == NSERROR_OK || error == NSERROR_NOT_FOUND) {
 			error = hlcache_migrate_ctx(ctx, effective_type);
 
@@ -650,6 +866,9 @@ void hlcache_finalise(void)
 			if (ctx->handle != NULL)
 				free(ctx->handle);
 
+			if (ctx->fragment != NULL)
+				lwc_string_unref(ctx->fragment);
+
 			if (ctx->child.charset != NULL)
 				free((char *) ctx->child.charset);
 
@@ -690,6 +909,15 @@ hlcache_handle_retrieve(nsurl *url,
 
 	assert(cb != NULL);
 
+	/* Every failure below returns without writing *result, and callers
+	 * keep the handle in a structure they later release from -- an
+	 * uninitialised or stale pointer then reaches hlcache_handle_release()
+	 * and faults dereferencing handle->entry. Clear it up front so a
+	 * failed retrieve always leaves the caller with NULL. */
+	if (result != NULL) {
+		*result = NULL;
+	}
+
 	ctx = calloc(1, sizeof(hlcache_retrieval_ctx));
 	if (ctx == NULL) {
 		return NSERROR_NOMEM;
@@ -713,8 +941,20 @@ hlcache_handle_retrieve(nsurl *url,
 		ctx->child.quirks = child->quirks;
 	}
 
+	/* A request that will only ever accept an image is the one place where
+	 * showing the cached copy while it is being revalidated costs nothing
+	 * anyone can act on: the worst case is a picture one load out of date.
+	 * The same trade for a script, a stylesheet or a document is not
+	 * cosmetic at all, so the flag is set HERE, where the accepted type is
+	 * known, rather than anywhere in llcache. */
+	if (accepted_types == CONTENT_IMAGE &&
+	    nsoption_bool(image_stale_while_revalidate)) {
+		flags |= LLCACHE_RETRIEVE_STALE_OK;
+	}
+
 	ctx->flags = flags;
 	ctx->accepted_types = accepted_types;
+	ctx->fragment = nsurl_get_component(url, NSURL_FRAGMENT);
 
 	ctx->handle->cb = cb;
 	ctx->handle->pw = pw;
@@ -724,6 +964,8 @@ hlcache_handle_retrieve(nsurl *url,
 			&ctx->llcache);
 	if (error != NSERROR_OK) {
 		/* error retrieving handle so free context and return error */
+		if (ctx->fragment != NULL)
+			lwc_string_unref(ctx->fragment);
 		free((char *) ctx->child.charset);
 		free(ctx->handle);
 		free(ctx);
@@ -739,6 +981,36 @@ hlcache_handle_retrieve(nsurl *url,
 /* See hlcache.h for documentation */
 nserror hlcache_handle_release(hlcache_handle *handle)
 {
+	bool defer = false;
+
+	/* A context midway through hlcache_migrate_ctx() goes on reading
+	 * ctx->handle once each client callback returns, so freeing the
+	 * handle from inside one of them leaves that frame calling
+	 * ctx->handle->cb through freed memory. This port reaches here that
+	 * way routinely: the cache is pumped synchronously from client code
+	 * (fetch_sync_poll() under getComputedStyle()), so a callback can run
+	 * JavaScript that drops the very object being delivered to. nba.com
+	 * did it on every load -- EIP came out as the heap guard's poison
+	 * (2026-08-27).
+	 *
+	 * Silence the handle and let the migrating frame free it on the way
+	 * out: every use there is guarded by `ctx->handle->cb != NULL`. */
+	RING_ITERATE_START(struct hlcache_retrieval_ctx,
+			   hlcache->retrieval_ctx_ring,
+			   mctx) {
+		if (mctx->handle == handle && mctx->migrate_target) {
+			mctx->handle_release_pending = true;
+			defer = true;
+			RING_ITERATE_STOP(hlcache->retrieval_ctx_ring, mctx);
+		}
+	} RING_ITERATE_END(hlcache->retrieval_ctx_ring, mctx);
+
+	if (defer) {
+		handle->cb = NULL;
+		handle->pw = NULL;
+		return NSERROR_OK;
+	}
+
 	if (handle->entry != NULL) {
 		content_remove_user(handle->entry->content,
 				hlcache_content_callback, handle);
@@ -755,6 +1027,8 @@ nserror hlcache_handle_release(hlcache_handle *handle)
 				/* Remove us from the ring */
 				RING_REMOVE(hlcache->retrieval_ctx_ring, ictx);
 				/* Throw us away */
+				if (ictx->fragment != NULL)
+					lwc_string_unref(ictx->fragment);
 				free((char *) ictx->child.charset);
 				free(ictx);
 				/* And stop */
@@ -806,6 +1080,8 @@ nserror hlcache_handle_abort(hlcache_handle *handle)
 				/* Remove us from the ring */
 				RING_REMOVE(hlcache->retrieval_ctx_ring, ictx);
 				/* Throw us away */
+				if (ictx->fragment != NULL)
+					lwc_string_unref(ictx->fragment);
 				free((char *) ictx->child.charset);
 				free(ictx);
 				/* And stop */
@@ -818,6 +1094,15 @@ nserror hlcache_handle_abort(hlcache_handle *handle)
 	}
 
 	c = entry->content;
+
+	/* A DONE content has nothing in flight to abort: its fetch is over
+	 * and its conversion finished. Cloning it for the abort (below) would
+	 * only re-decode the picture for a handle that is being released --
+	 * abcnews 2026-09-10 did that for the shared 1x1 GIF placeholder on
+	 * every IMGSUPERSEDE. */
+	if (c->status == CONTENT_STATUS_DONE) {
+		return NSERROR_OK;
+	}
 
 	if (content_count_users(c) > 1) {
 		/* We are not the only user of 'c' so clone it. */

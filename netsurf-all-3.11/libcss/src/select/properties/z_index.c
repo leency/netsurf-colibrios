@@ -18,14 +18,14 @@ css_error css__cascade_z_index(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
 	uint16_t value = CSS_Z_INDEX_INHERIT;
-	css_fixed index = 0;
+	int32_t index = 0;
 
 	if (hasFlagValue(opv) == false) {
 		switch (getValue(opv)) {
 		case Z_INDEX_SET:
 			value = CSS_Z_INDEX_SET;
 
-			index = *((css_fixed *) style->bytecode);
+			index = *((int32_t *) style->bytecode);
 			advance_bytecode(style, sizeof(index));
 			break;
 		case Z_INDEX_AUTO:
@@ -36,6 +36,14 @@ css_error css__cascade_z_index(uint32_t opv, css_style *style,
 
 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
 			getFlagValue(opv))) {
+		/* The bytecode carries a raw int32, matching the computed
+		 * style and css_computed_z_index()'s out parameter. It used to
+		 * be a css_fixed, which cost twice: `z-index: 10` read back as
+		 * 10240 through getComputedStyle(), and -- because 22.10
+		 * saturates at 2097151 -- every value past 2^21 collapsed onto
+		 * the same one, so pcworld.com's menu (99999999) and its
+		 * dimming overlay (99999998) tied and the overlay won on tree
+		 * order. See css__parse_z_index(). */
 		return set_z_index(state->computed, value, index);
 	}
 

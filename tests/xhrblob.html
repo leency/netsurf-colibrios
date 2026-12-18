@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>XHR responseType = "blob"</title>
+<style>
+body { font: 14px sans-serif; }
+#out { white-space: pre; }
+canvas { border: 1px solid #888; }
+</style>
+<h1>XHR blob response</h1>
+<p>Fetch a PNG with <code>responseType = "blob"</code>, turn the Blob into an
+image and draw it on a canvas. docs.google.com loads the pictures placed in
+spreadsheet cells exactly this way; with <code>xhr.response</code> answering
+null for blobs, nothing downstream ever ran.</p>
+<canvas id="cv" width="64" height="64"></canvas>
+<p id="out">running...</p>
+<script>
+/* A 4x4 PNG: solid #1a8f3c, so one pixel read tells whether it decoded. */
+var PNG = 'data:image/png;base64,' +
+  'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFUlE' +
+  'QVR4nGOU6rf5z4AEmJA5xAkAAHv8Aex6gWNgAAAAAElFTkSuQmCC';
+
+var log = [];
+function say(s) { log.push(s); document.getElementById('out').textContent = log.join('\n'); }
+
+var xhr = new XMLHttpRequest();
+xhr.open('GET', PNG, true);
+xhr.responseType = 'blob';
+xhr.onload = function () {
+  var b = xhr.response;
+
+  say('status=' + xhr.status + ' responseType=' + xhr.responseType);
+  if (b === null || b === undefined) {
+    say('FAIL: xhr.response is ' + b);
+    return;
+  }
+  say('response ctor=' + (b.constructor && b.constructor.name) +
+      ' size=' + b.size + ' type=' + b.type);
+  say('isBlob=' + (typeof Blob === 'function' && b instanceof Blob));
+
+  var url = URL.createObjectURL(b);
+  var img = new Image();
+  img.onload = function () {
+    var ctx = document.getElementById('cv').getContext('2d');
+    ctx.drawImage(img, 0, 0, 64, 64);
+    var px = ctx.getImageData(32, 32, 1, 1).data;
+    say('drawn ' + img.naturalWidth + 'x' + img.naturalHeight +
+        ' centre=rgba(' + px[0] + ',' + px[1] + ',' + px[2] + ',' + px[3] + ')');
+    say((px[3] > 0 && px[1] > px[0] && px[1] > px[2]) ?
+        'PASS' : 'FAIL: pixel is not the green of the source');
+  };
+  img.onerror = function () { say('FAIL: blob URL did not decode'); };
+  img.src = url;
+};
+xhr.onerror = function () { say('FAIL: xhr error'); };
+xhr.send();
+</script>

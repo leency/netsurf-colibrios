@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <string.h>
+#include <strings.h>
 
 #include <stdio.h>
 
@@ -169,6 +170,7 @@ struct hubbub_tokeniser {
 	bool escape_flag;		/**< Escape flag **/
 	bool process_cdata_section;	/**< Whether to process CDATA sections*/
 	bool paused; /**< flag for if parsing is currently paused */
+	bool running; /**< inside hubbub_tokeniser_run() */
 
 	parserutils_inputstream *input;	/**< Input stream */
 	parserutils_buffer *buffer;	/**< Input buffer */
@@ -315,6 +317,7 @@ hubbub_error hubbub_tokeniser_create(parserutils_inputstream *input,
 	tok->process_cdata_section = false;
 
 	tok->paused = false;
+	tok->running = false;
 
 	tok->input = input;
 
@@ -460,6 +463,26 @@ hubbub_error hubbub_tokeniser_run(hubbub_tokeniser *tokeniser)
 
 	if (tokeniser->paused == true)
 		return HUBBUB_PAUSED;
+
+	/* Re-entry is not survivable. The token handler runs synchronously --
+	 * a </script> emit executes the script right here -- and that script
+	 * can reach back in: NetSurf's getComputedStyle does a synchronous
+	 * style flush, a stylesheet completes under it, and the CSS callback
+	 * asks to complete the parse, which calls us again. The nested run
+	 * consumes the rest of the input while the outer one still holds a
+	 * context describing the tag it was in the middle of, so on return
+	 * the outer loop re-emits the tail as content of that same element.
+	 * The "ветка" game got the whole document after its first inline
+	 * <script> handed back as that script's own source.
+	 *
+	 * PAUSED rather than OK: the callers all treat it as "not finished,
+	 * come back later", which is exactly the truth -- the outer run is
+	 * still going and will consume everything, including whatever was
+	 * appended to the input stream in the meantime. */
+	if (tokeniser->running == true)
+		return HUBBUB_PAUSED;
+
+	tokeniser->running = true;
 
 #if 0
 #define state(x) \
@@ -631,6 +654,8 @@ hubbub_error hubbub_tokeniser_run(hubbub_tokeniser *tokeniser)
 		}
 	}
 
+	tokeniser->running = false;
+
 	return (cont == HUBBUB_NEEDDATA) ? HUBBUB_OK : cont;
 }
 
@@ -674,6 +699,30 @@ hubbub_error hubbub_tokeniser_run(hubbub_tokeniser *tokeniser)
 	} while (0)
 
 
+/**
+ * Is the tokeniser inside <script> data?
+ *
+ * The "escape flag" below -- where `<!--` inside raw text suspends end-tag
+ * recognition until `-->` -- is script-data-escaped state, and in HTML it
+ * applies to <script> and to nothing else. Hubbub carried it for the whole
+ * CDATA content model and for RCDATA too, which are RAWTEXT (<style>, <xmp>,
+ * <iframe>, <noembed>, <noframes>) and <title>/<textarea>: there,
+ * `<textarea><!--</textarea>-->` swallowed its own end tag and the element ran
+ * to the end of the document.
+ *
+ * Hubbub has one content model for both raw text and script data, so the two
+ * are told apart by the element that opened them.
+ */
+static bool tokeniser_in_script_data(hubbub_tokeniser *tokeniser)
+{
+	return tokeniser->content_model == HUBBUB_CONTENT_MODEL_CDATA &&
+		tokeniser->context.last_start_tag_len == SLEN("script") &&
+		strncasecmp((const char *)
+				tokeniser->context.last_start_tag_name,
+			    "script", SLEN("script")) == 0;
+}
+
+
 /* this should always be called with an empty "chars" buffer */
 hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
 {
@@ -698,10 +747,7 @@ hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
 			break;
 		} else if (c == '-' &&
 				tokeniser->escape_flag == false &&
-				(tokeniser->content_model ==
-						HUBBUB_CONTENT_MODEL_RCDATA ||
-				tokeniser->content_model ==
-						HUBBUB_CONTENT_MODEL_CDATA) &&
+				tokeniser_in_script_data(tokeniser) &&
 				tokeniser->context.pending >= 3) {
 			size_t ignore;
 			error = parserutils_inputstream_peek(
@@ -735,10 +781,7 @@ hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
 			tokeniser->state = STATE_TAG_OPEN;
 			break;
 		} else if (c == '>' && tokeniser->escape_flag == true &&
-				(tokeniser->content_model ==
-						HUBBUB_CONTENT_MODEL_RCDATA ||
-				tokeniser->content_model ==
-						HUBBUB_CONTENT_MODEL_CDATA)) {
+				tokeniser_in_script_data(tokeniser)) {
 			/* no need to check that there are enough characters,
 			 * since you can only run into this if the flag is
 			 * true in the first place, which requires four

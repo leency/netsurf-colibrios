@@ -1,0 +1,251 @@
+/* HTML anchor element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLAnchorElement(struct dom_html_element *html_anchor_element::html_element);
+
+getter HTMLAnchorElement::charset();
+setter HTMLAnchorElement::charset();
+
+getter HTMLAnchorElement::coords();
+setter HTMLAnchorElement::coords();
+
+getter HTMLAnchorElement::hreflang();
+setter HTMLAnchorElement::hreflang();
+
+/* a.download reflects the content attribute.  libdom's HTMLAnchorElement
+ * predates it, so there is no generated accessor to borrow: without these two
+ * "a.download = name" silently became an ordinary JS property on the object
+ * and the attribute the click handler looks for was never there, which is
+ * what left saved files named after the tail of their own data: URL. */
+getter HTMLAnchorElement::download()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_download);
+%}
+
+setter HTMLAnchorElement::download()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_download, val);
+%}
+
+getter HTMLAnchorElement::name();
+setter HTMLAnchorElement::name();
+
+getter HTMLAnchorElement::rel();
+setter HTMLAnchorElement::rel();
+
+getter HTMLAnchorElement::rev();
+setter HTMLAnchorElement::rev();
+
+getter HTMLAnchorElement::shape();
+setter HTMLAnchorElement::shape();
+
+getter HTMLAnchorElement::target();
+setter HTMLAnchorElement::target();
+
+
+
+
+
+/* ---- URLUtils -------------------------------------------------------------
+ *
+ * html.idl says "HTMLAnchorElement implements URLUtils", and none of it was
+ * implemented: a.href read as undefined, and so did every component. That is
+ * not a corner of the DOM -- link.href is one of the most read properties
+ * there is, and the "parse a URL by assigning it to a detached anchor" idiom
+ * (a = document.createElement('a'); a.href = u; a.hostname) is how scripts
+ * without URL() take an address apart.
+ *
+ * The href content attribute is a *relative* reference; every accessor here
+ * reports the absolute URL it resolves to, which is what the spec means by
+ * the element's "url". Assignment goes the other way: the component is
+ * substituted into that absolute URL and the result written back to the
+ * attribute, so the two directions agree.
+ */
+
+getter HTMLAnchorElement::href()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HREF);
+%}
+
+setter HTMLAnchorElement::href()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HREF, val);
+%}
+
+getter HTMLAnchorElement::origin()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_ORIGIN);
+%}
+
+getter HTMLAnchorElement::protocol()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PROTOCOL);
+%}
+
+setter HTMLAnchorElement::protocol()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PROTOCOL, val);
+%}
+
+getter HTMLAnchorElement::username()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_USERNAME);
+%}
+
+setter HTMLAnchorElement::username()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_USERNAME, val);
+%}
+
+getter HTMLAnchorElement::password()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PASSWORD);
+%}
+
+setter HTMLAnchorElement::password()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PASSWORD, val);
+%}
+
+getter HTMLAnchorElement::host()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HOST);
+%}
+
+setter HTMLAnchorElement::host()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HOST, val);
+%}
+
+getter HTMLAnchorElement::hostname()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HOSTNAME);
+%}
+
+setter HTMLAnchorElement::hostname()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HOSTNAME, val);
+%}
+
+getter HTMLAnchorElement::port()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PORT);
+%}
+
+setter HTMLAnchorElement::port()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PORT, val);
+%}
+
+getter HTMLAnchorElement::pathname()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PATHNAME);
+%}
+
+setter HTMLAnchorElement::pathname()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_PATHNAME, val);
+%}
+
+getter HTMLAnchorElement::search()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_SEARCH);
+%}
+
+setter HTMLAnchorElement::search()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_SEARCH, val);
+%}
+
+getter HTMLAnchorElement::hash()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HASH);
+%}
+
+setter HTMLAnchorElement::hash()
+%{
+	return nsk_hrefel_set(ctx, ((node_private_t *)priv)->node,
+			     NSK_URL_HASH, val);
+%}
+
+
+/* a.text is the anchor's text content under another name; the spec defines it
+ * as exactly that. */
+getter HTMLAnchorElement::text()
+%{
+	dom_string *text = NULL;
+
+	if (dom_node_get_text_content(((node_private_t *)priv)->node, &text) != DOM_NO_ERR) {
+		text = NULL;
+	}
+	return nsq_dom_string_take(ctx, text, false);
+%}
+
+setter HTMLAnchorElement::text()
+%{
+	dom_string *text = NULL;
+
+	if (nsq_to_dom_string(ctx, val, &text) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_node_set_text_content(((node_private_t *)priv)->node, text);
+	dom_string_unref(text);
+	return JS_UNDEFINED;
+%}
+
+/* relList: `a.relList.contains("noopener")` is how link-safety and
+ * analytics code inspects a link; it used to throw. */
+getter HTMLAnchorElement::relList()
+%{
+	return nsk_token_list(ctx, this_val, ((node_private_t *)priv)->node, corestring_dom_rel);
+%}
+
+getter HTMLAnchorElement::type()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_type);
+%}
+
+setter HTMLAnchorElement::type()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_type, val);
+%}
+
+
+getter HTMLAnchorElement::ping()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_ping);
+%}
+
+setter HTMLAnchorElement::ping()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_ping, val);
+%}

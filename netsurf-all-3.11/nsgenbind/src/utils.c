@@ -35,7 +35,12 @@ static char *genb_fpath_tmp(const char *fname)
         char *fpath;
         int fpathl;
 
-        fpathl = strlen(options->outdirname) + strlen(fname) + 3;
+        /* room for "/" + "." + up to 20 digits of getpid() + NUL. The
+         * original "+ 3" left no space for the PID at all, so snprintf cut it
+         * off and the temp name collapsed to "fname." -- a trailing dot, which
+         * Windows folds to "fname", colliding with the final output name so
+         * nothing got written. */
+        fpathl = strlen(options->outdirname) + strlen(fname) + 24;
         fpath = malloc(fpathl);
         snprintf(fpath, fpathl, "%s/%s.%d", options->outdirname, fname, getpid());
 

@@ -56,11 +56,43 @@ struct dom_document {
 
 	dom_string *script_string;	/**< The string "script". */
 
+	bool in_destroy;
+			/**< A teardown of this document is already on the
+			 * stack. Destroying a node can re-enter
+			 * _dom_document_destroy() through the pending list
+			 * (see _dom_node_finalise()), and the second entry
+			 * would finalise -- and free -- a document the first
+			 * one is still walking. */
+
 	dom_document_event_internal dei;
 			/**< The DocumentEvent interface */
 	dom_document_quirks_mode quirks;
 				/**< Document is in quirks mode */
 	dom_string *_memo_empty;	/**< The string ''. */
+
+	/**
+	 * getElementById index. NULL until first asked; rebuilt lazily by
+	 * walking the tree once whenever id_gen has moved past id_map_gen.
+	 * id_gen is bumped by every tree attach/detach and by every write of
+	 * the id attribute, so a stale entry cannot survive a lookup: a table
+	 * that never wins is one whose document mutates between EVERY lookup,
+	 * and that costs exactly what the walk cost before. Entries hold no
+	 * references (a node cannot be destroyed while attached, and detaching
+	 * bumps the generation).
+	 */
+	struct dom_id_map *id_map;
+	uint32_t id_gen;
+	uint32_t id_map_gen;
+
+	/**
+	 * Anything that can change what a live NodeList or HTMLCollection
+	 * answers: a node joined or left the tree, or ANY attribute was
+	 * written (a class or name write moves a getElementsByClassName
+	 * answer without moving a single node). Kept apart from id_gen so
+	 * that a page toggling classes does not also retire the
+	 * getElementById index on every write.
+	 */
+	uint32_t list_gen;
 
 	/* Memoised event strings */
 	dom_string *_memo_domnodeinserted; /**< DOMNodeInserted */
@@ -276,5 +308,28 @@ dom_exception _dom_find_element_by_id(dom_node_internal *root,
 void _dom_document_set_id_name(dom_document *doc, dom_string *name);
 
 #define _dom_document_get_id_name(d) (d->id_name)
+
+/* Something that can change what a live list answers happened. Cheap; called
+ * from the attach/detach primitives and from every attribute write. */
+static inline void _dom_document_lists_dirty(dom_document *doc)
+{
+	if (doc != NULL)
+		doc->list_gen++;
+}
+
+/* Something that can change what getElementById answers happened: a node
+ * joined or left the tree, or an id attribute was written. Cheap; called from
+ * the attach/detach primitives and the attribute setters. Every such change
+ * also moves the live lists, so this retires their caches too. */
+static inline void _dom_document_id_index_dirty(dom_document *doc)
+{
+	if (doc != NULL) {
+		doc->id_gen++;
+		doc->list_gen++;
+	}
+}
+
+/* Free the index (document destruction). */
+void _dom_document_id_index_free(dom_document *doc);
 
 #endif

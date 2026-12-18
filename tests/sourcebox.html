@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>&lt;source&gt; is display:inline and has a box inside &lt;picture&gt;</title>
+<!--
+  `source` and `track` render nothing, but "renders nothing" and "has no box"
+  are different, and browsers mean the second only inside <video>/<audio>,
+  whose children are fallback content and are not rendered at all. Measured in
+  Chrome:
+
+      <picture><source><img></picture>   source: display inline, 1 client
+                                                 rect, 0 x line-height, at the
+                                                 picture's own position
+      <video><source><track></video>     both:   display inline, NO rects
+      <div>text<source>text</div>        source: 1 rect, and the div's height
+                                                 is unchanged
+
+  This port had `source, track { display: none }` in the UA sheet, so the
+  lazy-<picture> idiom could never work:
+
+      new IntersectionObserver(...).observe(el)   // el is a `.lazy > source`
+      ... entry.isIntersecting -> source.srcset = source.dataset.srcset
+
+  With no box the observer can only ever answer "not intersecting", and on
+  thegoodocs.com 112 of the 114 card images never even started loading
+  (2026-08-30).
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 34em; }
+#fixtures { position: absolute; left: -9999px; top: 0; width: 400px; }
+#plain { line-height: 20px; }
+</style>
+
+<h1>&lt;source&gt; boxes</h1>
+<p class=lede>Not rendered is not the same as no box — which is what the
+lazy-<code>&lt;picture&gt;</code> idiom measures.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=fixtures>
+  <picture id=pic>
+    <source id=s1 srcset="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" type="image/gif">
+    <img id=im src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" style="width:200px;height:120px" alt="">
+  </picture>
+  <video id=vid width=320 height=180>
+    <source id=s2 src="x.mp4" type="video/mp4">
+    <track id=t1 kind=captions src="x.vtt">
+  </video>
+  <div id=plain>before<source id=s3>after</div>
+</div>
+
+<script>
+window.addEventListener('load', function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+
+	function check(name, want, got) {
+		var ok = String(got) === String(want);
+		var cls = ok ? 'ok' : 'bad';
+		var tr;
+
+		if (ok) { pass++; } else { fail++; }
+		tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = got;
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function el(id) { return document.getElementById(id); }
+	function disp(id) {
+		return window.getComputedStyle(el(id)).display;
+	}
+	function rects(id) { return el(id).getClientRects().length; }
+
+	check('<source> computes display:inline', 'inline', disp('s1'));
+	check('<track> computes display:inline', 'inline', disp('t1'));
+
+	check('a <source> in a <picture> has a client rect', 1, rects('s1'));
+	check('  ...zero width', 0,
+	      Math.round(el('s1').getBoundingClientRect().width));
+	check('  ...non-zero height', true,
+	      el('s1').getBoundingClientRect().height > 0);
+	check('  ...at the picture’s own left edge', true,
+	      Math.abs(el('s1').getBoundingClientRect().left -
+		       el('pic').getBoundingClientRect().left) < 1);
+
+	check('a <source> inside <video> has none', 0, rects('s2'));
+	check('a <track> inside <video> has none', 0, rects('t1'));
+
+	check('a <source> in ordinary flow has a rect', 1, rects('s3'));
+	check('  ...and adds no line height', 20, el('plain').offsetHeight);
+
+	/* The whole point: an observer can see it. */
+	check('it is where an IntersectionObserver would find it', true,
+	      el('s1').getBoundingClientRect().top ===
+	      el('pic').getBoundingClientRect().top);
+
+	(function () {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}());
+	try {
+		console.log('SOURCEBOX pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}, false);
+</script>

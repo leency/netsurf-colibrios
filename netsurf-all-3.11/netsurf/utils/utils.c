@@ -104,6 +104,85 @@ bool is_dir(const char *path)
 
 
 /* exported interface documented in utils/utils.h */
+const char *filename_leafname(const char *path)
+{
+	const char *leaf = path;
+	const char *p;
+
+	if (path == NULL) {
+		return "";
+	}
+	for (p = path; *p != '\0'; p++) {
+		if (*p == '/' || *p == '\\') {
+			leaf = p + 1;
+		}
+	}
+	return leaf;
+}
+
+
+/* exported interface documented in utils/utils.h */
+const char *mime_type_from_filename(const char *name)
+{
+	static const struct { const char *ext; const char *type; } map[] = {
+		{ "png",  "image/png" },
+		{ "jpg",  "image/jpeg" },
+		{ "jpeg", "image/jpeg" },
+		{ "gif",  "image/gif" },
+		{ "webp", "image/webp" },
+		{ "avif", "image/avif" },
+		{ "bmp",  "image/bmp" },
+		{ "svg",  "image/svg+xml" },
+		{ "ico",  "image/x-icon" },
+		{ "txt",  "text/plain" },
+		{ "log",  "text/plain" },
+		{ "css",  "text/css" },
+		{ "js",   "text/javascript" },
+		{ "json", "application/json" },
+		{ "xml",  "application/xml" },
+		{ "htm",  "text/html" },
+		{ "html", "text/html" },
+		{ "pdf",  "application/pdf" },
+		{ "zip",  "application/zip" },
+		{ "7z",   "application/x-7z-compressed" },
+		{ "rar",  "application/vnd.rar" },
+		{ "gz",   "application/gzip" },
+		{ "tar",  "application/x-tar" },
+		{ "mp3",  "audio/mpeg" },
+		{ "wav",  "audio/wav" },
+		{ "m4a",  "audio/mp4" },
+		{ "ogg",  "audio/ogg" },
+		{ "oga",  "audio/ogg" },
+		{ "opus", "audio/ogg" },
+		{ "flac", "audio/flac" },
+		{ "mp4",  "video/mp4" },
+		{ "webm", "video/webm" },
+		{ NULL, NULL }
+	};
+	const char *dot;
+	size_t i;
+
+	if (name == NULL) {
+		return "application/octet-stream";
+	}
+
+	name = filename_leafname(name);
+	dot = strrchr(name, '.');
+	if (dot == NULL || dot[1] == '\0') {
+		return "application/octet-stream";
+	}
+	dot++;
+
+	for (i = 0; map[i].ext != NULL; i++) {
+		if (strcasecmp(dot, map[i].ext) == 0) {
+			return map[i].type;
+		}
+	}
+	return "application/octet-stream";
+}
+
+
+/* exported interface documented in utils/utils.h */
 nserror vsnstrjoin(char **str, size_t *size, char sep, size_t nelm, va_list ap)
 {
 	const char *elm[16];

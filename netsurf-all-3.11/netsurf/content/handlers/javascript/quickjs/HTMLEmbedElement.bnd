@@ -1,0 +1,97 @@
+/* HTMLEmbedElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* Every attribute on <embed> was a stub, so a plugin-detection script reading
+ * `embed.type` -- the whole point of the element -- got undefined.  All of it
+ * is plain content-attribute reflection. */
+
+prologue HTMLEmbedElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLEmbedElement::src()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "src");
+%}
+
+setter HTMLEmbedElement::src()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "src", val);
+%}
+
+getter HTMLEmbedElement::type()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "type");
+%}
+
+setter HTMLEmbedElement::type()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "type", val);
+%}
+
+getter HTMLEmbedElement::width()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "width");
+%}
+
+setter HTMLEmbedElement::width()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "width", val);
+%}
+
+getter HTMLEmbedElement::height()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "height");
+%}
+
+setter HTMLEmbedElement::height()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "height", val);
+%}
+
+getter HTMLEmbedElement::align()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "align");
+%}
+
+setter HTMLEmbedElement::align()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "align", val);
+%}
+
+getter HTMLEmbedElement::name()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "name");
+%}
+
+setter HTMLEmbedElement::name()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "name", val);
+%}
+
+/* getSVGDocument() is for an <embed> holding an SVG, whose document the page
+ * then scripts.  This port gives an embedded SVG no separate document to
+ * reach, so the honest answer is null -- and null is what the callers test
+ * for before falling back. */
+method HTMLEmbedElement::getSVGDocument()
+%{
+	return JS_NULL;
+%}

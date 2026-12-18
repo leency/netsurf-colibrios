@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>preact-order element.style writes — does the chain break at width:calc?</title>
+<!-- weather.com consent row: computed style shows padding/margin/border from
+     the inline writes applied, but width/height/justify-content/align-items
+     (assigned after them, in this order, by preact's style diff) all read as
+     initial values. This repeats the exact assignment sequence and logs the
+     attribute after every step, top document and iframe both. -->
+</head>
+<body>
+<div id="t">probe</div>
+<iframe id="f" src="styleseq_i.html" style="width:200px;height:60px"></iframe>
+<script>
+function runseq(tag, el, doc) {
+  var st = el.style;
+  var steps = [
+    ['padding', '0px'],
+    ['margin', '0px'],
+    ['borderWidth', '0px'],
+    ['borderColor', 'rgb(0, 0, 0)'],
+    ['borderRadius', '0px'],
+    ['borderStyle', 'solid'],
+    ['width', 'calc(100% - 0px)'],
+    ['height', 'auto'],
+    ['justifyContent', 'center'],
+    ['alignItems', 'flex-start']
+  ];
+  var i;
+
+  for (i = 0; i < steps.length; i++) {
+    var k = steps[i][0], v = steps[i][1];
+    try {
+      st[k] = v;
+      console.log('STYLESEQ ' + tag + ' set ' + k + ' ok attr=[' +
+                  el.getAttribute('style') + ']');
+    } catch (e) {
+      console.log('STYLESEQ ' + tag + ' set ' + k + ' THREW ' + e);
+    }
+  }
+
+  try {
+    var w = doc.defaultView || window;
+    var cs = w.getComputedStyle(el);
+    console.log('STYLESEQ ' + tag + ' computed jc=' + cs.justifyContent +
+                ' ai=' + cs.alignItems + ' w=' + cs.width);
+  } catch (e) {
+    console.log('STYLESEQ ' + tag + ' computed THREW ' + e);
+  }
+}
+
+/* The consent app's exact key set and order: longhand paddings/margins and
+ * border radii make the attribute ~300 chars long before width is written —
+ * the truncation of calc's closing paren may be length-dependent. */
+function runapp(tag, el) {
+  var st = el.style;
+  var steps = [
+    ['paddingLeft', '0px'], ['paddingRight', '0px'],
+    ['paddingTop', '0px'], ['paddingBottom', '0px'],
+    ['marginLeft', '0px'], ['marginRight', '0px'],
+    ['marginTop', '0px'], ['marginBottom', '0px'],
+    ['borderWidth', '0px'], ['borderColor', '#000000'],
+    ['borderTopLeftRadius', '0px'], ['borderTopRightRadius', '0px'],
+    ['borderBottomLeftRadius', '0px'], ['borderBottomRightRadius', '0px'],
+    ['borderStyle', 'solid'],
+    /* Unclosed on purpose: Sourcepoint's bundle really writes this (its ')'
+     * closes a JS grouping, not the string). Chrome EOF-closes the paren on
+     * a single-declaration CSSOM write; the engine must do the same or the
+     * open paren eats every declaration after width. */
+    ['width', 'calc(100% - 0px'],
+    ['height', 'auto'],
+    ['justifyContent', 'center'],
+    ['alignItems', 'flex-start']
+  ];
+  var i;
+
+  for (i = 0; i < steps.length; i++) {
+    var k = steps[i][0], v = steps[i][1];
+    try {
+      st[k] = v;
+    } catch (e) {
+      console.log('STYLESEQ ' + tag + ' set ' + k + ' THREW ' + e);
+    }
+  }
+  console.log('STYLESEQ ' + tag + ' final attr=[' +
+              el.getAttribute('style') + ']');
+  var cs = window.getComputedStyle(el);
+  console.log('STYLESEQ ' + tag + ' computed jc=' + cs.justifyContent +
+              ' ai=' + cs.alignItems + ' w=' + cs.width);
+}
+
+window.onload = function () {
+  runseq('top', document.getElementById('t'), document);
+  var d2 = document.createElement('div');
+  document.body.appendChild(d2);
+  runapp('app', d2);
+  document.title = 'styleseq done';
+};
+</script>
+</body>
+</html>

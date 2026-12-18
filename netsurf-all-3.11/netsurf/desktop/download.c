@@ -48,33 +48,127 @@ struct download_context {
 	struct gui_download_window *window;	/**< GUI download window */
 };
 
+/** Filename suggested by the page for the next context to be created. */
+static char *download_suggested_filename;
+
 /**
  * Parse a filename parameter value
- * 
+ *
  * \param filename  Value to parse
  * \return Sanitised filename, or NULL on memory exhaustion
  */
 static char *download_parse_filename(const char *filename)
 {
-	const char *slash = strrchr(filename, '/');
+	const char *slash;
+	char *copy, *p;
 
+	/* A suggested name is page-controlled, so it can carry path
+	 * separators and characters no filesystem here will take.  Keep the
+	 * last component and neutralise the rest. */
+	slash = strrchr(filename, '/');
 	if (slash != NULL)
-		slash++;
-	else
-		slash = filename;
+		filename = slash + 1;
+	slash = strrchr(filename, '\\');
+	if (slash != NULL)
+		filename = slash + 1;
 
-	return strdup(slash);
+	while (*filename == '.' || *filename == ' ')
+		filename++;
+
+	copy = strdup(filename);
+	if (copy == NULL)
+		return NULL;
+
+	for (p = copy; *p != '\0'; p++) {
+		if ((unsigned char)*p < 0x20 ||
+		    strchr(":*?\"<>|", *p) != NULL) {
+			*p = '_';
+		}
+	}
+
+	if (*copy == '\0') {
+		free(copy);
+		return NULL;
+	}
+
+	return copy;
+}
+
+/* exported interface documented in desktop/download.h */
+void download_set_suggested_filename(const char *filename)
+{
+	free(download_suggested_filename);
+	download_suggested_filename = NULL;
+
+	if (filename != NULL && *filename != '\0') {
+		download_suggested_filename = download_parse_filename(filename);
+	}
+}
+
+/**
+ * Take the filename suggested by the page, if there is one
+ *
+ * \return Filename, owned by the caller, or NULL if none was suggested
+ */
+static char *download_take_suggested_filename(void)
+{
+	char *filename = download_suggested_filename;
+
+	download_suggested_filename = NULL;
+
+	return filename;
 }
 
 /**
  * Compute a default filename for a download
  *
- * \param url  URL of item being fetched
+ * \param url        URL of item being fetched
+ * \param mime_type  MIME type of item being fetched, or NULL
  * \return Default filename, or NULL on memory exhaustion
  */
-static char *download_default_filename(nsurl *url)
+static char *download_default_filename(nsurl *url, lwc_string *mime_type)
 {
 	char *nice;
+
+	/* nsurl_nice() names a download after the tail of its URL, which for
+	 * a data: URL is the tail of the base64 payload -- meaningless, and
+	 * as long as the file itself.  These URLs carry no name at all, so
+	 * make one out of the type instead. */
+	if (strncasecmp(nsurl_access(url), "data:", 5) == 0) {
+		const char *ext = "bin";
+		char buf[32];
+
+		if (mime_type != NULL) {
+			const char *sub = strchr(lwc_string_data(mime_type), '/');
+
+			if (sub != NULL) {
+				size_t len;
+
+				sub++;
+				if (strncmp(sub, "x-", 2) == 0)
+					sub += 2;
+				len = strcspn(sub, "+;");
+				if (len > 0 && len < 8 &&
+				    strncmp(sub, "octet-stream", len) != 0) {
+					snprintf(buf, sizeof buf, "%.*s",
+						 (int)len, sub);
+					if (strcmp(buf, "plain") == 0)
+						ext = "txt";
+					else if (strcmp(buf, "html") == 0)
+						ext = "htm";
+					else
+						ext = buf;
+				}
+			}
+		}
+
+		nice = malloc(strlen(ext) + sizeof "download.");
+		if (nice != NULL) {
+			sprintf(nice, "download.%s", ext);
+		}
+
+		return nice;
+	}
 
 	if (nsurl_nice(url, &nice, false) == NSERROR_OK) {
 		return nice;
@@ -141,9 +235,24 @@ static nserror download_context_process_headers(download_context *ctx)
 
 	ctx->mime_type = lwc_string_ref(content_type->media_type);
 	ctx->total_length = length;
+
+	/* Always consume the page's suggestion, even when Content-Disposition
+	 * has already named the file: leaving it set would misname whatever
+	 * download comes next. */
+	{
+		char *suggested = download_take_suggested_filename();
+
+		if (ctx->filename == NULL) {
+			ctx->filename = suggested;
+		} else {
+			free(suggested);
+		}
+	}
+
 	if (ctx->filename == NULL) {
 		ctx->filename = download_default_filename(
-				llcache_handle_get_url(ctx->llcache));
+				llcache_handle_get_url(ctx->llcache),
+				ctx->mime_type);
 	}
 
 	http_content_type_destroy(content_type);

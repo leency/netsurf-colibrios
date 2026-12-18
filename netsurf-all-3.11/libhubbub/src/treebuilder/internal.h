@@ -83,6 +83,17 @@ typedef struct hubbub_treebuilder_context
 					* be foster parented */
 
 	bool frameset_ok;		/**< Whether to process a frameset */
+
+	bool fragment;			/**< Parsing a fragment: the root
+					 * <html> was manufactured up front
+					 * and there is no document to put a
+					 * doctype on. */
+	element_type context_type;	/**< The fragment's context element,
+					 * which chooses the insertion mode
+					 * once the stack runs out. */
+	hubbub_ns context_ns;		/**< Its namespace: an <svg> context
+					 * is foreign content, and its
+					 * <path/> children are siblings. */
 } hubbub_treebuilder_context;
 
 /**

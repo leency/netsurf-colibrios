@@ -1,0 +1,583 @@
+/* Location binding for browser using QuickJS and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ * Copyright 2015 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class Location {
+	private nsurl *url;
+	/* the Window this Location speaks for (stamped by Window::location) */
+	private JSValue window;
+};
+
+prologue Location()
+%{
+/* Where a scripted navigation came from.
+ *
+ * The fetch log shows the request but not who asked for it, which is not
+ * enough to tell a form submission apart from a script re-navigating to the
+ * same address -- the case that made a single search look like two requests
+ * back to back. */
+static void nsk_log_navsrc(const char *how, nsurl *url)
+{
+	char b[512];
+
+	snprintf(b, sizeof(b), "NAVSRC %s %s\n", how,
+		 url != NULL ? nsurl_access(url) : "(null)");
+	nsk_log(b);
+}
+
+#include <ctype.h>
+
+#include "netsurf/browser_window.h"
+#include "content/hlcache.h"
+#include "html/private.h"
+#include "javascript/quickjs/qjs_dom.h"
+
+/* An argument as a C string for a navigation; NULL with an exception
+ * pending when the conversion threw. */
+#define LOCATION_ARG(v) JS_ToCString(ctx, (v))
+
+/* Navigate to url (joined on this document's base) with flags. */
+static JSValue location_go(JSContext *ctx, location_private_t *priv,
+			   JSValueConst arg, const char *how,
+			   enum browser_window_nav_flags flags);
+
+/* The Window's private data: the browser window and the document this
+ * Location belongs to.
+ *
+ * It must come from the RECEIVER's window, not the running realm: a
+ * same-origin parent can hold its iframe's Location, and
+ *
+ *   frame.contentWindow.location.replace("about:blank")
+ *
+ * must navigate the frame -- on redhat.com the OIDC manager's call replaced
+ * the whole homepage when it went to the caller's window. Window::location
+ * stamps its Window into priv->window; a Location with none (never) falls
+ * back to the running realm's. */
+static window_private_t *location_window_private(JSContext *ctx,
+						 location_private_t *priv)
+{
+	return nsq_global_this(ctx, priv->window);
+}
+
+/* The browser window this Location speaks for, or NULL. Every setter needs
+ * it and each was open-coding the same six lines. */
+static struct browser_window *location_window_quiet(JSContext *ctx,
+					location_private_t *priv)
+{
+	window_private_t *priv_win = location_window_private(ctx, priv);
+
+	if (priv_win == NULL) {
+		return NULL;
+	}
+	return priv_win->win;
+}
+
+/* Does the window's address speak for `htmlc`?
+ *
+ * True for the document on display, and for one still being parsed once it has
+ * opened its own history entry -- from that point the window's current entry
+ * is this document's address, pushState and all. Before that the window still
+ * describes the page being replaced, and the content's own URL is the only
+ * honest answer. */
+static bool location_is_displayed(struct browser_window *bw,
+				  struct html_content *htmlc)
+{
+	if (bw == NULL || htmlc == NULL) {
+		return false;
+	}
+
+	return browser_window_is_current_document(bw, &htmlc->base);
+}
+
+static struct browser_window *location_window(JSContext *ctx,
+					      location_private_t *priv)
+{
+	struct browser_window *bw = location_window_quiet(ctx, priv);
+
+	if (bw == NULL) {
+		NSLOG(netsurf, INFO, "failed to get browser context");
+	}
+	return bw;
+}
+
+/* The URL every accessor reads.
+ *
+ * What Location must report is the address of *the document the script
+ * belongs to*. Two things move that address out from under a naive answer,
+ * and they pull in opposite directions:
+ *
+ *  - priv->url is the address the Location object was built from. The object
+ *    is memoised on the window, so it is a snapshot and goes stale as soon as
+ *    the document's address moves -- history.pushState() moves it on purpose.
+ *
+ *  - the browser window's own address is not the running document's either.
+ *    Scripts in a page run while it is still being parsed, when the window is
+ *    displaying the page being replaced, so asking the window during a load
+ *    describes the *previous* document. imgur.com is the case that exposed
+ *    it: an inline script redirects unless location.hostname is imgur's, and
+ *    from a file:// start page it read the empty host of the page being
+ *    replaced, redirected, and reloaded forever.
+ *
+ * So pick the authority by which document we are. Once ours is the one the
+ * window displays, the window is right and pushState is accounted for; until
+ * then only the content knows its own address.
+ */
+static nsurl *location_url(JSContext *ctx, location_private_t *priv)
+{
+	window_private_t *priv_win = location_window_private(ctx, priv);
+	struct browser_window *bw = priv_win ? priv_win->win : NULL;
+	struct html_content *htmlc = priv_win ? priv_win->htmlc : NULL;
+
+	if (location_is_displayed(bw, htmlc)) {
+		return browser_window_access_document_url(bw);
+	}
+
+	if (htmlc != NULL) {
+		return content_get_url(&htmlc->base);
+	}
+
+	if (bw != NULL) {
+		return browser_window_access_document_url(bw);
+	}
+
+	return priv->url;
+}
+
+/* What a relative URL is resolved against.
+ *
+ * The document's BASE url, which is not its address: they differ for a
+ * document carrying `<base href>`, and for about:blank, which has no base of
+ * its own and borrows the base of the context that created it
+ * (html_kos_inherit_base_url). Resolving against the address instead made the
+ * commonest scripted-iframe idiom fail --
+ *
+ *     f.contentWindow.location.replace('child.html')
+ *
+ * joined `child.html` onto `about:blank` and asked for `about:child.html`,
+ * which came back as "Unknown page".
+ */
+static nsurl *location_base(JSContext *ctx, location_private_t *priv)
+{
+	window_private_t *priv_win = location_window_private(ctx, priv);
+
+	if (priv_win != NULL && priv_win->htmlc != NULL &&
+	    priv_win->htmlc->base_url != NULL) {
+		return priv_win->htmlc->base_url;
+	}
+	return location_url(ctx, priv);
+}
+
+/* Component setters.
+ *
+ * Only href had one, so every other assignment was a silent no-op: writing to
+ * an accessor with no setter throws nothing outside strict mode, which is why
+ * pages that navigate this way appeared to work and simply did nothing.
+ * builds.kolibrios.org's List/Grid switch is exactly that --
+ *     window.location.search = qs.toString();
+ *
+ * Each assignment is a navigation to whatever URL the substitution produces.
+ * The substitution itself is nsk_url_with_part(), shared with the anchor, so
+ * the awkward questions -- does pathname= keep the query, does host= take a
+ * port -- are answered in one place for both. */
+/* A '#' in the string makes this a fragment navigation, even when nothing
+ * follows it: "https://nakarte.me/#" joins to a URL with no fragment at all,
+ * so browser_window_navigate() saw a plain navigation to the document's own
+ * URL and refetched it. nakarte.me writes its map state with
+ *     location.replace(origin + pathname + search + "#" + state)
+ * and the state is empty on first run, so every load reloaded the page,
+ * forever (2026-09-23). Same-document or not is still decided by
+ * browser_window_navigate(); this only lets it ask. */
+static enum browser_window_nav_flags location_frag_flag(const char *url)
+{
+	return (url != NULL && strchr(url, '#') != NULL) ?
+		BW_NAVIGATE_FRAGMENT : BW_NAVIGATE_NONE;
+}
+
+static void location_navigate_part(JSContext *ctx, location_private_t *priv,
+				   enum nsk_url_part part, const char *value)
+{
+	struct browser_window *bw = location_window(ctx, priv);
+	enum browser_window_nav_flags flags = BW_NAVIGATE_HISTORY;
+	nsurl *newurl;
+
+	if (bw == NULL || value == NULL) {
+		return;
+	}
+
+	newurl = nsk_url_with_part(location_url(ctx, priv), part, value);
+	if (newurl == NULL) {
+		return;	/* an assignment that cannot be made is a no-op */
+	}
+
+	/* location.hash= is never a reload. The spec returns early when the
+	 * fragment is unchanged, and otherwise navigates within the document.
+	 * "" and "#" join to a URL with no fragment at all, so the navigate
+	 * below never took its fragment branch and refetched the page.
+	 * web.telegram.org/a clears the hash on AUTH_KEY_UNREGISTERED, which
+	 * reloaded the app, which hit the same error again, forever. */
+	if (part == NSK_URL_HASH) {
+		nsurl *cur = location_url(ctx, priv);
+		lwc_string *of = nsurl_get_component(cur, NSURL_FRAGMENT);
+		lwc_string *nf = nsurl_get_component(newurl, NSURL_FRAGMENT);
+		bool same = false;
+
+		if (nsurl_compare(cur, newurl, NSURL_COMPLETE)) {
+			if (of == NULL || nf == NULL) {
+				same = (of == nf);
+			} else if (lwc_string_isequal(of, nf, &same) !=
+				   lwc_error_ok) {
+				same = false;
+			}
+		}
+
+		if (of != NULL) lwc_string_unref(of);
+		if (nf != NULL) lwc_string_unref(nf);
+		if (same) {
+			nsk_log_navsrc("location.hash= unchanged", newurl);
+			nsurl_unref(newurl);
+			return;
+		}
+		flags |= BW_NAVIGATE_FRAGMENT;
+	}
+
+	nsk_log_navsrc("location.component=", newurl);
+	if (browser_window_nav_blocked(bw, newurl)) {
+		nsurl_unref(newurl);
+		return;
+	}
+	browser_window_navigate(bw, newurl, NULL, flags, NULL, NULL, NULL);
+	nsurl_unref(newurl);
+}
+
+static JSValue location_go(JSContext *ctx, location_private_t *priv,
+			   JSValueConst arg, const char *how,
+			   enum browser_window_nav_flags flags)
+{
+	/* The window this Location speaks for, which is not necessarily the
+	 * one whose script is running (see location_window_private). */
+	window_private_t *priv_win = location_window_private(ctx, priv);
+	const char *url;
+	nsurl *joined;
+
+	if (priv_win == NULL || priv_win->win == NULL) {
+		NSLOG(netsurf, INFO, "failed to get browser context");
+		return JS_UNDEFINED;
+	}
+	url = JS_ToCString(ctx, arg);
+	if (url == NULL) {
+		return JS_EXCEPTION;
+	}
+	/* Only fails out of memory, and then leaves `joined` unwritten. */
+	if (nsurl_join(location_base(ctx, priv), url, &joined) == NSERROR_OK) {
+		nsk_log_navsrc(how, joined);
+		if (!browser_window_nav_blocked(priv_win->win, joined)) {
+			browser_window_navigate(priv_win->win, joined, NULL,
+					flags | location_frag_flag(url),
+					NULL, NULL, NULL);
+		}
+		nsurl_unref(joined);
+	}
+	JS_FreeCString(ctx, url);
+	return JS_UNDEFINED;
+}
+
+/* A component setter: navigate to the URL with that part replaced. */
+static JSValue location_set_part(JSContext *ctx, location_private_t *priv,
+				 JSValueConst val, enum nsk_url_part part)
+{
+	const char *v = JS_ToCString(ctx, val);
+
+	if (v == NULL) {
+		return JS_EXCEPTION;
+	}
+	location_navigate_part(ctx, priv, part, v);
+	JS_FreeCString(ctx, v);
+	return JS_UNDEFINED;
+}
+%}
+
+init Location(nsurl *url)
+%{
+	priv->url = url;
+	nsurl_ref(url);
+%}
+
+fini Location()
+%{
+	nsurl_unref(priv->url);
+%}
+
+method Location::reload()
+%{
+	/* The window this Location speaks for, which is not necessarily the
+	 * one whose script is running (see location_window_private). */
+	window_private_t *priv_win = location_window_private(ctx, priv);
+
+	if (priv_win != NULL && priv_win->win != NULL) {
+		nsk_log_navsrc("location.reload", priv->url);
+		/* browser_window_reload() refuses while the window has a
+		 * loading_content -- which is exactly when an inline script
+		 * of that loading document runs. wordreference.com answers
+		 * 418 with `document.cookie = ...; location.reload()`, and
+		 * the refused reload left its challenge page on screen
+		 * (2026-09-21). A reload is a navigation to the document's
+		 * own URL; do that instead. */
+		if (browser_window_reload(priv_win->win, false) ==
+				NSERROR_INVALID && priv->url != NULL) {
+			browser_window_navigate(priv_win->win, priv->url,
+					NULL, BW_NAVIGATE_NONE,
+					NULL, NULL, NULL);
+		}
+	} else {
+		NSLOG(netsurf, INFO, "failed to get browser context");
+	}
+	return JS_UNDEFINED;
+%}
+
+method Location::assign()
+%{
+	return location_go(ctx, priv, argv[0], "location.assign",
+			   BW_NAVIGATE_HISTORY);
+%}
+
+method Location::replace()
+%{
+	return location_go(ctx, priv, argv[0], "location.replace",
+			   BW_NAVIGATE_NONE);
+%}
+
+/* String conversion: pages rely on implicit coercion, e.g.
+ * document.write(document.location). Without toString Duktape falls back to
+ * Object.prototype.toString and prints "[object Location]". */
+method Location::toString()
+%{
+	/* Defined as returning the same string as href, so it goes through
+	 * the same code -- fragment included. */
+	return nsk_push_url_part(ctx, location_url(ctx, priv), NSK_URL_HREF);
+%}
+
+/* The component getters all go through the shared nsk_push_url_part(), which
+ * is the same code the anchor and URL use, so the three of them cannot drift
+ * apart on the punctuation rules. Two answers change by moving here, both
+ * towards the spec: href now carries the fragment (NSURL_COMPLETE stops short
+ * of it, so location.href lost the "#section" that location.hash reported),
+ * and host carries the port. */
+getter Location::href()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv), NSK_URL_HREF);
+%}
+
+setter Location::href()
+%{
+	return location_go(ctx, priv, val, "location.href=",
+			   BW_NAVIGATE_HISTORY);
+%}
+
+getter Location::origin()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_ORIGIN);
+%}
+
+/* The separator belongs to the value for these three: location.protocol is
+ * "https:", .search is "?a=1", .hash is "#top". nsurl only emits the
+ * punctuation when the component is asked for alongside its neighbours, so
+ * fetching one in isolation dropped it -- and the two checks scripts write
+ * most often about a URL are
+ *     if (location.protocol !== 'https:')
+ *     if (location.hash === '#something')
+ * both of which then quietly took the wrong branch forever. */
+getter Location::protocol()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_PROTOCOL);
+%}
+
+
+getter Location::username()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_USERNAME);
+%}
+
+
+getter Location::password()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_PASSWORD);
+%}
+
+
+getter Location::host()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_HOST);
+%}
+
+
+getter Location::hostname()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_HOSTNAME);
+%}
+
+
+
+getter Location::port()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_PORT);
+%}
+
+
+getter Location::pathname()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_PATHNAME);
+%}
+
+
+/* See the note on the protocol getter: the '?' is part of the value. */
+getter Location::search()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_SEARCH);
+%}
+
+
+
+setter Location::search()
+%{
+	return location_set_part(ctx, priv, val, NSK_URL_SEARCH);
+%}
+
+setter Location::hash()
+%{
+	return location_set_part(ctx, priv, val, NSK_URL_HASH);
+%}
+
+setter Location::pathname()
+%{
+	return location_set_part(ctx, priv, val, NSK_URL_PATHNAME);
+%}
+
+/* location.protocol = "https" and = "https:" must both work: the trailing
+ * colon is part of the getter's value, and the spec's parser tolerates it on
+ * assignment. Anything that is not a scheme name is ignored rather than
+ * navigated to, since a bad scheme here would otherwise reparse the whole URL
+ * into something unrelated. */
+setter Location::protocol()
+%{
+	const char *v = JS_ToCString(ctx, val);
+	char buf[32];
+	size_t i;
+
+	if (v == NULL) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; i < sizeof(buf) - 1 && v[i] != '\0' && v[i] != ':'; i++) {
+		if (!isalnum((unsigned char)v[i]) && v[i] != '+' &&
+		    v[i] != '-' && v[i] != '.') {
+			break;
+		}
+		buf[i] = v[i];
+	}
+	buf[i] = '\0';
+	if (i > 0 && (v[i] == '\0' || v[i] == ':')) {
+		location_navigate_part(ctx, priv, NSK_URL_PROTOCOL, buf);
+	}
+	JS_FreeCString(ctx, v);
+	return JS_UNDEFINED;
+%}
+
+/* location.host takes "host" or "host:port"; location.hostname is the host
+ * alone, and a port wrongly included there is dropped. Both splits happen in
+ * nsk_url_with_part(). */
+setter Location::host()
+%{
+	const char *v = JS_ToCString(ctx, val);
+
+	if (v == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (*v != '\0') {
+		location_navigate_part(ctx, priv, NSK_URL_HOST, v);
+	}
+	JS_FreeCString(ctx, v);
+	return JS_UNDEFINED;
+%}
+
+setter Location::hostname()
+%{
+	const char *v = JS_ToCString(ctx, val);
+
+	if (v == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (*v != '\0') {
+		location_navigate_part(ctx, priv, NSK_URL_HOSTNAME, v);
+	}
+	JS_FreeCString(ctx, v);
+	return JS_UNDEFINED;
+%}
+
+/* An empty string removes the port, per the URL spec; a non-numeric one is
+ * ignored rather than smuggled into the authority. */
+setter Location::port()
+%{
+	const char *v = JS_ToCString(ctx, val);
+	size_t i;
+
+	if (v == NULL) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; v[i] != '\0'; i++) {
+		if (!isdigit((unsigned char)v[i])) {
+			break;
+		}
+	}
+	if (v[i] == '\0') {
+		location_navigate_part(ctx, priv, NSK_URL_PORT, v);
+	}
+	JS_FreeCString(ctx, v);
+	return JS_UNDEFINED;
+%}
+
+/* See the note on the protocol getter: the '#' is part of the value. */
+getter Location::hash()
+%{
+	return nsk_push_url_part(ctx, location_url(ctx, priv),
+				NSK_URL_HASH);
+%}
+
+
+
+/* Credentials in a URL cannot be rewritten in place here -- there is no
+ * navigation that preserves them -- and no living page depends on assigning
+ * them.  Accepted and dropped, so the assignment at least does not throw. */
+setter Location::username()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+setter Location::password()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+/* No frame ancestry is tracked across origins, so the list is empty --
+ * which is also what a top-level page sees in every browser. */
+getter Location::ancestorOrigins()
+%{
+	(void) priv;
+	return JS_NewArray(ctx);
+%}

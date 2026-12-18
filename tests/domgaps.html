@@ -1,0 +1,2169 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>DOM gaps: bindings that were declared but did nothing</title>
+<!--
+  Checks every binding closed in the "stub detector" pass, plus the ones
+  deliberately left open, so the page doubles as a status board.
+
+  The bug class this is about: nsgenbind emits a C function for every IDL
+  attribute whether or not a .bnd implements it, so the property IS on the
+  prototype and reading it gives undefined. `'foo' in obj` is therefore
+  useless as a check -- every test below reads the value and inspects it.
+
+  Open it in Chrome first: everything in AUTOMATIC should be green there, so
+  a red row is a port bug rather than a bad expectation. The MANUAL blocks
+  need a scroll, a keystroke and a few clicks.
+
+  Findable with hosttools/stubscan.py; see MEMORY netsurf-stubscan.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+h2 {
+	font-size: 1.05em; margin: 28px 0 8px; padding-bottom: 4px;
+	border-bottom: 2px solid #8884;
+}
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+.skip { color: #8a6d00; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 22em; }
+.manual {
+	border: 1px solid #8886; border-radius: 6px;
+	padding: 10px 12px; margin: 10px 0;
+}
+.manual h3 { margin: 0 0 6px; font-size: .95em; }
+.manual .out {
+	font-family: ui-monospace, monospace; font-size: 12px;
+	white-space: pre-wrap; min-height: 1.4em;
+	background: #8881; padding: 6px 8px; border-radius: 4px; margin-top: 6px;
+}
+#wheelbox {
+	height: 90px; overflow: auto; border: 1px dashed #888;
+	padding: 8px; background: #8881;
+}
+#wheelbox div { height: 400px; }
+button, input, textarea, select { font: inherit; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 4px 0; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+</style>
+
+<h1>DOM gaps</h1>
+<p class=lede>Bindings that used to be declared in the IDL and do nothing —
+so <code>'x' in obj</code> was true and <code>obj.x</code> was
+<code>undefined</code>.</p>
+
+<div id=summary>running…</div>
+
+<h2>Automatic</h2>
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<h2>Manual</h2>
+
+<div class=manual>
+	<h3>1. Wheel events</h3>
+	<p>Scroll the wheel over the dashed box. Nothing used to fire a
+	<code>wheel</code> event at all, and the deltas read
+	<code>undefined</code>.</p>
+	<div id=wheelbox><div>scroll here</div></div>
+	<div class=row>
+		<label><input type=checkbox id=wheelprevent> preventDefault
+			(the box should stop scrolling)</label>
+	</div>
+	<div class=out id=wheelout>no wheel event yet</div>
+</div>
+
+<div class=manual>
+	<h3>2. Keyboard legacy codes</h3>
+	<p>Type into the field — letters, Enter, arrows, punctuation.</p>
+	<div class=row><input id=keyin size=30 placeholder="type here"></div>
+	<div class=out id=keyout>no keydown yet</div>
+</div>
+
+<div class=manual>
+	<h3>3. Focus and activeElement</h3>
+	<div class=row>
+		<button id=f1>focus me</button>
+		<button id=f2>focus the field →</button>
+		<input id=f3 size=16 value="a field">
+		<button id=f4>blur whatever has focus</button>
+	</div>
+	<div class=out id=focusout>—</div>
+</div>
+
+<div class=manual>
+	<h3>4. Text selection</h3>
+	<div class=row>
+		<input id=selin size=34 value="0123456789 abcdefghij">
+		<button id=selset>setSelectionRange(4, 11)</button>
+		<button id=selall>select()</button>
+		<button id=selread>read</button>
+	</div>
+	<div class=out id=selout>—</div>
+</div>
+
+<div class=manual>
+	<h3>5. &lt;details&gt; and &lt;dialog&gt;</h3>
+	<details id=det><summary>a disclosure</summary>its content</details>
+	<div class=row>
+		<button id=dettoggle>d.open = !d.open</button>
+		<button id=dlgopen>dialog.showModal()</button>
+	</div>
+	<dialog id=dlg>
+		<p>a dialog</p>
+		<button id=dlgclose>close("chosen")</button>
+	</dialog>
+	<div class=out id=dlgout>—</div>
+</div>
+
+<div class=manual>
+	<h3>6. Pointer handler attributes</h3>
+	<p><code>addEventListener('pointerdown')</code> already worked;
+	<code>el.onpointerdown = fn</code> dropped the function.</p>
+	<div class=row><button id=ptr>press me</button></div>
+	<div class=out id=ptrout>—</div>
+</div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0, skip = 0;
+
+	function show(v) {
+		if (typeof v === 'string') return JSON.stringify(v);
+		if (v === undefined) return 'undefined';
+		if (v === null) return 'null';
+		if (typeof v === 'object') {
+			try { return Object.prototype.toString.call(v); }
+			catch (e) { return '[object?]'; }
+		}
+		return String(v);
+	}
+
+	/* fn returns [gotValue, okBoolean] or throws. `want` is only ever
+	 * displayed -- the predicate lives in fn, so a check can be loose
+	 * about the exact value while still being strict about the shape. */
+	function check(name, want, fn) {
+		var got, ok, cls;
+		try {
+			var r = fn();
+			got = r[0];
+			ok = r[1];
+		} catch (e) {
+			got = 'threw: ' + e;
+			ok = false;
+		}
+		if (ok === 'skip') { skip++; cls = 'skip'; }
+		else if (ok) { pass++; cls = 'ok'; }
+		else { fail++; cls = 'bad'; }
+
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = show(got);
+		tr.cells[3].textContent =
+			ok === 'skip' ? 'open' : (ok ? 'pass' : 'FAIL');
+		tbody.appendChild(tr);
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	/* A scratch subtree, in the document so layout-dependent things work,
+	 * but out of sight. */
+	var sand = document.createElement('div');
+	sand.style.cssText = 'position:absolute;left:-9999px;top:0;width:300px';
+	document.body.appendChild(sand);
+
+	function el(html) {
+		sand.innerHTML = html;
+		return sand.firstElementChild;
+	}
+
+	/* Same as open_() below, hoisted: a couple of the groups above have
+	 * deliberately-open rows too, and an open row is amber rather than
+	 * red so a real regression still stands out. */
+	function open_early(name, fn) {
+		check(name, 'not implemented yet', function () {
+			var got;
+			try { got = fn(); } catch (e) { got = 'throws'; }
+			return [got, 'skip'];
+		});
+	}
+
+	var isNum = function (v) { return typeof v === 'number' && v === v; };
+	var isStr = function (v) { return typeof v === 'string'; };
+	var isBool = function (v) { return typeof v === 'boolean'; };
+
+	/* ---- focus ------------------------------------------------------ */
+	group('focus');
+
+	check('document.activeElement', 'an element, never undefined', function () {
+		var a = document.activeElement;
+		return [a && a.tagName, !!(a && a.nodeType === 1)];
+	});
+
+	check('document.hasFocus()', 'a boolean', function () {
+		var v = document.hasFocus();
+		return [v, isBool(v)];
+	});
+
+	check('el.tabIndex, <div>', '-1', function () {
+		var v = el('<div></div>').tabIndex;
+		return [v, v === -1];
+	});
+
+	check('el.tabIndex, <a href>', '0', function () {
+		var v = el('<a href="#">x</a>').tabIndex;
+		return [v, v === 0];
+	});
+
+	check('el.tabIndex, tabindex="3"', '3', function () {
+		var v = el('<div tabindex="3"></div>').tabIndex;
+		return [v, v === 3];
+	});
+
+	check('el.tabIndex = 5 round trip', '5', function () {
+		var d = el('<div></div>');
+		d.tabIndex = 5;
+		return [d.tabIndex + '/' + d.getAttribute('tabindex'),
+			d.tabIndex === 5 && d.getAttribute('tabindex') === '5'];
+	});
+
+	check('typeof el.focus / el.blur', 'function/function', function () {
+		var d = el('<div></div>');
+		return [typeof d.focus + '/' + typeof d.blur,
+			typeof d.focus === 'function' &&
+			typeof d.blur === 'function'];
+	});
+
+	/* ---- Node / DocumentFragment ------------------------------------ */
+	group('Node and DocumentFragment');
+
+	check('node.isConnected, in document', 'true', function () {
+		var v = sand.isConnected;
+		return [v, v === true];
+	});
+
+	check('node.isConnected, detached', 'false', function () {
+		var v = document.createElement('p').isConnected;
+		return [v, v === false];
+	});
+
+	check('node.isConnected, in a fragment', 'false', function () {
+		var f = document.createDocumentFragment();
+		var p = document.createElement('p');
+		f.appendChild(p);
+		return [p.isConnected, p.isConnected === false];
+	});
+
+	function frag() {
+		var f = document.createDocumentFragment();
+		var d = document.createElement('div');
+		d.id = 'inner';
+		d.className = 'x';
+		d.appendChild(document.createElement('span'));
+		f.appendChild(document.createTextNode('text'));
+		f.appendChild(d);
+		f.appendChild(document.createElement('b'));
+		return f;
+	}
+
+	check('fragment.children.length', '2', function () {
+		var v = frag().children.length;
+		return [v, v === 2];
+	});
+
+	check('fragment.childElementCount', '2', function () {
+		var v = frag().childElementCount;
+		return [v, v === 2];
+	});
+
+	check('fragment.firstElementChild', 'DIV', function () {
+		var v = frag().firstElementChild;
+		return [v && v.tagName, !!v && v.tagName === 'DIV'];
+	});
+
+	check('fragment.lastElementChild', 'B', function () {
+		var v = frag().lastElementChild;
+		return [v && v.tagName, !!v && v.tagName === 'B'];
+	});
+
+	check('fragment.querySelector(".x span")', 'SPAN', function () {
+		var v = frag().querySelector('.x span');
+		return [v && v.tagName, !!v && v.tagName === 'SPAN'];
+	});
+
+	check('fragment.querySelectorAll("*").length', '3', function () {
+		var v = frag().querySelectorAll('*').length;
+		return [v, v === 3];
+	});
+
+	check('fragment.getElementById("inner")', 'DIV', function () {
+		var v = frag().getElementById('inner');
+		return [v && v.tagName, !!v && v.tagName === 'DIV'];
+	});
+
+	check('fragment.prepend() really prepends',
+	      'first child is EM', function () {
+		var f = frag();
+		f.prepend(document.createElement('em'));
+		return [f.firstElementChild && f.firstElementChild.tagName,
+			!!f.firstElementChild &&
+			f.firstElementChild.tagName === 'EM'];
+	});
+
+	check('fragment.append() really appends',
+	      'last child is I', function () {
+		var f = frag();
+		f.append(document.createElement('i'));
+		return [f.lastElementChild && f.lastElementChild.tagName,
+			!!f.lastElementChild &&
+			f.lastElementChild.tagName === 'I'];
+	});
+
+	/* ---- global HTML attributes -------------------------------------- */
+	group('global HTML attributes');
+
+	check('el.hidden = true sets the attribute', 'true / ""', function () {
+		var d = el('<div></div>');
+		d.hidden = true;
+		return [d.hidden + ' / ' + JSON.stringify(d.getAttribute('hidden')),
+			d.hidden === true && d.getAttribute('hidden') !== null];
+	});
+
+	check('el.hidden = false removes it', 'false / null', function () {
+		var d = el('<div hidden></div>');
+		d.hidden = false;
+		return [d.hidden + ' / ' + d.getAttribute('hidden'),
+			d.hidden === false && d.getAttribute('hidden') === null];
+	});
+
+	check('el.contentEditable default', '"inherit"', function () {
+		var v = el('<div></div>').contentEditable;
+		return [v, v === 'inherit'];
+	});
+
+	check('el.contentEditable = "true"', '"true"', function () {
+		var d = el('<div></div>');
+		d.contentEditable = 'true';
+		return [d.contentEditable, d.contentEditable === 'true'];
+	});
+
+	check('el.isContentEditable inherits',
+	      'true on a child of [contenteditable]', function () {
+		var d = el('<div contenteditable="true"><p>x</p></div>');
+		var v = d.firstElementChild.isContentEditable;
+		return [v, v === true];
+	});
+
+	check('el.isContentEditable, plain div', 'false', function () {
+		var v = el('<div></div>').isContentEditable;
+		return [v, v === false];
+	});
+
+	check('el.draggable round trip', 'true', function () {
+		var d = el('<div></div>');
+		d.draggable = true;
+		return [d.draggable + ' / ' + d.getAttribute('draggable'),
+			d.draggable === true &&
+			d.getAttribute('draggable') === 'true'];
+	});
+
+	check('el.spellcheck default', 'true', function () {
+		var v = el('<div></div>').spellcheck;
+		return [v, v === true];
+	});
+
+	check('el.translate, translate="no"', 'false', function () {
+		var v = el('<div translate="no"></div>').translate;
+		return [v, v === false];
+	});
+
+	check('el.accessKey round trip', '"k"', function () {
+		var d = el('<div></div>');
+		d.accessKey = 'k';
+		return [d.accessKey, d.accessKey === 'k'];
+	});
+
+	/* ---- reflected attributes ---------------------------------------- */
+	group('reflected attributes');
+
+	check('a.relList is a DOMTokenList',
+	      'contains("noopener") === true', function () {
+		var a = el('<a href="#" rel="noopener nofollow">x</a>');
+		var l = a.relList;
+		return [l && (l.length + ' ' + l.contains('noopener')),
+			!!l && l.length === 2 && l.contains('noopener') === true];
+	});
+
+	check('a.relList is the same object each read', 'true', function () {
+		var a = el('<a href="#" rel="x">y</a>');
+		return [a.relList === a.relList, a.relList === a.relList];
+	});
+
+	check('a.relList.add() writes rel', '"a b"', function () {
+		var a = el('<a href="#" rel="a">y</a>');
+		a.relList.add('b');
+		return [a.getAttribute('rel'),
+			/\ba\b/.test(a.getAttribute('rel') || '') &&
+			/\bb\b/.test(a.getAttribute('rel') || '')];
+	});
+
+	check('link.relList', 'contains("stylesheet")', function () {
+		var l = el('<link rel="stylesheet">').relList;
+		return [l && l.contains('stylesheet'),
+			!!l && l.contains('stylesheet') === true];
+	});
+
+	check('img.srcset', 'the attribute value', function () {
+		var v = el('<img srcset="a.png 1x, b.png 2x">').srcset;
+		return [v, v === 'a.png 1x, b.png 2x'];
+	});
+
+	check('img.sizes', '"100vw"', function () {
+		var v = el('<img sizes="100vw">').sizes;
+		return [v, v === '100vw'];
+	});
+
+	check('img.crossOrigin round trip', '"anonymous"', function () {
+		var i = el('<img>');
+		i.crossOrigin = 'anonymous';
+		return [i.crossOrigin, i.crossOrigin === 'anonymous'];
+	});
+
+	check('iframe.srcdoc', '"<p>hi</p>"', function () {
+		var f = el('<iframe></iframe>');
+		f.srcdoc = '<p>hi</p>';
+		return [f.srcdoc, f.srcdoc === '<p>hi</p>'];
+	});
+
+	check('iframe.sandbox is a DOMTokenList',
+	      'contains("allow-scripts")', function () {
+		var s = el('<iframe sandbox="allow-scripts"></iframe>').sandbox;
+		return [s && s.contains('allow-scripts'),
+			!!s && s.contains('allow-scripts') === true];
+	});
+
+	check('iframe.allowFullscreen', 'true', function () {
+		var v = el('<iframe allowfullscreen></iframe>').allowFullscreen;
+		return [v, v === true];
+	});
+
+	check('script.async = false clears the attribute',
+	      'false / null', function () {
+		var s = el('<script async></' + 'script>');
+		s.async = false;
+		return [s.async + ' / ' + s.getAttribute('async'),
+			s.async === false && s.getAttribute('async') === null];
+	});
+
+	check('script.nonce round trip', '"abc"', function () {
+		var s = el('<script></' + 'script>');
+		s.nonce = 'abc';
+		return [s.nonce, s.nonce === 'abc'];
+	});
+
+	check('link.sheet on a <link rel=stylesheet>',
+	      'an object, or null if not loaded', function () {
+		var v = el('<link rel="stylesheet" href="about:blank">').sheet;
+		return [v, v !== undefined];
+	});
+
+	check('ol.reversed', 'true', function () {
+		var v = el('<ol reversed></ol>').reversed;
+		return [v, v === true];
+	});
+
+	check('input.formAction round trip', '"/x"', function () {
+		var i = el('<input type=submit>');
+		i.formAction = '/x';
+		return [i.getAttribute('formaction'),
+			i.getAttribute('formaction') === '/x'];
+	});
+
+	check('input.formMethod', '"post"', function () {
+		var v = el('<input type=submit formmethod=post>').formMethod;
+		return [v, v === 'post'];
+	});
+
+	check('textarea.textLength', '5', function () {
+		var t = el('<textarea>hello</textarea>');
+		return [t.textLength, t.textLength === 5];
+	});
+
+	check('select.size, size="4"', '4', function () {
+		var v = el('<select size="4"><option>a</option></select>').size;
+		return [v, v === 4];
+	});
+
+	check('select.selectedOptions',
+	      'the two selected <option>s', function () {
+		var s = el('<select multiple>' +
+			'<option selected>a</option><option>b</option>' +
+			'<option selected>c</option></select>');
+		var o = s.selectedOptions;
+		return [o && (o.length + ': ' +
+			      (o[0] && o[0].text) + ',' + (o[1] && o[1].text)),
+			!!o && o.length === 2 &&
+			o[0].text === 'a' && o[1].text === 'c'];
+	});
+
+	check('input.labels, label[for]', '1 label', function () {
+		sand.innerHTML = '<label for="lt">L</label><input id="lt">';
+		var i = sand.querySelector('#lt');
+		return [i.labels && i.labels.length,
+			!!i.labels && i.labels.length === 1];
+	});
+
+	check('input.labels, wrapping label', '1 label', function () {
+		sand.innerHTML = '<label>L<input id="lw"></label>';
+		var i = sand.querySelector('#lw');
+		return [i.labels && i.labels.length,
+			!!i.labels && i.labels.length === 1];
+	});
+
+	/* ---- Document ---------------------------------------------------- */
+	group('Document');
+
+	check('document.doctype', 'a DocumentType named html', function () {
+		var d = document.doctype;
+		return [d && d.name, !!d && d.name === 'html'];
+	});
+
+	check('document.createAttribute("x")', 'an Attr', function () {
+		var a = document.createAttribute('data-x');
+		a.value = '1';
+		return [a && (a.name + '=' + a.value),
+			!!a && a.value === '1'];
+	});
+
+	check('document.adoptNode()', 'the node back', function () {
+		var p = document.createElement('p');
+		var v = document.adoptNode(p);
+		return [v && v.tagName, v === p];
+	});
+
+	/* ---- events ------------------------------------------------------ */
+	group('events');
+
+	check('WheelEvent exists', 'function', function () {
+		return [typeof WheelEvent, typeof WheelEvent === 'function'];
+	});
+
+	check('onpointerdown assignment sticks',
+	      'the same function back', function () {
+		var d = el('<div></div>');
+		var f = function () {};
+		d.onpointerdown = f;
+		return [typeof d.onpointerdown, d.onpointerdown === f];
+	});
+
+	check('onpointermove / onpointerup / onpointercancel',
+	      'all assignable', function () {
+		var d = el('<div></div>');
+		var f = function () {}, names =
+			['onpointermove', 'onpointerup', 'onpointercancel',
+			 'onpointerenter', 'onpointerleave', 'onpointerover',
+			 'onpointerout', 'ongotpointercapture',
+			 'onlostpointercapture'];
+		var bad = [];
+		for (var i = 0; i < names.length; i++) {
+			d[names[i]] = f;
+			if (d[names[i]] !== f) bad.push(names[i]);
+		}
+		return [bad.length ? bad.join(',') : 'all ' + names.length + ' ok',
+			bad.length === 0];
+	});
+
+	check('document.onerror assignment sticks', 'the function back',
+	      function () {
+		var f = function () {};
+		var was = document.onerror;
+		document.onerror = f;
+		var ok = document.onerror === f;
+		document.onerror = was;
+		return [ok, ok];
+	});
+
+	/* ---- canvas ------------------------------------------------------ */
+	group('canvas 2d');
+
+	var cx = (function () {
+		try { return document.createElement('canvas').getContext('2d'); }
+		catch (e) { return null; }
+	})();
+
+	check('canvas 2d context', 'an object', function () {
+		return [cx, !!cx];
+	});
+
+	check('ctx.font default', '"10px sans-serif"', function () {
+		if (!cx) return ['no context', false];
+		return [cx.font, /sans-serif/.test(String(cx.font))];
+	});
+
+	check('ctx.font round trip', '"bold 20px serif"', function () {
+		if (!cx) return ['no context', false];
+		cx.font = 'bold 20px serif';
+		return [cx.font, /20px/.test(String(cx.font))];
+	});
+
+	check('ctx.font survives save/restore', 'back to 20px', function () {
+		if (!cx) return ['no context', false];
+		cx.font = 'bold 20px serif';
+		cx.save();
+		cx.font = '40px monospace';
+		cx.restore();
+		return [cx.font, /20px/.test(String(cx.font))];
+	});
+
+	check('ctx.textAlign / textBaseline round trip',
+	      '"center" / "middle"', function () {
+		if (!cx) return ['no context', false];
+		cx.textAlign = 'center';
+		cx.textBaseline = 'middle';
+		return [cx.textAlign + ' / ' + cx.textBaseline,
+			cx.textAlign === 'center' &&
+			cx.textBaseline === 'middle'];
+	});
+
+	check('ctx.globalAlpha round trip', '0.5', function () {
+		if (!cx) return ['no context', false];
+		cx.globalAlpha = 0.5;
+		return [cx.globalAlpha, cx.globalAlpha === 0.5];
+	});
+
+	check('ctx.lineCap / lineJoin / miterLimit',
+	      '"round" / "bevel" / 3', function () {
+		if (!cx) return ['no context', false];
+		cx.lineCap = 'round';
+		cx.lineJoin = 'bevel';
+		cx.miterLimit = 3;
+		return [cx.lineCap + ' / ' + cx.lineJoin + ' / ' + cx.miterLimit,
+			cx.lineCap === 'round' && cx.lineJoin === 'bevel' &&
+			cx.miterLimit === 3];
+	});
+
+	check('ctx.measureText().width', 'a positive number', function () {
+		if (!cx) return ['no context', false];
+		cx.font = '20px sans-serif';
+		var w = cx.measureText('Hello world').width;
+		return [w, isNum(w) && w > 0];
+	});
+
+	check('measureText scales with the font',
+	      '40px wider than 10px', function () {
+		if (!cx) return ['no context', false];
+		cx.font = '10px sans-serif';
+		var a = cx.measureText('Hello world').width;
+		cx.font = '40px sans-serif';
+		var b = cx.measureText('Hello world').width;
+		return [a + ' -> ' + b, isNum(a) && isNum(b) && b > a * 1.5];
+	});
+
+	check('measureText("") is 0', '0', function () {
+		if (!cx) return ['no context', false];
+		var w = cx.measureText('').width;
+		return [w, w === 0];
+	});
+
+	check('measureText box metrics', 'numbers, not undefined', function () {
+		if (!cx) return ['no context', false];
+		var m = cx.measureText('Hg');
+		return [m.actualBoundingBoxAscent + '/' +
+			m.actualBoundingBoxDescent,
+			isNum(m.actualBoundingBoxAscent) &&
+			isNum(m.actualBoundingBoxDescent)];
+	});
+
+	/* ---- canvas pixel readback: a bisect ------------------------------
+	 *
+	 * On the port every pixel test below reads 0,0,0,0 -- including
+	 * fillRect, which predates all the geometry work.  So the fault is
+	 * somewhere in draw -> bitmap -> getImageData -> ImageData.data, and
+	 * these four rows say which link.  Read them top down; the first one
+	 * that fails is the broken link, and the ones after it are noise.
+	 *
+	 *   1 fails -> the ImageData buffer and its typed-array view are not
+	 *             the same memory (the QuickJS duk_push_buffer shim).
+	 *   2 fails -> ...or the view is fine but createImageData is wrong.
+	 *   3 fails -> the round trip through the canvas bitmap is broken:
+	 *             putImageData or getImageData, not the drawing code.
+	 *   4 fails -> only drawing is broken; the readback path is sound.
+	 */
+	group('canvas pixel readback (bisect)');
+
+	check('1. createImageData gives a data array of the right length',
+	      'w*h*4 = 16', function () {
+		if (!cx) return ['no context', false];
+		var d = cx.createImageData(2, 2);
+
+		return [d && d.data && d.data.length,
+			!!d && !!d.data && d.data.length === 16];
+	});
+
+	check('2. writing ImageData.data is readable back',
+	      '[1,2,3,4]', function () {
+		if (!cx) return ['no context', false];
+		var d = cx.createImageData(2, 2);
+
+		d.data[0] = 1; d.data[1] = 2; d.data[2] = 3; d.data[3] = 4;
+		return [[d.data[0], d.data[1], d.data[2],
+			 d.data[3]].join(','),
+			d.data[0] === 1 && d.data[3] === 4];
+	});
+
+	check('3. putImageData then getImageData round trips',
+	      '10,20,30,255', function () {
+		var c = document.createElement('canvas');
+
+		c.width = 4;
+		c.height = 4;
+		var g = c.getContext('2d');
+		var d = g.createImageData(4, 4);
+		var i;
+
+		for (i = 0; i < d.data.length; i += 4) {
+			d.data[i] = 10;
+			d.data[i + 1] = 20;
+			d.data[i + 2] = 30;
+			d.data[i + 3] = 255;
+		}
+		g.putImageData(d, 0, 0);
+
+		var back = g.getImageData(0, 0, 4, 4).data;
+
+		return [[back[0], back[1], back[2], back[3]].join(','),
+			back[0] === 10 && back[1] === 20 &&
+			back[2] === 30 && back[3] === 255];
+	});
+
+	check('4. fillRect then getImageData', '255,0,0,255', function () {
+		var c = document.createElement('canvas');
+
+		c.width = 4;
+		c.height = 4;
+		var g = c.getContext('2d');
+
+		g.fillStyle = 'rgb(255,0,0)';
+		g.fillRect(0, 0, 4, 4);
+
+		var back = g.getImageData(0, 0, 4, 4).data;
+
+		return [[back[0], back[1], back[2], back[3]].join(','),
+			back[0] === 255 && back[3] === 255];
+	});
+
+	check('canvas.width round trip', '4', function () {
+		var c = document.createElement('canvas');
+
+		c.width = 4;
+		return [c.width + ' / attr=' + c.getAttribute('width'),
+			c.width === 4];
+	});
+
+	check('getContext returns the same object twice', 'true',
+	      function () {
+		var c = document.createElement('canvas');
+
+		return [c.getContext('2d') === c.getContext('2d'),
+			c.getContext('2d') === c.getContext('2d')];
+	});
+
+	/* ---- canvas geometry ---------------------------------------------
+	 *
+	 * The path is stored flattened, so a curve is checked by what it adds
+	 * to the filled shape rather than by reading control points back:
+	 * fill a quarter-disc and count the pixels that landed. */
+	group('canvas geometry');
+
+	/* A fresh canvas per test, so one failure cannot poison the next. */
+	function fresh(w, h) {
+		var c = document.createElement('canvas');
+
+		c.width = w || 100;
+		c.height = h || 100;
+		return c;
+	}
+
+	/* Fraction of the canvas that is not transparent black. */
+	function inkFraction(c) {
+		var g = c.getContext('2d');
+		var d = g.getImageData(0, 0, c.width, c.height).data;
+		var n = 0, i;
+
+		for (i = 3; i < d.length; i += 4) {
+			if (d[i] !== 0) n++;
+		}
+		return n / (c.width * c.height);
+	}
+
+	function pixelAt(c, x, y) {
+		var d = c.getContext('2d').getImageData(x, y, 1, 1).data;
+
+		return [d[0], d[1], d[2], d[3]].join(',');
+	}
+
+	check('bezierCurveTo bulges the shape out',
+	      'more ink than the straight-line version', function () {
+		function area(useCurve) {
+			var c = fresh(100, 100), g = c.getContext('2d');
+
+			g.fillStyle = '#000';
+			g.beginPath();
+			g.moveTo(10, 90);
+			if (useCurve) {
+				/* control points pull the top edge upward */
+				g.bezierCurveTo(10, 0, 90, 0, 90, 90);
+			} else {
+				g.lineTo(90, 90);
+			}
+			g.closePath();
+			g.fill();
+			return inkFraction(c);
+		}
+		var curved = area(true), flat = area(false);
+
+		return [flat.toFixed(3) + ' -> ' + curved.toFixed(3),
+			curved > flat + 0.1];
+	});
+
+	check('quadraticCurveTo bulges the shape out',
+	      'more ink than the straight-line version', function () {
+		function area(useCurve) {
+			var c = fresh(100, 100), g = c.getContext('2d');
+
+			g.fillStyle = '#000';
+			g.beginPath();
+			g.moveTo(10, 90);
+			if (useCurve) {
+				g.quadraticCurveTo(50, 0, 90, 90);
+			} else {
+				g.lineTo(90, 90);
+			}
+			g.closePath();
+			g.fill();
+			return inkFraction(c);
+		}
+		var curved = area(true), flat = area(false);
+
+		return [flat.toFixed(3) + ' -> ' + curved.toFixed(3),
+			curved > flat + 0.1];
+	});
+
+	check('arcTo rounds the corner off',
+	      'the corner pixel is empty, the middle is filled', function () {
+		var c = fresh(100, 100), g = c.getContext('2d');
+
+		g.fillStyle = '#000';
+		g.beginPath();
+		g.moveTo(0, 100);
+		g.lineTo(0, 0);
+		g.arcTo(100, 0, 100, 100, 40);   /* round the top-right */
+		g.lineTo(100, 100);
+		g.closePath();
+		g.fill();
+
+		return ['corner=' + pixelAt(c, 97, 3) +
+			' middle=' + pixelAt(c, 50, 50),
+			pixelAt(c, 97, 3) === '0,0,0,0' &&
+			pixelAt(c, 50, 50) !== '0,0,0,0'];
+	});
+
+	check('ellipse is wider than it is tall',
+	      'ink on the horizontal axis, none on the vertical',
+	      function () {
+		var c = fresh(100, 100), g = c.getContext('2d');
+
+		g.fillStyle = '#000';
+		g.beginPath();
+		g.ellipse(50, 50, 45, 15, 0, 0, Math.PI * 2);
+		g.fill();
+
+		return ['(90,50)=' + pixelAt(c, 90, 50) +
+			' (50,10)=' + pixelAt(c, 50, 10),
+			pixelAt(c, 90, 50) !== '0,0,0,0' &&
+			pixelAt(c, 50, 10) === '0,0,0,0'];
+	});
+
+	check('translate() moves the fill', 'ink at (60,60), none at (10,10)',
+	      function () {
+		var c = fresh(100, 100), g = c.getContext('2d');
+
+		g.fillStyle = '#000';
+		g.translate(50, 50);
+		g.fillRect(0, 0, 20, 20);
+
+		return ['(60,60)=' + pixelAt(c, 60, 60) +
+			' (10,10)=' + pixelAt(c, 10, 10),
+			pixelAt(c, 60, 60) !== '0,0,0,0' &&
+			pixelAt(c, 10, 10) === '0,0,0,0'];
+	});
+
+	check('setTransform replaces, it does not compose',
+	      'two setTransform(1,0,0,1,50,50) land in the same place',
+	      function () {
+		var c = fresh(100, 100), g = c.getContext('2d');
+
+		g.fillStyle = '#000';
+		g.setTransform(1, 0, 0, 1, 50, 50);
+		g.setTransform(1, 0, 0, 1, 50, 50);
+		g.fillRect(0, 0, 20, 20);
+
+		/* Composing would put it at (100,100), off the canvas. */
+		return ['(60,60)=' + pixelAt(c, 60, 60),
+			pixelAt(c, 60, 60) !== '0,0,0,0'];
+	});
+
+	check('resetTransform undoes a scale',
+	      'a 10x10 rect stays 10x10', function () {
+		var c = fresh(100, 100), g = c.getContext('2d');
+
+		g.fillStyle = '#000';
+		g.scale(4, 4);
+		g.resetTransform();
+		g.fillRect(0, 0, 10, 10);
+
+		return ['(5,5)=' + pixelAt(c, 5, 5) +
+			' (30,30)=' + pixelAt(c, 30, 30),
+			pixelAt(c, 5, 5) !== '0,0,0,0' &&
+			pixelAt(c, 30, 30) === '0,0,0,0'];
+	});
+
+	check('transform() composes onto the current matrix',
+	      'two translates of 25 land at 50', function () {
+		var c = fresh(100, 100), g = c.getContext('2d');
+
+		g.fillStyle = '#000';
+		g.transform(1, 0, 0, 1, 25, 25);
+		g.transform(1, 0, 0, 1, 25, 25);
+		g.fillRect(0, 0, 20, 20);
+
+		return ['(60,60)=' + pixelAt(c, 60, 60) +
+			' (35,35)=' + pixelAt(c, 35, 35),
+			pixelAt(c, 60, 60) !== '0,0,0,0' &&
+			pixelAt(c, 35, 35) === '0,0,0,0'];
+	});
+
+	check('drawImage copies a canvas', 'the red square arrives',
+	      function () {
+		var src = fresh(20, 20), sg = src.getContext('2d');
+		var dst = fresh(100, 100), dg = dst.getContext('2d');
+
+		sg.fillStyle = 'rgb(255,0,0)';
+		sg.fillRect(0, 0, 20, 20);
+		dg.drawImage(src, 40, 40);
+
+		return ['(45,45)=' + pixelAt(dst, 45, 45),
+			pixelAt(dst, 45, 45) === '255,0,0,255'];
+	});
+
+	check('drawImage scales', 'a 20px source fills a 60px destination',
+	      function () {
+		var src = fresh(20, 20), sg = src.getContext('2d');
+		var dst = fresh(100, 100), dg = dst.getContext('2d');
+
+		sg.fillStyle = 'rgb(0,0,255)';
+		sg.fillRect(0, 0, 20, 20);
+		dg.drawImage(src, 10, 10, 60, 60);
+
+		return ['(65,65)=' + pixelAt(dst, 65, 65) +
+			' (75,75)=' + pixelAt(dst, 75, 75),
+			pixelAt(dst, 65, 65) === '0,0,255,255' &&
+			pixelAt(dst, 75, 75) === '0,0,0,0'];
+	});
+
+	check('drawImage takes the source rectangle',
+	      'only the green quadrant is copied', function () {
+		var src = fresh(20, 20), sg = src.getContext('2d');
+		var dst = fresh(100, 100), dg = dst.getContext('2d');
+
+		sg.fillStyle = 'rgb(255,0,0)';
+		sg.fillRect(0, 0, 20, 20);
+		sg.fillStyle = 'rgb(0,255,0)';
+		sg.fillRect(10, 10, 10, 10);
+		/* copy only the bottom-right 10x10 */
+		dg.drawImage(src, 10, 10, 10, 10, 0, 0, 20, 20);
+
+		return ['(10,10)=' + pixelAt(dst, 10, 10),
+			pixelAt(dst, 10, 10) === '0,255,0,255'];
+	});
+
+	check('drawImage honours the current transform',
+	      'a translate moves the copy', function () {
+		var src = fresh(20, 20), sg = src.getContext('2d');
+		var dst = fresh(100, 100), dg = dst.getContext('2d');
+
+		sg.fillStyle = 'rgb(255,0,0)';
+		sg.fillRect(0, 0, 20, 20);
+		dg.translate(50, 50);
+		dg.drawImage(src, 0, 0);
+
+		return ['(55,55)=' + pixelAt(dst, 55, 55) +
+			' (5,5)=' + pixelAt(dst, 5, 5),
+			pixelAt(dst, 55, 55) === '255,0,0,255' &&
+			pixelAt(dst, 5, 5) === '0,0,0,0'];
+	});
+
+	check('isPointInPath', 'true inside the rect, false outside',
+	      function () {
+		var g = fresh(100, 100).getContext('2d');
+
+		g.beginPath();
+		g.rect(20, 20, 60, 60);
+
+		return ['in=' + g.isPointInPath(50, 50) +
+			' out=' + g.isPointInPath(5, 5),
+			g.isPointInPath(50, 50) === true &&
+			g.isPointInPath(5, 5) === false];
+	});
+
+	check('getLineDash round trip', '[4, 2]', function () {
+		var g = fresh().getContext('2d');
+
+		g.setLineDash([4, 2]);
+		return [JSON.stringify(g.getLineDash()),
+			g.getLineDash().length === 2 &&
+			g.getLineDash()[0] === 4 && g.getLineDash()[1] === 2];
+	});
+
+	check('getLineDash starts empty', '[]', function () {
+		var v = fresh().getContext('2d').getLineDash();
+
+		return [JSON.stringify(v), v.length === 0];
+	});
+
+	check('shadow state round trip', '5 / 2 / 3 / a colour', function () {
+		var g = fresh().getContext('2d');
+
+		g.shadowBlur = 5;
+		g.shadowOffsetX = 2;
+		g.shadowOffsetY = 3;
+		g.shadowColor = 'rgba(0, 0, 0, 0.5)';
+		return [[g.shadowBlur, g.shadowOffsetX, g.shadowOffsetY,
+			 g.shadowColor].join(' / '),
+			g.shadowBlur === 5 && g.shadowOffsetX === 2 &&
+			g.shadowOffsetY === 3 &&
+			/0\.5/.test(String(g.shadowColor))];
+	});
+
+	check('globalCompositeOperation round trip', '"multiply"',
+	      function () {
+		var g = fresh().getContext('2d');
+
+		g.globalCompositeOperation = 'multiply';
+		return [g.globalCompositeOperation,
+			g.globalCompositeOperation === 'multiply'];
+	});
+
+	check('globalCompositeOperation default', '"source-over"',
+	      function () {
+		var v = fresh().getContext('2d').globalCompositeOperation;
+
+		return [v, v === 'source-over'];
+	});
+
+	check('imageSmoothingEnabled round trip', 'false', function () {
+		var g = fresh().getContext('2d');
+
+		g.imageSmoothingEnabled = false;
+		return [g.imageSmoothingEnabled,
+			g.imageSmoothingEnabled === false];
+	});
+
+	/* ---- namespaced attributes ---------------------------------------- */
+	group('namespaced attributes');
+
+	var XLINK = 'http://www.w3.org/1999/xlink';
+	var SVGNS = 'http://www.w3.org/2000/svg';
+
+	check('setAttributeNS then getAttributeNS', '"#icon"', function () {
+		var d = el('<div></div>');
+
+		d.setAttributeNS(XLINK, 'xlink:href', '#icon');
+		return [d.getAttributeNS(XLINK, 'href'),
+			d.getAttributeNS(XLINK, 'href') === '#icon'];
+	});
+
+	check('getAttribute() finds a namespaced attribute by its QUALIFIED '
+	      + 'name', '"#icon" (libdom matches the local name only)',
+	      function () {
+		var d = el('<div></div>');
+
+		d.setAttributeNS(XLINK, 'xlink:href', '#icon');
+		/* The qualified name is how the plain API reaches it. */
+		return ['href=' + d.getAttribute('href') +
+			' xlink:href=' + d.getAttribute('xlink:href'),
+			d.getAttribute('xlink:href') === '#icon'];
+	});
+
+	check('hasAttributeNS', 'true then false', function () {
+		var d = el('<div></div>');
+
+		d.setAttributeNS(XLINK, 'xlink:href', '#a');
+		var before = d.hasAttributeNS(XLINK, 'href');
+
+		d.removeAttributeNS(XLINK, 'href');
+		var after = d.hasAttributeNS(XLINK, 'href');
+
+		return [before + ' -> ' + after,
+			before === true && after === false];
+	});
+
+	check('setAttributeNS(null, ...) is the plain attribute', '"1"',
+	      function () {
+		var d = el('<div></div>');
+
+		d.setAttributeNS(null, 'data-x', '1');
+		return [d.getAttribute('data-x'), d.getAttribute('data-x') === '1'];
+	});
+
+	check('a real SVG use element', 'xlink:href readable back',
+	      function () {
+		var svg = document.createElementNS(SVGNS, 'svg');
+		var use = document.createElementNS(SVGNS, 'use');
+
+		use.setAttributeNS(XLINK, 'xlink:href', '#sprite');
+		svg.appendChild(use);
+		return [use.getAttributeNS(XLINK, 'href'),
+			use.getAttributeNS(XLINK, 'href') === '#sprite'];
+	});
+
+	check('hasAttributes', 'false then true', function () {
+		var d = el('<div></div>');
+		var before = d.hasAttributes();
+
+		d.setAttribute('x', '1');
+		return [before + ' -> ' + d.hasAttributes(),
+			before === false && d.hasAttributes() === true];
+	});
+
+	/* Attr wrappers get the plain Node prototype, so .name and .value are
+	 * absent while .nodeValue -- from Node -- answers. Handing out real
+	 * Attr objects page-faulted the port during parsing; see the comment
+	 * on DOM_ATTRIBUTE_NODE in dukky.c. Marked open, not failing: the
+	 * revert is deliberate. */
+	open_early('getAttributeNode().name / .value', function () {
+		var d = el('<div data-k="v"></div>');
+		var a = d.getAttributeNode('data-k');
+
+		return a ? (a.name + '=' + a.value) : String(a);
+	});
+
+	open_early('attr.value (nodeValue and textContent do answer)',
+		   function () {
+		var d = el('<div data-k="v"></div>');
+		var a = d.attributes[0];
+
+		return [a.value, a.nodeValue, a.textContent].join(' / ');
+	});
+
+	check('attr.nodeValue = ... writes through', '"w"', function () {
+		var d = el('<div data-k="v"></div>');
+
+		d.attributes[0].nodeValue = 'w';
+		return [d.getAttribute('data-k'),
+			d.getAttribute('data-k') === 'w'];
+	});
+
+	/* Needs a real Attr for the instanceof gate; see above. */
+	open_early('setAttributeNode', function () {
+		var a = document.createAttribute('data-moved');
+		var d = el('<div></div>');
+
+		a.value = '1';
+		d.setAttributeNode(a);
+		return String(d.getAttribute('data-moved'));
+	});
+
+	/* ---- stylesheets --------------------------------------------------- */
+	group('stylesheets');
+
+	/* One <style> of our own, so nothing here depends on the page's CSS. */
+	var probeStyle = document.createElement('style');
+	probeStyle.textContent = '#sheetprobe { color: rgb(1, 2, 3); }';
+	document.head.appendChild(probeStyle);
+	var probeEl = document.createElement('div');
+	probeEl.id = 'sheetprobe';
+	document.body.appendChild(probeEl);
+
+	check('style.sheet exists', 'an object', function () {
+		return [probeStyle.sheet, !!probeStyle.sheet];
+	});
+
+	check('sheet.disabled default', 'false', function () {
+		var v = probeStyle.sheet && probeStyle.sheet.disabled;
+
+		return [v, v === false];
+	});
+
+	check('the probe rule applies', 'rgb(1, 2, 3)', function () {
+		var v = getComputedStyle(probeEl).color;
+
+		return [v, /1,\s*2,\s*3/.test(String(v))];
+	});
+
+	check('sheet.disabled = true round trip', 'true', function () {
+		if (!probeStyle.sheet) return ['no sheet', false];
+		probeStyle.sheet.disabled = true;
+		return [probeStyle.sheet.disabled,
+			probeStyle.sheet.disabled === true];
+	});
+
+	check('...and the rule stops applying',
+	      'no longer rgb(1, 2, 3)', function () {
+		var v = getComputedStyle(probeEl).color;
+
+		return [v, !/\b1,\s*2,\s*3/.test(String(v))];
+	});
+
+	check('sheet.disabled = false brings it back', 'rgb(1, 2, 3)',
+	      function () {
+		if (!probeStyle.sheet) return ['no sheet', false];
+		probeStyle.sheet.disabled = false;
+		var v = getComputedStyle(probeEl).color;
+
+		return [v, /1,\s*2,\s*3/.test(String(v))];
+	});
+
+	check('sheet.media', 'a mediaText, not undefined', function () {
+		var m = probeStyle.sheet && probeStyle.sheet.media;
+
+		return [m && m.mediaText, !!m && isStr(m.mediaText)];
+	});
+
+	check('sheet.parentStyleSheet', 'null for a top-level sheet',
+	      function () {
+		var v = probeStyle.sheet && probeStyle.sheet.parentStyleSheet;
+
+		return [v, v === null];
+	});
+
+	probeStyle.parentNode.removeChild(probeStyle);
+	probeEl.parentNode.removeChild(probeEl);
+
+	/* ---- CSSOM rules ---------------------------------------------------
+	 *
+	 * cssRules used to report only a length: the list was there, every
+	 * index on it was undefined, and so was every property of a rule.
+	 * That is the shape of gap that passes feature detection and fails a
+	 * line later, so these read the rules rather than count them. */
+	group('CSSOM rules');
+
+	var ruleStyle = document.createElement('style');
+
+	ruleStyle.textContent =
+		'@import url("nothing.css") screen;\n' +
+		'@namespace svg url(http://www.w3.org/2000/svg);\n' +
+		'.ruleprobe { color: rgb(4, 5, 6); width: 3px !important; }\n' +
+		'@media (min-width: 1px) { .m { color: red; } }\n';
+	document.head.appendChild(ruleStyle);
+
+	function rules() {
+		return ruleStyle.sheet && ruleStyle.sheet.cssRules;
+	}
+
+	function styleRule() {
+		var r = rules();
+		var i;
+
+		for (i = 0; r && i < r.length; i++) {
+			if (r[i] && r[i].type === 1) return r[i];
+		}
+		return null;
+	}
+
+	check('cssRules.length counts the rules', '4', function () {
+		var r = rules();
+
+		return [r && r.length, !!r && r.length === 4];
+	});
+
+	check('cssRules[n] is a rule object, not undefined',
+	      'an object', function () {
+		var r = rules();
+
+		return [r && typeof r[0], !!r && typeof r[0] === 'object' &&
+			r[0] !== null];
+	});
+
+	check('cssRules.item(n) agrees with cssRules[n]', 'true', function () {
+		var r = rules();
+
+		return [!!r && r.item(0) !== null && r.item(0) !== undefined,
+			!!r && r.item(0) !== null && r.item(0) !== undefined];
+	});
+
+	check('rule.type', '3, 10, 1, 4', function () {
+		var r = rules();
+		var got;
+
+		if (!r || r.length < 4) return ['no rules', false];
+		got = [r[0].type, r[1].type, r[2].type, r[3].type].join(', ');
+		return [got, got === '3, 10, 1, 4'];
+	});
+
+	check('rule.cssText', 'the rule source', function () {
+		var sr = styleRule();
+
+		return [sr && sr.cssText,
+			!!sr && /ruleprobe/.test(String(sr.cssText))];
+	});
+
+	check('styleRule.selectorText', '.ruleprobe', function () {
+		var sr = styleRule();
+
+		return [sr && sr.selectorText,
+			!!sr && String(sr.selectorText).trim() === '.ruleprobe'];
+	});
+
+	check('styleRule.style is a declaration', 'rgb(4, 5, 6)',
+	      function () {
+		var sr = styleRule();
+
+		if (!sr || !sr.style) return [sr && sr.style, false];
+		return [sr.style.getPropertyValue('color'),
+			/4,\s*5,\s*6/.test(
+				String(sr.style.getPropertyValue('color')))];
+	});
+
+	check('styleRule.style.length', '2', function () {
+		var sr = styleRule();
+
+		return [sr && sr.style && sr.style.length,
+			!!sr && !!sr.style && sr.style.length === 2];
+	});
+
+	check('getPropertyPriority', 'important', function () {
+		var sr = styleRule();
+
+		if (!sr || !sr.style) return ['no style', false];
+		return [sr.style.getPropertyPriority('width'),
+			sr.style.getPropertyPriority('width') === 'important'];
+	});
+
+	check('style.parentRule points back at the rule', 'true',
+	      function () {
+		var sr = styleRule();
+		var back = sr && sr.style && sr.style.parentRule;
+
+		return [back && back.selectorText,
+			!!back && String(back.selectorText).trim() ===
+				'.ruleprobe'];
+	});
+
+	check('element.style.parentRule is null', 'null', function () {
+		var d = document.createElement('div');
+
+		return [d.style.parentRule, d.style.parentRule === null];
+	});
+
+	check('rule.parentStyleSheet is the sheet', 'true', function () {
+		var sr = styleRule();
+		var ps = sr && sr.parentStyleSheet;
+
+		return [!!ps && ps.cssRules && ps.cssRules.length === 4,
+			!!ps && !!ps.cssRules && ps.cssRules.length === 4];
+	});
+
+	check('@import rule href', 'nothing.css', function () {
+		var r = rules();
+
+		return [r && r[0] && r[0].href,
+			!!r && !!r[0] && r[0].href === 'nothing.css'];
+	});
+
+	check('@namespace prefix and URI', 'svg / the SVG namespace',
+	      function () {
+		var r = rules();
+
+		if (!r || !r[1]) return ['no rule', false];
+		return [r[1].prefix + ' / ' + r[1].namespaceURI,
+			r[1].prefix === 'svg' &&
+			r[1].namespaceURI === 'http://www.w3.org/2000/svg'];
+	});
+
+	check('@media rule media.mediaText', '(min-width: 1px)',
+	      function () {
+		var r = rules();
+		var m = r && r[3] && r[3].media;
+
+		return [m && m.mediaText,
+			!!m && String(m.mediaText) === '(min-width: 1px)'];
+	});
+
+	/* ---- writes ------------------------------------------------------
+	 * A rule handle is an index into the sheet text, so a write through
+	 * one has to land in the sheet and restyle the page -- that is the
+	 * whole point of having the object at all. */
+	var writeEl = document.createElement('div');
+
+	writeEl.className = 'ruleprobe';
+	document.body.appendChild(writeEl);
+
+	check('the rule applies before any edit', 'rgb(4, 5, 6)',
+	      function () {
+		var v = getComputedStyle(writeEl).color;
+
+		return [v, /4,\s*5,\s*6/.test(String(v))];
+	});
+
+	check('rule.style.setProperty repaints', 'rgb(7, 8, 9)',
+	      function () {
+		var sr = styleRule();
+
+		if (!sr || !sr.style) return ['no style', false];
+		sr.style.setProperty('color', 'rgb(7, 8, 9)');
+
+		var v = getComputedStyle(writeEl).color;
+
+		return [v, /7,\s*8,\s*9/.test(String(v))];
+	});
+
+	check('...and reads back through the rule text', 'rgb(7, 8, 9)',
+	      function () {
+		var sr = styleRule();
+
+		return [sr && sr.cssText,
+			!!sr && /7,\s*8,\s*9/.test(String(sr.cssText))];
+	});
+
+	check('rule.selectorText = retargets, keeping the block',
+	      'no longer applies, declarations intact', function () {
+		var sr = styleRule();
+		var v, kept;
+
+		if (!sr) return ['no rule', false];
+		sr.selectorText = '.ruleprobe-moved';
+		v = getComputedStyle(writeEl).color;
+		kept = /7,\s*8,\s*9/.test(String(styleRule().cssText));
+
+		return [v + (kept ? ' / block kept' : ' / BLOCK LOST'),
+			!/7,\s*8,\s*9/.test(String(v)) && kept];
+	});
+
+	ruleStyle.parentNode.removeChild(ruleStyle);
+	writeEl.parentNode.removeChild(writeEl);
+
+	/* ---- the stub-list sweep -------------------------------------------
+	 * One check per feature closed in the campaign's final pass. */
+	group('stub-list sweep');
+
+	check('canvas fillText draws ink', '> 0 dark pixels', function () {
+		var c = document.createElement('canvas');
+
+		c.width = 60;
+		c.height = 20;
+		var g = c.getContext('2d');
+
+		g.fillStyle = 'rgb(0, 0, 0)';
+		g.font = '16px sans-serif';
+		g.fillText('Hi', 2, 16);
+
+		var d = g.getImageData(0, 0, 60, 20).data;
+		var ink = 0, i;
+
+		for (i = 3; i < d.length; i += 4) {
+			if (d[i] > 0) ink++;
+		}
+		return [ink + ' px', ink > 0];
+	});
+
+	check('radial gradient paints a ramp', 'centre differs from edge',
+	      function () {
+		var c = document.createElement('canvas');
+
+		c.width = 40;
+		c.height = 40;
+		var g = c.getContext('2d');
+		var rg = g.createRadialGradient(20, 20, 0, 20, 20, 20);
+
+		rg.addColorStop(0, 'rgb(255, 0, 0)');
+		rg.addColorStop(1, 'rgb(0, 0, 255)');
+		g.fillStyle = rg;
+		g.fillRect(0, 0, 40, 40);
+
+		var mid = g.getImageData(20, 20, 1, 1).data;
+		var edge = g.getImageData(1, 20, 1, 1).data;
+
+		return [mid[0] + ',' + mid[2] + ' vs ' +
+			edge[0] + ',' + edge[2],
+			mid[0] > 200 && edge[2] > 100];
+	});
+
+	check('toDataURL yields a PNG data URL', 'data:image/png;base64,',
+	      function () {
+		var c = document.createElement('canvas');
+
+		c.width = 4;
+		c.height = 4;
+		c.getContext('2d').fillRect(0, 0, 4, 4);
+
+		var u = c.toDataURL();
+
+		return [String(u).slice(0, 30),
+			/^data:image\/png;base64,/.test(String(u))];
+	});
+
+	check('clip() confines fillRect', 'outside stays white', function () {
+		var c = document.createElement('canvas');
+
+		c.width = 20;
+		c.height = 20;
+		var g = c.getContext('2d');
+
+		g.fillStyle = 'rgb(255, 255, 255)';
+		g.fillRect(0, 0, 20, 20);
+		g.beginPath();
+		g.rect(0, 0, 10, 10);
+		g.clip();
+		g.fillStyle = 'rgb(255, 0, 0)';
+		g.fillRect(0, 0, 20, 20);
+
+		var in_ = g.getImageData(5, 5, 1, 1).data;
+		var out = g.getImageData(15, 15, 1, 1).data;
+
+		return ['in ' + in_[0] + ' out ' + out[1],
+			in_[0] === 255 && out[1] === 255];
+	});
+
+	/* Firefox's shape: its PDF viewer, five times over. */
+	check('navigator.plugins lists the PDF viewer', '5', function () {
+		return [navigator.plugins && navigator.plugins.length,
+			!!navigator.plugins &&
+			navigator.plugins.length === 5];
+	});
+
+	check('sel.length = 0 empties a select', '0 options', function () {
+		var sel = document.createElement('select');
+		var i;
+
+		for (i = 0; i < 3; i++) {
+			sel.appendChild(document.createElement('option'));
+		}
+		sel.length = 0;
+		return [sel.length, sel.length === 0];
+	});
+
+	check('fieldset.disabled round-trips', 'true', function () {
+		var fs = document.createElement('fieldset');
+
+		fs.disabled = true;
+		return [fs.disabled + ' / attr=' +
+			fs.hasAttribute('disabled'),
+			fs.disabled === true && fs.hasAttribute('disabled')];
+	});
+
+	check('attributes.removeNamedItem removes', 'null after', function () {
+		var d = document.createElement('div');
+
+		d.setAttribute('x', '1');
+		d.attributes.removeNamedItem('x');
+		return [d.getAttribute('x'), d.getAttribute('x') === null];
+	});
+
+	check('createEvent + initCustomEvent + detail', '42', function () {
+		var ev = document.createEvent('CustomEvent');
+
+		ev.initCustomEvent('ping', false, false, 42);
+		return [ev.type + ' / ' + ev.detail,
+			ev.type === 'ping' && ev.detail === 42];
+	});
+
+	check('new MessageEvent carries data', 'hello', function () {
+		var ev = new MessageEvent('message', { data: 'hello' });
+
+		return [ev.data, ev.data === 'hello'];
+	});
+
+	check('input.list finds its datalist', 'DATALIST', function () {
+		var dl = document.createElement('datalist');
+		var inp = document.createElement('input');
+
+		dl.id = 'gapdl';
+		document.body.appendChild(dl);
+		inp.setAttribute('list', 'gapdl');
+		document.body.appendChild(inp);
+
+		var got = inp.list && inp.list.tagName;
+
+		dl.parentNode.removeChild(dl);
+		inp.parentNode.removeChild(inp);
+		return [got, got === 'DATALIST'];
+	});
+
+	check('input.stepUp honours max', '10', function () {
+		var inp = document.createElement('input');
+
+		inp.setAttribute('type', 'number');
+		inp.setAttribute('max', '10');
+		inp.value = '9';
+		inp.stepUp(5);
+		return [inp.value, inp.value === '10'];
+	});
+
+	check('label.control resolves for=""', 'INPUT', function () {
+		var lab = document.createElement('label');
+		var inp = document.createElement('input');
+
+		inp.id = 'gaplc';
+		document.body.appendChild(inp);
+		lab.setAttribute('for', 'gaplc');
+		document.body.appendChild(lab);
+
+		var got = lab.control && lab.control.tagName;
+
+		inp.parentNode.removeChild(inp);
+		lab.parentNode.removeChild(lab);
+		return [got, got === 'INPUT'];
+	});
+
+	check('@media rule lists its inner rules', '1 rule, .m', function () {
+		var st = document.createElement('style');
+
+		st.textContent = '@media all { .m { color: red; } }';
+		document.head.appendChild(st);
+
+		var r = st.sheet && st.sheet.cssRules && st.sheet.cssRules[0];
+		var inner = r && r.cssRules;
+		var got = inner && inner.length === 1 &&
+			String(inner[0].selectorText).trim() === '.m';
+
+		st.parentNode.removeChild(st);
+		return [(inner && inner.length) + ' / ' +
+			(inner && inner[0] && inner[0].selectorText), !!got];
+	});
+
+	check('Text.splitText cuts a node', 'ab / cd', function () {
+		var t = document.createTextNode('abcd');
+		var d = document.createElement('div');
+
+		d.appendChild(t);
+		var tail = t.splitText(2);
+
+		return [t.data + ' / ' + (tail && tail.data),
+			t.data === 'ab' && !!tail && tail.data === 'cd'];
+	});
+
+	check('createPattern repeats a tile', 'both cells inked', function () {
+		/* Inked pixels, not `typeof`: this method existed and returned
+		 * an object long before it painted anything, so a presence
+		 * check called it done. Two samples an odd number of tiles
+		 * apart, so a fill that only painted the first tile fails. */
+		var tile = document.createElement('canvas');
+		var c = document.createElement('canvas');
+		var tg, g, a, b;
+
+		tile.width = tile.height = 4;
+		tg = tile.getContext('2d');
+		tg.fillStyle = 'rgb(255, 0, 0)';
+		tg.fillRect(0, 0, 4, 4);
+
+		c.width = c.height = 16;
+		g = c.getContext('2d');
+		g.fillStyle = g.createPattern(tile, 'repeat');
+		g.fillRect(0, 0, 16, 16);
+
+		a = g.getImageData(2, 2, 1, 1).data;
+		b = g.getImageData(10, 10, 1, 1).data;
+
+		return [a[0] + ' / ' + b[0], a[0] === 255 && b[0] === 255];
+	});
+
+	check('no-repeat leaves the rest alone', 'inked, then clear',
+	      function () {
+		var tile = document.createElement('canvas');
+		var c = document.createElement('canvas');
+		var tg, g, inside, outside;
+
+		tile.width = tile.height = 4;
+		tg = tile.getContext('2d');
+		tg.fillStyle = 'rgb(0, 0, 255)';
+		tg.fillRect(0, 0, 4, 4);
+
+		c.width = c.height = 16;
+		g = c.getContext('2d');
+		g.fillStyle = g.createPattern(tile, 'no-repeat');
+		g.fillRect(0, 0, 16, 16);
+
+		inside = g.getImageData(1, 1, 1, 1).data;
+		outside = g.getImageData(10, 10, 1, 1).data;
+
+		return ['blue ' + inside[2] + ', alpha out ' + outside[3],
+			inside[2] === 255 && outside[3] === 0];
+	});
+
+	check('repeat-x tiles across, not down', 'right inked, below clear',
+	      function () {
+		var tile = document.createElement('canvas');
+		var c = document.createElement('canvas');
+		var tg, g, right, below;
+
+		tile.width = tile.height = 4;
+		tg = tile.getContext('2d');
+		tg.fillStyle = 'rgb(0, 255, 0)';
+		tg.fillRect(0, 0, 4, 4);
+
+		c.width = c.height = 16;
+		g = c.getContext('2d');
+		g.fillStyle = g.createPattern(tile, 'repeat-x');
+		g.fillRect(0, 0, 16, 16);
+
+		right = g.getImageData(10, 1, 1, 1).data;
+		below = g.getImageData(1, 10, 1, 1).data;
+
+		return ['green right ' + right[1] + ', alpha below ' +
+			below[3],
+			right[1] === 255 && below[3] === 0];
+	});
+
+	check('input.setRangeText replaces the span', 'hXYlo', function () {
+		var inp = document.createElement('input');
+
+		inp.value = 'hello';
+		inp.setRangeText('XY', 1, 3);
+		return [inp.value, inp.value === 'hXYlo'];
+	});
+
+	/* ---- the second sweep: what the "known open" list used to hold ---- */
+	group('second sweep');
+
+	check('node.isSameNode is identity, not equality', 'true / false',
+	      function () {
+		var a = el('<div></div>');
+		var b = document.createElement('div');
+		var again = document.getElementById('results');
+
+		return [a.isSameNode(a) + ' / ' + a.isSameNode(b) + ' / ' +
+			again.isSameNode(document.getElementById('results')),
+			a.isSameNode(a) === true && a.isSameNode(b) === false &&
+			again.isSameNode(document.getElementById('results')) ===
+				true];
+	});
+
+	check('isSameNode(null) is false, not a throw', 'false', function () {
+		var a = el('<div></div>');
+		return [a.isSameNode(null), a.isSameNode(null) === false];
+	});
+
+	check('el.outerText reads the rendered text', 'hi there', function () {
+		var d = el('<div>hi <b>there</b></div>');
+		var got = String(d.outerText).replace(/\s+/g, ' ').trim();
+
+		return [got, got === 'hi there'];
+	});
+
+	check('outerText= replaces the element', 'no <b> left', function () {
+		var wrap = el('<div><b id=ot>gone</b> tail</div>');
+		var b = wrap.querySelector('#ot');
+
+		b.outerText = 'text';
+		return [wrap.innerHTML,
+			wrap.querySelector('#ot') === null &&
+			wrap.textContent.indexOf('text') === 0];
+	});
+
+	check('outerText= turns a newline into <br>', '1 <br>', function () {
+		var wrap = el('<div><b id=ot2>x</b></div>');
+
+		wrap.querySelector('#ot2').outerText = 'a\nb';
+		return [wrap.innerHTML,
+			wrap.getElementsByTagName('br').length === 1 &&
+			wrap.textContent.replace(/\s/g, '') === 'ab'];
+	});
+
+	check('DOMRect exists and gBCR is one', 'true', function () {
+		var r = el('<div style="width:40px;height:20px"></div>')
+				.getBoundingClientRect();
+
+		return [typeof DOMRect + ' / ' + (r instanceof DOMRect),
+			typeof DOMRect === 'function' && r instanceof DOMRect];
+	});
+
+	check('new DOMRect computes its edges', '10,20,40,60', function () {
+		var r = new DOMRect(10, 20, 30, 40);
+
+		return [[r.left, r.top, r.right, r.bottom].join(','),
+			r.left === 10 && r.top === 20 && r.right === 40 &&
+			r.bottom === 60];
+	});
+
+	check('DOMRect.fromRect', 'width 3', function () {
+		var r = DOMRect.fromRect({ x: 1, y: 2, width: 3, height: 4 });
+
+		return [r.width + ' / ' + (r instanceof DOMRect),
+			r.width === 3 && r instanceof DOMRect];
+	});
+
+	/* These run after load, not here. This script is inline in the body, so
+	 * at this point the document has never been laid out: a hit test has
+	 * nothing to hit (Chrome returns null too) and every box measures 0x0.
+	 * Measuring during parse is a real thing pages do and this port answers
+	 * 0 for it deliberately -- but it is not what these rows are asking. */
+	function afterLoadChecks() {
+		check('gBCR rect still reads as data', 'width 40', function () {
+			/* The DOMRect prototype must not have cost the
+			 * plain-object reads every page does: the eight
+			 * members are own properties underneath it. */
+			var d = document.createElement('div');
+			var r;
+
+			d.style.cssText = 'width:40px;height:20px';
+			document.body.appendChild(d);
+			r = d.getBoundingClientRect();
+			d.parentNode.removeChild(d);
+
+			return [r.width + 'x' + r.height + ' l=' + r.left,
+				r.width === 40 && r.height === 20 &&
+				typeof r.left === 'number'];
+		});
+
+		check('elementFromPoint finds the element there', 'the target',
+		      function () {
+			var box = document.createElement('div');
+			var got;
+
+			box.id = 'efp';
+			box.style.cssText = 'position:absolute;left:20px;' +
+				'top:20px;width:60px;height:60px;' +
+				'background:#ccc;z-index:99';
+			document.body.appendChild(box);
+
+			got = document.elementFromPoint(50, 50);
+
+			box.parentNode.removeChild(box);
+			return [got && (got.id || got.tagName),
+				!!got && (got.id === 'efp' ||
+					  (got.parentNode &&
+					   got.parentNode.id === 'efp'))];
+		});
+
+		check('elementFromPoint outside the viewport is null', 'null',
+		      function () {
+			var got = document.elementFromPoint(-5, -5);
+			return [got, got === null];
+		});
+
+		check('elementsFromPoint returns the stack',
+		      'target, then its ancestors', function () {
+			var outer = document.createElement('div');
+			var got, tags, i;
+
+			outer.id = 'efpo';
+			outer.style.cssText = 'position:absolute;left:20px;' +
+				'top:120px;width:80px;height:80px;z-index:99';
+			outer.innerHTML = '<div id=efpi ' +
+				'style="width:40px;height:40px"></div>';
+			document.body.appendChild(outer);
+
+			got = document.elementsFromPoint(40, 140);
+			tags = [];
+			for (i = 0; i < got.length; i++) {
+				tags.push(got[i].id || got[i].tagName);
+			}
+
+			outer.parentNode.removeChild(outer);
+			return [tags.join(' < '),
+				got.length >= 2 &&
+				tags.indexOf('efpi') === 0 &&
+				tags.indexOf('efpo') === 1];
+		});
+	}
+
+	check('structuredClone keeps a cycle', 'self-reference', function () {
+		var o = { n: 1, kid: { deep: true } };
+		var c;
+
+		o.self = o;
+		c = structuredClone(o);
+
+		return [(c.self === c) + ' / ' + (c.kid !== o.kid),
+			c !== o && c.self === c && c.n === 1 &&
+			c.kid !== o.kid && c.kid.deep === true];
+	});
+
+	check('structuredClone keeps types', 'Date, Map, Uint8Array',
+	      function () {
+		var src = { d: new Date(1700000000000), m: new Map([['k', 1]]),
+			    a: new Uint8Array([1, 2, 3]) };
+		var c = structuredClone(src);
+
+		return [(c.d instanceof Date) + '/' + (c.m instanceof Map) +
+			'/' + (c.a instanceof Uint8Array),
+			c.d instanceof Date &&
+			c.d.getTime() === 1700000000000 &&
+			c.m instanceof Map && c.m.get('k') === 1 &&
+			c.a instanceof Uint8Array && c.a[2] === 3];
+	});
+
+	check('structuredClone refuses a function', 'DataCloneError',
+	      function () {
+		var name = 'no throw';
+
+		try { structuredClone({ fn: function () { } }); }
+		catch (e) { name = e.name; }
+		return [name, name === 'DataCloneError'];
+	});
+
+	check('FileReader reads a Blob as text', 'hello (async)', function () {
+		/* Synchronous check of the ASYNC contract: the result must not
+		 * be there yet at the end of this turn. The value itself is
+		 * checked by the async row below. */
+		var r = new FileReader();
+
+		r.readAsText(new Blob(['hello']));
+		return [r.readyState + ' / ' + r.result,
+			r.readyState === 1 && r.result === null];
+	});
+
+	check('EventSource is constructible', 'CONNECTING', function () {
+		var es;
+
+		try {
+			es = new EventSource('/nonexistent-sse');
+		} catch (e) {
+			return ['threw: ' + e, false];
+		}
+		/* Nothing to connect to here; close it before it retries. */
+		var state = es.readyState;
+
+		es.close();
+		return [state + ' -> ' + es.readyState,
+			state === 0 && es.readyState === 2];
+	});
+
+	/* ---- known open ---------------------------------------------------
+	 * Not failures: things deliberately left for later, listed so the
+	 * page stays an honest status board rather than a victory lap. */
+	group('known open (marked "open", not failures)');
+
+	function open_(name, fn) {
+		check(name, 'not implemented yet', function () {
+			var got;
+			try { got = fn(); } catch (e) { got = 'throws'; }
+			return [got, 'skip'];
+		});
+	}
+
+	open_('el.animate (Web Animations)', function () {
+		return typeof el('<div></div>').animate;
+	});
+	open_('<input type=file> reads its file', function () {
+		/* FileReader is real; what is missing is a file picker to
+		 * produce a File for it. `input.files` is the tell. */
+		var f = el('<input type=file>').files;
+		return f ? ('a list of ' + f.length) : String(f);
+	});
+
+	/* An async tail: the rows above are all synchronous, so the summary
+	 * would be printed before a FileReader could answer, and before there
+	 * is any layout to hit-test. These append after it and re-print. */
+	(function () {
+		function later() {
+			afterLoadChecks();
+			summarise();
+		}
+
+		/* Not 0ms: `load` is when the resources are in, which is not yet
+		 * when the page has been painted, and a hit test before the
+		 * first paint answers null in Chrome as well as here. A short
+		 * wait is the difference between a status board and a coin
+		 * toss. */
+		if (document.readyState === 'complete') {
+			setTimeout(later, 200);
+		} else {
+			window.addEventListener('load', function () {
+				setTimeout(later, 200);
+			});
+		}
+	}());
+
+	(function () {
+		var r = new FileReader();
+
+		r.onload = function () {
+			check('FileReader delivers the bytes (async)', 'hello',
+			      function () {
+				return [r.result, r.result === 'hello' &&
+					r.readyState === 2];
+			});
+			summarise();
+		};
+		r.onerror = function () {
+			check('FileReader delivers the bytes (async)', 'hello',
+			      function () { return ['error event', false]; });
+			summarise();
+		};
+		try { r.readAsText(new Blob(['hello'])); }
+		catch (e) { }
+	}());
+
+	sand.innerHTML = '';
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' + fail +
+			'</b> fail</span> · ' +
+			'<span class=skip><b>' + skip + '</b> known open</span>';
+	}
+	summarise();
+
+	/* ================= manual ======================================= */
+
+	var wheelout = document.getElementById('wheelout');
+	var wheeln = 0;
+	document.getElementById('wheelbox').addEventListener('wheel', function (e) {
+		wheeln++;
+		wheelout.textContent =
+			'#' + wheeln +
+			'  deltaY=' + e.deltaY +
+			'  deltaX=' + e.deltaX +
+			'  deltaMode=' + e.deltaMode +
+			'  clientY=' + e.clientY +
+			'\ntype=' + e.type +
+			'  cancelable=' + e.cancelable +
+			'  instanceof WheelEvent=' +
+			(typeof WheelEvent === 'function' &&
+			 e instanceof WheelEvent);
+		if (document.getElementById('wheelprevent').checked) {
+			e.preventDefault();
+			wheelout.textContent += '  (preventDefault called)';
+		}
+	});
+
+	var keyout = document.getElementById('keyout');
+	document.getElementById('keyin').addEventListener('keydown', function (e) {
+		keyout.textContent =
+			'key=' + JSON.stringify(e.key) +
+			'  code=' + JSON.stringify(e.code) +
+			'\nkeyCode=' + e.keyCode +
+			'  which=' + e.which +
+			'  charCode=' + e.charCode +
+			'  repeat=' + e.repeat +
+			'  isComposing=' + e.isComposing;
+	});
+
+	var focusout = document.getElementById('focusout');
+	function reportFocus(why) {
+		var a = document.activeElement;
+		focusout.textContent = why + '\nactiveElement = ' +
+			(a ? '<' + a.tagName.toLowerCase() +
+			     (a.id ? ' id=' + a.id : '') + '>' : String(a));
+	}
+	['f1', 'f3'].forEach(function (id) {
+		var n = document.getElementById(id);
+		n.addEventListener('focus', function () {
+			reportFocus('focus fired on #' + id);
+		});
+		n.addEventListener('blur', function () {
+			reportFocus('blur fired on #' + id);
+		});
+	});
+	document.getElementById('f1').onclick = function () {
+		this.focus();
+		reportFocus('#f1 .focus() called');
+	};
+	document.getElementById('f2').onclick = function () {
+		document.getElementById('f3').focus();
+		reportFocus('#f3 .focus() called');
+	};
+	document.getElementById('f4').onclick = function () {
+		var a = document.activeElement;
+		if (a && a.blur) a.blur();
+		reportFocus('blur() called on the active element');
+	};
+	reportFocus('on load');
+
+	var selin = document.getElementById('selin');
+	var selout = document.getElementById('selout');
+	function reportSel(why) {
+		selout.textContent = why +
+			'\nselectionStart=' + selin.selectionStart +
+			'  selectionEnd=' + selin.selectionEnd +
+			'  selectionDirection=' + selin.selectionDirection +
+			'\nvalue.slice(start, end) = ' +
+			JSON.stringify(String(selin.value).slice(
+				selin.selectionStart, selin.selectionEnd));
+	}
+	document.getElementById('selset').onclick = function () {
+		selin.focus();
+		selin.setSelectionRange(4, 11);
+		reportSel('setSelectionRange(4, 11)');
+	};
+	document.getElementById('selall').onclick = function () {
+		selin.focus();
+		selin.select();
+		reportSel('select()');
+	};
+	document.getElementById('selread').onclick = function () {
+		reportSel('read');
+	};
+
+	var det = document.getElementById('det');
+	var dlg = document.getElementById('dlg');
+	var dlgout = document.getElementById('dlgout');
+	document.getElementById('dettoggle').onclick = function () {
+		det.open = !det.open;
+		dlgout.textContent = 'details.open = ' + det.open +
+			'  attribute = ' +
+			JSON.stringify(det.getAttribute('open'));
+	};
+	document.getElementById('dlgopen').onclick = function () {
+		try { dlg.showModal(); }
+		catch (e) { dlgout.textContent = 'showModal threw: ' + e; return; }
+		dlgout.textContent = 'showModal() -> dialog.open = ' + dlg.open;
+	};
+	document.getElementById('dlgclose').onclick = function () {
+		dlg.close('chosen');
+	};
+	dlg.addEventListener('close', function () {
+		dlgout.textContent = 'close event fired; returnValue = ' +
+			JSON.stringify(dlg.returnValue) +
+			'; dialog.open = ' + dlg.open;
+	});
+
+	var ptrout = document.getElementById('ptrout');
+	var ptrn = 0;
+	document.getElementById('ptr').onpointerdown = function (e) {
+		ptrn++;
+		ptrout.textContent = 'onpointerdown #' + ptrn +
+			'  type=' + e.type +
+			'  clientX=' + e.clientX + '  clientY=' + e.clientY;
+	};
+	document.getElementById('ptr').onpointerup = function () {
+		ptrout.textContent += '  … then onpointerup';
+	};
+}());
+</script>

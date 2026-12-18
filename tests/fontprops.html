@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>font properties: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+#sc { font-variant: small-caps; }
+#sys { font: caption; }
+#fam { font-family: system-ui, ui-monospace, sans-serif; }
+#lig { font-variant-ligatures: no-common-ligatures contextual; }
+#num { font-variant: tabular-nums slashed-zero; }
+#parent { font-variant-numeric: oldstyle-nums; }
+#child { font-variant-ligatures: none; }
+</style>
+</head>
+<body>
+
+<h1>CSS Fonts 3/4 properties</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<p id="sc">Small Caps Through The Shorthand</p>
+<p id="sys">font: caption</p>
+<p id="fam">system-ui family</p>
+<p id="lig">ligatures</p>
+<p id="num">0123456789</p>
+<div id="parent"><p id="child">child</p></div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function supports(decl, want) {
+	check("CSS.supports(" + decl + ")", CSS.supports(decl),
+		want === undefined ? true : want);
+}
+
+window.onload = function () {
+	var cs;
+
+	supports("font-variant-ligatures: common-ligatures no-discretionary-ligatures");
+	supports("font-variant-ligatures: none");
+	supports("font-variant-ligatures: common-ligatures no-common-ligatures", false);
+	supports("font-variant-numeric: lining-nums tabular-nums diagonal-fractions ordinal slashed-zero");
+	supports("font-variant-east-asian: jis04 proportional-width ruby");
+	supports("font-variant-alternates: stylistic(salt01) styleset(ss01, ss02) historical-forms");
+	supports("font-variant: small-caps discretionary-ligatures character-variant(leo-B, leo-M)");
+	supports("font-variant: sub emoji");
+	supports("font-variant: sub super", false);
+	supports("font-feature-settings: 'liga' 0, 'smcp' on");
+	supports("font-feature-settings: 'toolong' 1", false);
+	supports("font-variation-settings: 'wght' 650, 'wdth' 87.5");
+	supports("font-size-adjust: 0.5");
+	supports("font-size-adjust: ic-height from-font");
+	supports("font-synthesis: weight style");
+	supports("font-synthesis: none");
+	supports("font-language-override: 'TRK'");
+	supports("font-palette: --my-palette");
+	supports("font-palette: dark");
+	supports("font-family: system-ui");
+	supports("font-family: ui-monospace, monospace");
+	supports("font: caption");
+	supports("font: small-caption");
+	supports("font: caption 12px", false);
+
+	cs = getComputedStyle(document.getElementById("sc"));
+	check("font-variant shorthand: computed font-variant-caps",
+		cs.fontVariantCaps, "small-caps");
+	check("font-variant shorthand: legacy font-variant", cs.fontVariant,
+		"small-caps");
+	cs = getComputedStyle(document.getElementById("lig"));
+	check("computed font-variant-ligatures", cs.fontVariantLigatures,
+		"no-common-ligatures contextual");
+	cs = getComputedStyle(document.getElementById("num"));
+	check("shorthand -> font-variant-numeric", cs.fontVariantNumeric,
+		"tabular-nums slashed-zero");
+	cs = getComputedStyle(document.getElementById("child"));
+	check("font-variant-numeric inherited", cs.fontVariantNumeric,
+		"oldstyle-nums");
+	check("font-variant-ligatures: none on the child",
+		cs.fontVariantLigatures, "none");
+	cs = getComputedStyle(document.getElementById("sys"));
+	/* The system font is the platform's: Chrome answers 16px / system-ui
+	 * here, we answer 13.3333px / sans-serif. What is checked is that the
+	 * keyword resolved to a font at all rather than being dropped. */
+	check("font: caption gives a px size", /^[0-9.]+px$/.test(cs.fontSize),
+		true);
+	check("font: caption gives a face", cs.fontFamily !== "", true);
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "font properties: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>PROBE: word-break / overflow-wrap (fixes202 char-level break)</title>
+<style>
+body { font-family: sans-serif; font-size: 12px; margin: 8px; }
+.box { width: 120px; border: 1px solid #888; padding: 4px; margin: 6px 0; background: #f0f0f0; }
+h2 { font-size: 13px; margin: 8px 0 2px 0; color: #003366; }
+p.exp { font-size: 11px; color: #555; margin: 2px 0; }
+</style>
+</head>
+<body>
+
+<h2>PROBE WB1 — baseline (no break-all/break-word)</h2>
+<p class="exp">Expected: long token overflows 120px box on the right.</p>
+<div class="box">supercalifragilisticexpialidocious word2 word3</div>
+
+<h2>PROBE WB2 — overflow-wrap: break-word</h2>
+<p class="exp">Expected: long token wraps mid-word, box stays 120px wide.</p>
+<div class="box" style="overflow-wrap: break-word;">supercalifragilisticexpialidocious word2 word3</div>
+
+<h2>PROBE WB3 — word-wrap: break-word (legacy alias)</h2>
+<p class="exp">Expected: same as WB2.</p>
+<div class="box" style="word-wrap: break-word;">supercalifragilisticexpialidocious word2 word3</div>
+
+<h2>PROBE WB4 — word-break: break-all</h2>
+<p class="exp">Expected: token breaks at the char that fits the box.</p>
+<div class="box" style="word-break: break-all;">supercalifragilisticexpialidocious word2 word3</div>
+
+<h2>PROBE WB5 — overflow-wrap: anywhere</h2>
+<p class="exp">Expected: same effective behaviour as break-word in V1.</p>
+<div class="box" style="overflow-wrap: anywhere;">supercalifragilisticexpialidocious word2 word3</div>
+
+<h2>PROBE WB6 — long URL regression</h2>
+<p class="exp">Expected with break-word: URL wraps inside box.</p>
+<div class="box" style="overflow-wrap: break-word;">https://example.com/very/long/path/that/goes/well/beyond/the/container/width</div>
+
+<h2>PROBE WB7 — normal-break still wins when whitespace fits</h2>
+<p class="exp">Expected: short words wrap at spaces, not mid-word, even with break-all set.</p>
+<div class="box" style="word-break: break-all;">one two three four five six seven eight</div>
+
+</body>
+</html>

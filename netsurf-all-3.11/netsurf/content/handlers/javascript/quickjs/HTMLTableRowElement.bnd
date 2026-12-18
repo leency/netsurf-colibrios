@@ -1,0 +1,72 @@
+/* HTML table row element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLTableRowElement(struct dom_html_element *html_table_row_element::html_element);
+
+getter HTMLTableRowElement::align();
+setter HTMLTableRowElement::align();
+
+getter HTMLTableRowElement::bgColor();
+setter HTMLTableRowElement::bgColor();
+
+getter HTMLTableRowElement::chOff();
+setter HTMLTableRowElement::chOff();
+
+getter HTMLTableRowElement::ch();
+setter HTMLTableRowElement::ch();
+
+getter HTMLTableRowElement::vAlign();
+setter HTMLTableRowElement::vAlign();
+
+getter HTMLTableRowElement::rowIndex();
+
+getter HTMLTableRowElement::sectionRowIndex();
+
+getter HTMLTableRowElement::cells()
+%{
+	dom_html_collection *coll = NULL;
+
+	if (dom_html_table_row_element_get_cells((dom_html_table_row_element *)((node_private_t *)priv)->node, &coll) != DOM_NO_ERR || coll == NULL) {
+		return JS_UNDEFINED;
+	}
+	return nsk_collection(ctx, coll);
+%}
+
+/* The index defaults to -1 (append). */
+method HTMLTableRowElement::insertCell()
+%{
+	dom_html_element *el = NULL;
+	dom_exception err;
+	int32_t index = -1;
+
+	if (!JS_IsUndefined(argv[0]) && JS_ToInt32(ctx, &index, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_html_table_row_element_insert_cell((dom_html_table_row_element *)((node_private_t *)priv)->node, index, &el);
+	if (err != DOM_NO_ERR || el == NULL) {
+		return nsq_throw_dom(ctx, err, "insertCell");
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+method HTMLTableRowElement::deleteCell()
+%{
+	dom_exception err;
+	int32_t index;
+
+	if (JS_ToInt32(ctx, &index, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_html_table_row_element_delete_cell((dom_html_table_row_element *)((node_private_t *)priv)->node, index);
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "deleteCell");
+	}
+	return JS_UNDEFINED;
+%}

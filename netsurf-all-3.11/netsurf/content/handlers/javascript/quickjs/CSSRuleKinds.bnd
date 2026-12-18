@@ -1,0 +1,1300 @@
+/* The remaining CSSRule subclasses, for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * These are all CSSRule with one or two extra properties read off the rule's
+ * prelude, and none of them needs state of its own -- the base class is
+ * backed by (<style> element, rule index), which is all any of them consult.
+ *
+ * Every one of them must declare an init even where it adds nothing, because
+ * nsgenbind builds the chained constructor call by matching the child's init
+ * parameters against the parent's BY NAME; a subclass with no init at all
+ * fails the build the moment the parent gains a parameter.  They are one file
+ * for that reason: the list has to stay complete.
+ */
+
+prologue CSSGroupingRule()
+%{
+#include <string.h>
+
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSGroupingRule(struct dom_node *node, unsigned int index);
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSMediaRule()
+%{
+#include <string.h>
+
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSMediaRule(struct dom_node *node, unsigned int index);
+
+/* The CSSOM says MediaList.  As on CSSStyleSheet::media, this is a String-ish
+ * object carrying mediaText, length and [0], because every caller reads one
+ * of those spellings and none of them should throw. */
+getter CSSMediaRule::media()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, len = 0;
+	const char *text = "";
+
+	/* CSSMediaRule : CSSConditionRule : CSSGroupingRule : CSSRule */
+	if (kos_css_rule_range(priv->parent.parent.parent.node,
+			       priv->parent.parent.parent.index, &txt, &rs, &re)) {
+		len = kos_css_at_params(dom_string_data(txt) + rs, re - rs,
+					&off);
+		text = dom_string_data(txt) + rs + off;
+	}
+
+	{
+		JSValue ret_v = kos_css_media_list(ctx, text, len);
+
+		if (txt != NULL)
+			dom_string_unref(txt);
+		return ret_v;
+	}
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSPageRule()
+%{
+#include <string.h>
+
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSPageRule(struct dom_node *node, unsigned int index);
+
+getter CSSPageRule::selectorText()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, len = 0;
+
+	if (!kos_css_rule_range(priv->parent.parent.node,
+				priv->parent.parent.index, &txt, &rs, &re)) {
+		return JS_NewString(ctx, "");
+	}
+
+	len = kos_css_at_params(dom_string_data(txt) + rs, re - rs, &off);
+	JSValue ret_v = JS_NewStringLen(ctx, dom_string_data(txt) + rs + off, len);
+	dom_string_unref(txt);
+	return ret_v;
+%}
+
+/* @page and a margin rule carry a declaration block just like a style rule
+ * does, and it is the same object over the same text. */
+getter CSSPageRule::style()
+%{
+	if (priv->parent.parent.node == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_css_style_declaration___new(ctx, priv->parent.parent.node, (int)priv->parent.parent.index);
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSImportRule()
+%{
+#include <string.h>
+
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSImportRule(struct dom_node *node, unsigned int index);
+
+getter CSSImportRule::href()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, len = 0;
+	const char *url = "";
+
+	if (kos_css_rule_range(priv->parent.node, priv->parent.index,
+			       &txt, &rs, &re)) {
+		const char *p = dom_string_data(txt) + rs;
+
+		len = kos_css_at_params(p, re - rs, &off);
+		url = p + off;
+
+		/* `@import url(a.css) screen;` -- the media query follows the
+		 * URL and is not part of it. */
+		{
+			size_t i = 0;
+
+			if (len > 4 && strncasecmp(url, "url(", 4) == 0) {
+				while (i < len && url[i] != ')')
+					i++;
+				if (i < len)
+					len = i + 1;
+			} else if (len > 0 &&
+				   (url[0] == '"' || url[0] == '\'')) {
+				char q = url[0];
+
+				i = 1;
+				while (i < len && url[i] != q)
+					i++;
+				if (i < len)
+					len = i + 1;
+			}
+		}
+
+		kos_css_unwrap_url(&url, &len);
+	}
+
+	JSValue ret_v = JS_NewStringLen(ctx, url, len);
+	if (txt != NULL)
+		dom_string_unref(txt);
+	return ret_v;
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSNamespaceRule()
+%{
+#include <string.h>
+
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSNamespaceRule(struct dom_node *node, unsigned int index);
+
+/* `@namespace svg url(http://...)` -- the prefix is optional, and when it is
+ * absent the whole parameter list is the URI. */
+getter CSSNamespaceRule::namespaceURI()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, len = 0;
+	const char *uri = "";
+
+	if (kos_css_rule_range(priv->parent.node, priv->parent.index,
+			       &txt, &rs, &re)) {
+		const char *p = dom_string_data(txt) + rs;
+		size_t i = 0;
+
+		len = kos_css_at_params(p, re - rs, &off);
+		uri = p + off;
+
+		/* Skip a leading prefix identifier, if this is the
+		 * two-argument form. */
+		while (i < len && !isspace((unsigned char)uri[i]))
+			i++;
+		if (i < len && uri[0] != '"' && uri[0] != '\'' &&
+		    strncasecmp(uri, "url(", (i < 4) ? i : 4) != 0) {
+			while (i < len && isspace((unsigned char)uri[i]))
+				i++;
+			uri += i;
+			len -= i;
+		}
+
+		kos_css_unwrap_url(&uri, &len);
+	}
+
+	JSValue ret_v = JS_NewStringLen(ctx, uri, len);
+	if (txt != NULL)
+		dom_string_unref(txt);
+	return ret_v;
+%}
+
+getter CSSNamespaceRule::prefix()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, len = 0;
+	const char *pfx = "";
+	size_t plen = 0;
+
+	if (kos_css_rule_range(priv->parent.node, priv->parent.index,
+			       &txt, &rs, &re)) {
+		const char *p = dom_string_data(txt) + rs;
+		size_t i = 0;
+
+		len = kos_css_at_params(p, re - rs, &off);
+		pfx = p + off;
+
+		while (i < len && !isspace((unsigned char)pfx[i]))
+			i++;
+
+		/* Only a two-argument @namespace has a prefix; a one-argument
+		 * one is the default namespace and reports "". */
+		if (i < len && pfx[0] != '"' && pfx[0] != '\'' &&
+		    strncasecmp(pfx, "url(", (i < 4) ? i : 4) != 0)
+			plen = i;
+	}
+
+	JSValue ret_v = JS_NewStringLen(ctx, pfx, plen);
+	if (txt != NULL)
+		dom_string_unref(txt);
+	return ret_v;
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSMarginRule()
+%{
+#include <string.h>
+
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSMarginRule(struct dom_node *node, unsigned int index);
+
+/* The at-keyword without its `@`: `@top-center {}` is named "top-center". */
+getter CSSMarginRule::name()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0;
+
+	if (kos_css_rule_range(priv->parent.node, priv->parent.index,
+			       &txt, &rs, &re)) {
+		const char *p = dom_string_data(txt) + rs;
+		size_t n = kos_css_rule_prelude(p, re - rs);
+		size_t i = 0, start;
+
+		while (i < n && isspace((unsigned char)p[i]))
+			i++;
+		if (i < n && p[i] == '@')
+			i++;
+		start = i;
+		while (i < n && !isspace((unsigned char)p[i]))
+			i++;
+
+		JSValue ret_v = JS_NewStringLen(ctx, p + start, i - start);
+		dom_string_unref(txt);
+		return ret_v;
+	}
+
+	return JS_NewString(ctx, "");
+%}
+
+getter CSSMarginRule::style()
+%{
+	if (priv->parent.node == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_css_style_declaration___new(ctx, priv->parent.node, (int)priv->parent.index);
+%}
+
+/* -------------------------------------------------------------------- */
+
+/* Retarget an @page rule: the block survives, the prelude is rebuilt as
+ * `@page <selector>`, same shape as CSSStyleRule's setter. */
+setter CSSPageRule::selectorText()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, blockoff = 0, blocklen;
+	NSQ_CSTR(selv) = nsq_cstr(ctx, val);
+	const char *sel = selv.s;
+	size_t sellen = selv.len;
+	const char *rule;
+	char *buf;
+
+	if (sel == NULL ||
+	    !kos_css_rule_range(priv->parent.parent.node,
+				priv->parent.parent.index, &txt, &rs, &re))
+		return JS_UNDEFINED;
+
+	rule = dom_string_data(txt) + rs;
+	blocklen = kos_css_rule_body(rule, re - rs, &blockoff);
+
+	buf = malloc(sellen + blocklen + 12);
+	if (buf != NULL) {
+		size_t used = 0;
+
+		memcpy(buf, "@page ", 6);
+		used = 6;
+		memcpy(buf + used, sel, sellen);
+		used += sellen;
+		buf[used++] = '{';
+		memcpy(buf + used, rule + blockoff, blocklen);
+		used += blocklen;
+		buf[used++] = '}';
+
+		dom_string_unref(txt);
+		kos_css_rule_set(priv->parent.parent.node,
+				 priv->parent.parent.index, buf, used);
+		free(buf);
+		return JS_UNDEFINED;
+	}
+
+	dom_string_unref(txt);
+	return JS_UNDEFINED;
+%}
+
+/* @import's media: the parameters after the URL token, in the same
+ * String-ish MediaList shape the others use. */
+getter CSSImportRule::media()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, len = 0;
+	const char *text = "";
+
+	if (kos_css_rule_range(priv->parent.node, priv->parent.index,
+			       &txt, &rs, &re)) {
+		const char *p = dom_string_data(txt) + rs;
+		size_t i = 0;
+
+		len = kos_css_at_params(p, re - rs, &off);
+		text = p + off;
+
+		/* Step over the URL -- url(...), "..." or '...' -- and the
+		 * space after it; what remains is the media query. */
+		if (len > 4 && strncasecmp(text, "url(", 4) == 0) {
+			while (i < len && text[i] != ')')
+				i++;
+			if (i < len)
+				i++;
+		} else if (len > 0 &&
+			   (text[0] == '"' || text[0] == '\'')) {
+			char q = text[0];
+
+			i = 1;
+			while (i < len && text[i] != q)
+				i++;
+			if (i < len)
+				i++;
+		}
+		while (i < len && isspace((unsigned char)text[i]))
+			i++;
+		text += i;
+		len -= i;
+	}
+
+	{
+		JSValue ret_v = kos_css_media_list(ctx, text, len);
+
+		if (txt != NULL)
+			dom_string_unref(txt);
+		return ret_v;
+	}
+%}
+
+/* The imported sheet is fetched and applied by the CSS engine, but no
+ * object tracks it back to this rule; null is what an import that failed
+ * to load reports, and a caller walking rules skips it. */
+getter CSSImportRule::styleSheet()
+%{
+	return JS_NULL;
+%}
+
+/* ---- CSSGroupingRule: the rules inside an @media / @supports block ------
+ *
+ * The nested rules cannot be full CSSRule objects: those are backed by
+ * (element, top-level index), and a nested rule would need a second index.
+ * What a walker actually reads off them is cssText / type / selectorText,
+ * so the list carries plain objects with those three -- and length, which
+ * is what "does this @media have anything in it" asks.  insertRule and
+ * deleteRule edit the block's text for real, through the same range
+ * machinery the sheet-level pair uses.
+ */
+getter CSSGroupingRule::cssRules()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, blocklen;
+	JSValue arr = JS_NewArray(ctx);
+	uint32_t out = 0;
+	unsigned int n, i;
+
+	if (JS_IsException(arr))
+		return arr;
+	if (!kos_css_rule_range(priv->parent.node, priv->parent.index,
+				&txt, &rs, &re)) {
+		return arr;
+	}
+
+	{
+		const char *body = dom_string_data(txt) + rs;
+
+		blocklen = kos_css_rule_body(body, re - rs, &off);
+		body += off;
+
+		n = kos_css_scan_rules(body, blocklen, (unsigned int)-1,
+				       NULL, NULL);
+		for (i = 0; i < n; i++) {
+			size_t irs = 0, ire = 0;
+
+			if (kos_css_scan_rules(body, blocklen, i,
+					       &irs, &ire) <= i)
+				break;
+
+			/* A style or page rule's block is declarations with
+			 * the odd nested rule among them: only what has a
+			 * block of its own is a rule. */
+			if ((nsq_unwrap(this_val, NSQ_CLASS_CSS_STYLE_RULE) !=
+					NULL ||
+			     nsq_unwrap(this_val, NSQ_CLASS_CSS_PAGE_RULE) !=
+					NULL) && memchr(body + irs, '{',
+					ire - irs) == NULL)
+				continue;
+
+			JSValue o = JS_NewObject(ctx);
+			size_t nlen = 0;
+			char *norm;
+
+			if (JS_IsException(o))
+				break;
+			norm = kos_css_rule_csstext(body + irs, ire - irs,
+						    &nlen);
+			if (norm != NULL) {
+				JS_SetPropertyStr(ctx, o, "cssText",
+					JS_NewStringLen(ctx, norm, nlen));
+				free(norm);
+			} else {
+				JS_SetPropertyStr(ctx, o, "cssText",
+					JS_NewStringLen(ctx, body + irs,
+							ire - irs));
+			}
+			JS_SetPropertyStr(ctx, o, "type",
+				JS_NewUint32(ctx, kos_css_rule_type_public(
+					kos_css_rule_type(body + irs,
+							  ire - irs))));
+			JS_SetPropertyStr(ctx, o, "selectorText",
+				JS_NewStringLen(ctx, body + irs,
+					kos_css_rule_prelude(body + irs,
+							     ire - irs)));
+			JS_SetPropertyUint32(ctx, arr, out++, o);
+		}
+	}
+
+	dom_string_unref(txt);
+	return arr;
+%}
+
+method CSSGroupingRule::insertRule()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, blocklen;
+	NSQ_CSTR(rulev) = nsq_cstr(ctx, argv[0]);
+	const char *rule = rulev.s;
+	size_t rlen = rulev.len;
+	unsigned int idx = 0;
+	char *buf;
+
+	/* Through the sheet's burst model, like a sheet-level insert: a
+	 * CSS-in-JS runtime that hydrates a server-rendered sheet (stitches)
+	 * streams every rule of a render into its groups this way, and a
+	 * synchronous rewrite of a 100 KB <style> per rule is both the
+	 * O(rules * sheet) copy the model exists to avoid and a restyle
+	 * kicked mid-script against the box tree's old styles. */
+	if (rule == NULL)
+		return JS_EXCEPTION;
+	(void) nsk_cssom_model_open(ctx, priv->parent.node);
+
+	if (
+	    !kos_css_rule_range(priv->parent.node, priv->parent.index,
+				&txt, &rs, &re)) {
+		return JS_NewUint32(ctx, 0);
+	}
+
+	{
+		const char *whole = dom_string_data(txt) + rs;
+		size_t wlen = re - rs;
+		size_t plen = kos_css_rule_prelude(whole, wlen);
+
+		blocklen = kos_css_rule_body(whole, wlen, &off);
+		idx = kos_css_scan_rules(whole + off, blocklen,
+					 (unsigned int)-1, NULL, NULL);
+
+		/* prelude { body newrule } -- appended, as at sheet level. */
+		buf = malloc(plen + blocklen + rlen + 8);
+		if (buf != NULL) {
+			size_t used = plen;
+
+			memcpy(buf, whole, plen);
+			buf[used++] = '{';
+			memcpy(buf + used, whole + off, blocklen);
+			used += blocklen;
+			buf[used++] = '\n';
+			memcpy(buf + used, rule, rlen);
+			used += rlen;
+			buf[used++] = '}';
+
+			dom_string_unref(txt);
+			kos_css_rule_set(priv->parent.node,
+					 priv->parent.index, buf, used);
+			free(buf);
+			return JS_NewUint32(ctx, idx);
+		}
+	}
+
+	dom_string_unref(txt);
+	return JS_NewUint32(ctx, 0);
+%}
+
+method CSSGroupingRule::deleteRule()
+%{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, blocklen;
+	uint32_t want;
+	size_t irs = 0, ire = 0;
+	char *buf;
+
+	if (JS_ToUint32(ctx, &want, argv[0]) < 0)
+		return JS_EXCEPTION;
+
+	(void) nsk_cssom_model_open(ctx, priv->parent.node);
+
+	if (!kos_css_rule_range(priv->parent.node, priv->parent.index,
+				&txt, &rs, &re))
+		return JS_UNDEFINED;
+
+	{
+		const char *whole = dom_string_data(txt) + rs;
+		size_t wlen = re - rs;
+		size_t plen = kos_css_rule_prelude(whole, wlen);
+
+		blocklen = kos_css_rule_body(whole, wlen, &off);
+		if (kos_css_scan_rules(whole + off, blocklen, want,
+				       &irs, &ire) <= want) {
+			dom_string_unref(txt);
+			return JS_UNDEFINED;
+		}
+
+		buf = malloc(plen + blocklen - (ire - irs) + 4);
+		if (buf != NULL) {
+			size_t used = plen;
+
+			memcpy(buf, whole, plen);
+			buf[used++] = '{';
+			memcpy(buf + used, whole + off, irs);
+			used += irs;
+			memcpy(buf + used, whole + off + ire,
+			       blocklen - ire);
+			used += blocklen - ire;
+			buf[used++] = '}';
+
+			dom_string_unref(txt);
+			kos_css_rule_set(priv->parent.node,
+					 priv->parent.index, buf, used);
+			free(buf);
+			return JS_UNDEFINED;
+		}
+	}
+
+	dom_string_unref(txt);
+	return JS_UNDEFINED;
+%}
+
+/* ==================================================================== */
+/* CSSOM classes for the at-rules whose descriptors browserscore and
+ * feature-detection code read back: @font-face, @counter-style,
+ * @font-feature-values, @font-palette-values, and @supports with its
+ * CSSConditionRule base (which @media now shares).
+ *
+ * Every one of these is a view over the rule's text in its <style>
+ * element, exactly as CSSStyleRule is: a getter finds the descriptor in
+ * the block (kos_css_rule_descriptor), a setter rewrites it in place
+ * (kos_css_rule_descriptor_set), so document.styleSheets and the DOM never
+ * disagree about what a rule says.
+ */
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSConditionRule()
+%{
+#include <string.h>
+
+#include <libcss/query.h>
+
+#include "desktop/system_colour.h"
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSConditionRule(struct dom_node *node, unsigned int index);
+
+/* CSSConditionRule : CSSGroupingRule : CSSRule -- the prelude after the
+ * keyword is the condition, for @media and @supports alike. */
+getter CSSConditionRule::conditionText()
+%{
+	char buf[1024];
+
+	kos_css_rule_params_copy(priv->parent.parent.node,
+				 priv->parent.parent.index, buf, sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSSupportsRule()
+%{
+#include <string.h>
+
+#include <libcss/query.h>
+
+#include "desktop/system_colour.h"
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSSupportsRule(struct dom_node *node, unsigned int index);
+
+/* CSS Conditional 3, section 8.2: whether the condition matches -- the
+ * same question CSS.supports() answers, asked of the same evaluator. */
+getter CSSSupportsRule::matches()
+%{
+	char buf[1024];
+	bool result = false;
+
+	kos_css_rule_params_copy(priv->parent.parent.parent.node,
+				 priv->parent.parent.parent.index, buf,
+				 sizeof(buf));
+	if (buf[0] != '\0' &&
+	    css_supports(buf, strlen(buf), ns_system_colour, NULL,
+			 &result) != CSS_OK)
+		result = false;
+
+	return JS_NewBool(ctx, result);
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSFontFaceRule()
+%{
+#include <string.h>
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSFontFaceRule(struct dom_node *node, unsigned int index);
+
+/* The descriptor block as a declaration object over the same text; the
+ * declaration's own accessors validate descriptor values through libcss's
+ * @font-face parser (CSSStyleDeclaration.bnd, kos_decl_is_font_face). */
+getter CSSFontFaceRule::style()
+%{
+	if (priv->parent.node == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_css_style_declaration___new(ctx, priv->parent.node, (int)priv->parent.index);
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSCounterStyleRule()
+%{
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include "javascript/quickjs/nsk_cssrules.h"
+
+/* CSS Counter Styles 3, section 3: is `value` valid for `descriptor`?
+ * A setter must leave the rule alone otherwise (CSSOM for
+ * CSSCounterStyleRule, "If ... does not parse, do nothing"). The grammars
+ * here are the spec's, token by token, over the raw text. */
+
+static const char *kcs_ws(const char *p)
+{
+	while (*p != '\0' && isspace((unsigned char) *p))
+		p++;
+	return p;
+}
+
+/* <symbol> = <string> | <image> | <custom-ident>. Returns the end, or
+ * NULL. */
+static const char *kcs_symbol(const char *p)
+{
+	p = kcs_ws(p);
+	if (*p == '"' || *p == '\'') {
+		char q = *p++;
+
+		while (*p != '\0' && *p != q) {
+			if (*p == '\\' && p[1] != '\0')
+				p++;
+			p++;
+		}
+		return (*p == q) ? p + 1 : NULL;
+	}
+	if (strncasecmp(p, "url(", 4) == 0 ||
+	    strncasecmp(p, "image(", 6) == 0 ||
+	    strncasecmp(p, "linear-gradient(", 16) == 0 ||
+	    strncasecmp(p, "radial-gradient(", 16) == 0) {
+		int depth = 0;
+
+		while (*p != '\0') {
+			if (*p == '(')
+				depth++;
+			else if (*p == ')' && --depth == 0)
+				return p + 1;
+			p++;
+		}
+		return NULL;
+	}
+	if (isalpha((unsigned char) *p) || *p == '_' || *p == '-') {
+		const char *s = p;
+
+		while (isalnum((unsigned char) *p) || *p == '_' || *p == '-')
+			p++;
+		/* A <custom-ident> is not one of the CSS-wide keywords. */
+		if ((p - s == 4 && strncasecmp(s, "none", 4) == 0) ||
+		    (p - s == 7 && strncasecmp(s, "initial", 7) == 0) ||
+		    (p - s == 7 && strncasecmp(s, "inherit", 7) == 0) ||
+		    (p - s == 5 && strncasecmp(s, "unset", 5) == 0) ||
+		    (p - s == 6 && strncasecmp(s, "revert", 6) == 0))
+			return NULL;
+		return p;
+	}
+	return NULL;
+}
+
+static const char *kcs_integer(const char *p, bool *ok)
+{
+	const char *s;
+
+	p = kcs_ws(p);
+	if (*p == '+' || *p == '-')
+		p++;
+	s = p;
+	while (isdigit((unsigned char) *p))
+		p++;
+	*ok = (p > s);
+	return p;
+}
+
+static bool kcs_ident_is(const char *p, const char *kw)
+{
+	size_t n = strlen(kw);
+
+	return strncasecmp(p, kw, n) == 0 &&
+		!(isalnum((unsigned char) p[n]) || p[n] == '-' || p[n] == '_');
+}
+
+static bool kcs_valid(const char *desc, const char *value)
+{
+	const char *p = kcs_ws(value);
+	bool ok;
+
+	if (*p == '\0')
+		return false;
+
+	if (strcmp(desc, "system") == 0) {
+		static const char *const simple[] = { "cyclic", "numeric",
+			"alphabetic", "symbolic", "additive", NULL };
+		int i;
+
+		for (i = 0; simple[i] != NULL; i++)
+			if (kcs_ident_is(p, simple[i]))
+				return *kcs_ws(p + strlen(simple[i])) == '\0';
+		if (kcs_ident_is(p, "fixed")) {
+			p = kcs_ws(p + 5);
+			if (*p == '\0')
+				return true;
+			p = kcs_integer(p, &ok);
+			return ok && *kcs_ws(p) == '\0';
+		}
+		if (kcs_ident_is(p, "extends")) {
+			p = kcs_symbol(kcs_ws(p + 7));
+			return p != NULL && *kcs_ws(p) == '\0';
+		}
+		return false;
+	}
+
+	if (strcmp(desc, "negative") == 0 || strcmp(desc, "prefix") == 0 ||
+	    strcmp(desc, "suffix") == 0) {
+		int n = 0;
+
+		while (*(p = kcs_ws(p)) != '\0') {
+			p = kcs_symbol(p);
+			if (p == NULL)
+				return false;
+			n++;
+		}
+		return strcmp(desc, "negative") == 0 ? (n >= 1 && n <= 2) :
+				n == 1;
+	}
+
+	if (strcmp(desc, "symbols") == 0) {
+		int n = 0;
+
+		while (*(p = kcs_ws(p)) != '\0') {
+			p = kcs_symbol(p);
+			if (p == NULL)
+				return false;
+			n++;
+		}
+		return n >= 1;
+	}
+
+	if (strcmp(desc, "additive-symbols") == 0) {
+		/* [ <integer [0,inf]> && <symbol> ]# */
+		for (;;) {
+			p = kcs_ws(p);
+			if (isdigit((unsigned char) *p) || *p == '+') {
+				p = kcs_integer(p, &ok);
+				if (!ok)
+					return false;
+				p = kcs_symbol(p);
+				if (p == NULL)
+					return false;
+			} else {
+				p = kcs_symbol(p);
+				if (p == NULL)
+					return false;
+				p = kcs_integer(p, &ok);
+				if (!ok)
+					return false;
+			}
+			p = kcs_ws(p);
+			if (*p == '\0')
+				return true;
+			if (*p != ',')
+				return false;
+			p++;
+		}
+	}
+
+	if (strcmp(desc, "range") == 0) {
+		if (kcs_ident_is(p, "auto"))
+			return *kcs_ws(p + 4) == '\0';
+		for (;;) {
+			int k;
+
+			for (k = 0; k < 2; k++) {
+				p = kcs_ws(p);
+				if (kcs_ident_is(p, "infinite")) {
+					p += 8;
+				} else {
+					p = kcs_integer(p, &ok);
+					if (!ok)
+						return false;
+				}
+			}
+			p = kcs_ws(p);
+			if (*p == '\0')
+				return true;
+			if (*p != ',')
+				return false;
+			p++;
+		}
+	}
+
+	if (strcmp(desc, "pad") == 0) {
+		/* <integer [0,inf]> && <symbol> */
+		p = kcs_ws(p);
+		if (isdigit((unsigned char) *p) || *p == '+') {
+			p = kcs_integer(p, &ok);
+			if (!ok)
+				return false;
+			p = kcs_symbol(p);
+		} else {
+			p = kcs_symbol(p);
+			if (p == NULL)
+				return false;
+			p = kcs_integer(p, &ok);
+			if (!ok)
+				return false;
+		}
+		return p != NULL && *kcs_ws(p) == '\0';
+	}
+
+	if (strcmp(desc, "speak-as") == 0) {
+		static const char *const kw[] = { "auto", "bullets", "numbers",
+			"words", "spell-out", NULL };
+		int i;
+
+		for (i = 0; kw[i] != NULL; i++)
+			if (kcs_ident_is(p, kw[i]))
+				return *kcs_ws(p + strlen(kw[i])) == '\0';
+		p = kcs_symbol(p);
+		return p != NULL && *kcs_ws(p) == '\0';
+	}
+
+	if (strcmp(desc, "fallback") == 0) {
+		p = kcs_symbol(p);
+		return p != NULL && *kcs_ws(p) == '\0';
+	}
+
+	return false;
+}
+
+/* The algorithm a `system` value names: its first identifier (`fixed 3`
+ * and `fixed 5` share one, `cyclic` and `fixed` do not). An unset system is
+ * `symbolic` (section 3.1). */
+static bool kcs_same_algorithm(const char *cur, const char *value)
+{
+	const char *a = kcs_ws(cur), *b = kcs_ws(value);
+	size_t la = 0, lb = 0;
+
+	if (*a == '\0')
+		a = "symbolic";
+	while (a[la] != '\0' && !isspace((unsigned char) a[la]))
+		la++;
+	while (b[lb] != '\0' && !isspace((unsigned char) b[lb]))
+		lb++;
+	return la == lb && strncasecmp(a, b, la) == 0;
+}
+
+static JSValue kcs_get(JSContext *ctx, struct dom_node *node,
+		       unsigned int index, const char *desc)
+{
+	char buf[1024];
+
+	kos_css_rule_descriptor(node, index, desc, buf, sizeof(buf));
+	return JS_NewString(ctx, buf);
+}
+
+static JSValue kcs_set(JSContext *ctx, JSValueConst v, struct dom_node *node,
+		       unsigned int index, const char *desc)
+{
+	NSQ_CSTR(value) = nsq_cstr(ctx, v);
+
+	if (value.s == NULL)
+		return JS_EXCEPTION;
+	if (kcs_valid(desc, value.s))
+		kos_css_rule_descriptor_set(node, index, desc, value.s);
+	return JS_UNDEFINED;
+}
+%}
+
+init CSSCounterStyleRule(struct dom_node *node, unsigned int index);
+
+/* The name is the prelude: `@counter-style foo`. A new name must be a
+ * <custom-ident> that is not `none` (section 3). */
+getter CSSCounterStyleRule::name()
+%{
+	char buf[256];
+
+	kos_css_rule_params_copy(priv->parent.node, priv->parent.index, buf,
+				 sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+
+setter CSSCounterStyleRule::name()
+%{
+	NSQ_CSTR(value_c) = nsq_cstr(ctx, val);
+	const char *value = value_c.s;
+	const char *end = kcs_symbol(value);
+
+	if (value == NULL)
+		return JS_EXCEPTION;
+
+	if (end != NULL && *kcs_ws(end) == '\0' &&
+	    !(value[0] == '"' || value[0] == '\'') &&
+	    strncasecmp(value, "url(", 4) != 0)
+		kos_css_rule_params_set(priv->parent.node, priv->parent.index,
+					kcs_ws(value));
+	return JS_UNDEFINED;
+%}
+
+getter CSSCounterStyleRule::system()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "system");
+%}
+/* Section 8.1: a new system that would change the algorithm in use is
+ * ignored; only its parameter (the first symbol value of `fixed`, the
+ * style `extends` names) may change. Chrome does the same. */
+setter CSSCounterStyleRule::system()
+%{
+	NSQ_CSTR(value_c) = nsq_cstr(ctx, val);
+	const char *value = value_c.s;
+	if (value == NULL)
+		return JS_EXCEPTION;
+
+	char cur[256];
+
+	if (!kcs_valid("system", value))
+		return JS_UNDEFINED;
+	kos_css_rule_descriptor(priv->parent.node, priv->parent.index,
+				"system", cur, sizeof(cur));
+	if (!kcs_same_algorithm(cur, value))
+		return JS_UNDEFINED;
+	kos_css_rule_descriptor_set(priv->parent.node, priv->parent.index,
+				    "system", value);
+	return JS_UNDEFINED;
+%}
+getter CSSCounterStyleRule::symbols()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "symbols");
+%}
+setter CSSCounterStyleRule::symbols()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "symbols");
+%}
+getter CSSCounterStyleRule::additiveSymbols()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index,
+		       "additive-symbols");
+%}
+setter CSSCounterStyleRule::additiveSymbols()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index,
+		       "additive-symbols");
+%}
+getter CSSCounterStyleRule::negative()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "negative");
+%}
+setter CSSCounterStyleRule::negative()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "negative");
+%}
+getter CSSCounterStyleRule::prefix()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "prefix");
+%}
+setter CSSCounterStyleRule::prefix()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "prefix");
+%}
+getter CSSCounterStyleRule::suffix()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "suffix");
+%}
+setter CSSCounterStyleRule::suffix()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "suffix");
+%}
+getter CSSCounterStyleRule::range()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "range");
+%}
+setter CSSCounterStyleRule::range()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "range");
+%}
+getter CSSCounterStyleRule::pad()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "pad");
+%}
+setter CSSCounterStyleRule::pad()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "pad");
+%}
+getter CSSCounterStyleRule::speakAs()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "speak-as");
+%}
+setter CSSCounterStyleRule::speakAs()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "speak-as");
+%}
+getter CSSCounterStyleRule::fallback()
+%{
+	return kcs_get(ctx, priv->parent.node, priv->parent.index, "fallback");
+%}
+setter CSSCounterStyleRule::fallback()
+%{
+	return kcs_set(ctx, val, priv->parent.node, priv->parent.index, "fallback");
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSFontFeatureValuesRule()
+%{
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include "javascript/quickjs/nsk_cssrules.h"
+
+/* CSS Fonts 4, section 8: `@font-feature-values <family-name># { @stylistic
+ * { name: <integer>+; } ... }`. Each feature-value block becomes an object
+ * of name -> array of integers, which is the CSSFontFeatureValuesMap's
+ * observable content (get/has/size are the maplike surface). */
+static JSValue kffv_block(JSContext *ctx, struct dom_node *node,
+			  unsigned int index, const char *block)
+{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0, off = 0, blen;
+	const char *body, *p, *end;
+	size_t blocklen = strlen(block);
+	JSValue obj, set, global, ctor;
+
+	/* CSSFontFeatureValuesMap is maplike<CSSOMString, sequence<unsigned
+	 * long>> (CSS Fonts 4 section 11.4): `.get("fancy")`, `.has()`,
+	 * `.size`, iteration. A Map has that shape. */
+	global = JS_GetGlobalObject(ctx);
+	ctor = JS_GetPropertyStr(ctx, global, "Map");
+	JS_FreeValue(ctx, global);
+	obj = JS_CallConstructor(ctx, ctor, 0, NULL);
+	JS_FreeValue(ctx, ctor);
+	if (JS_IsException(obj))
+		return obj;
+	set = JS_GetPropertyStr(ctx, obj, "set");
+
+	if (!kos_css_rule_range(node, index, &txt, &rs, &re))
+		goto done;
+
+	blen = kos_css_rule_body(dom_string_data(txt) + rs, re - rs, &off);
+	body = dom_string_data(txt) + rs + off;
+	end = body + blen;
+
+	for (p = body; p < end; p++) {
+		const char *q, *bstart, *bend;
+		int depth;
+
+		if (*p != '@')
+			continue;
+		if ((size_t) (end - p) < blocklen + 1 ||
+		    strncasecmp(p + 1, block, blocklen) != 0 ||
+		    isalnum((unsigned char) p[1 + blocklen]) ||
+		    p[1 + blocklen] == '-')
+			continue;
+
+		q = p + 1 + blocklen;
+		while (q < end && *q != '{')
+			q++;
+		if (q >= end)
+			break;
+		bstart = q + 1;
+		depth = 1;
+		for (q = bstart; q < end && depth > 0; q++) {
+			if (*q == '{')
+				depth++;
+			else if (*q == '}')
+				depth--;
+		}
+		bend = (depth == 0) ? q - 1 : end;
+
+		/* name: int int ...; */
+		{
+			const char *pos = bstart;
+			struct kos_css_desc d;
+
+			while (kos_css_desc_next(&pos, bend, &d)) {
+				const char *v = d.value;
+				const char *vend = d.value + d.valuelen;
+				JSValue arr = JS_NewArray(ctx), args[2], r;
+				uint32_t n = 0;
+
+				while (v < vend) {
+					char *stop;
+					long val;
+
+					while (v < vend &&
+					       isspace((unsigned char) *v))
+						v++;
+					if (v >= vend)
+						break;
+					val = strtol(v, &stop, 10);
+					if (stop == v)
+						break;
+					JS_SetPropertyUint32(ctx, arr, n++,
+						JS_NewInt32(ctx, (int32_t) val));
+					v = stop;
+				}
+				/* map.set(name, values) */
+				args[0] = JS_NewStringLen(ctx, d.name,
+							  d.namelen);
+				args[1] = arr;
+				r = JS_Call(ctx, set, obj, 2,
+					    (JSValueConst *)args);
+				JS_FreeValue(ctx, r);
+				JS_FreeValue(ctx, args[0]);
+				JS_FreeValue(ctx, arr);
+			}
+		}
+		p = bend;
+	}
+
+done:
+	JS_FreeValue(ctx, set);
+	if (txt != NULL)
+		dom_string_unref(txt);
+	return obj;
+}
+%}
+
+init CSSFontFeatureValuesRule(struct dom_node *node, unsigned int index);
+
+getter CSSFontFeatureValuesRule::fontFamily()
+%{
+	char buf[512];
+
+	kos_css_rule_params_copy(priv->parent.node, priv->parent.index, buf,
+				 sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+
+setter CSSFontFeatureValuesRule::fontFamily()
+%{
+	NSQ_CSTR(value_c) = nsq_cstr(ctx, val);
+	const char *value = value_c.s;
+
+	if (value == NULL)
+		return JS_EXCEPTION;
+
+	if (value[0] != '\0')
+		kos_css_rule_params_set(priv->parent.node, priv->parent.index,
+					value);
+	return JS_UNDEFINED;
+%}
+
+getter CSSFontFeatureValuesRule::annotation()
+%{
+	return kffv_block(ctx, priv->parent.node, priv->parent.index,
+			  "annotation");
+%}
+getter CSSFontFeatureValuesRule::ornaments()
+%{
+	return kffv_block(ctx, priv->parent.node, priv->parent.index,
+			  "ornaments");
+%}
+getter CSSFontFeatureValuesRule::stylistic()
+%{
+	return kffv_block(ctx, priv->parent.node, priv->parent.index,
+			  "stylistic");
+%}
+getter CSSFontFeatureValuesRule::swash()
+%{
+	return kffv_block(ctx, priv->parent.node, priv->parent.index, "swash");
+%}
+getter CSSFontFeatureValuesRule::characterVariant()
+%{
+	return kffv_block(ctx, priv->parent.node, priv->parent.index,
+			  "character-variant");
+%}
+getter CSSFontFeatureValuesRule::styleset()
+%{
+	return kffv_block(ctx, priv->parent.node, priv->parent.index,
+			  "styleset");
+%}
+
+/* -------------------------------------------------------------------- */
+
+prologue CSSFontPaletteValuesRule()
+%{
+#include <string.h>
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSFontPaletteValuesRule(struct dom_node *node, unsigned int index);
+
+/* `@font-palette-values --name { font-family; base-palette;
+ * override-colors }` -- CSS Fonts 4 section 9.2, all read-only in CSSOM. */
+getter CSSFontPaletteValuesRule::name()
+%{
+	char buf[256];
+
+	kos_css_rule_params_copy(priv->parent.node, priv->parent.index, buf,
+				 sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+getter CSSFontPaletteValuesRule::fontFamily()
+%{
+	char buf[512];
+
+	kos_css_rule_descriptor(priv->parent.node, priv->parent.index,
+				"font-family", buf, sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+getter CSSFontPaletteValuesRule::basePalette()
+%{
+	char buf[256];
+
+	kos_css_rule_descriptor(priv->parent.node, priv->parent.index,
+				"base-palette", buf, sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}
+getter CSSFontPaletteValuesRule::overrideColors()
+%{
+	char buf[1024];
+
+	kos_css_rule_descriptor(priv->parent.node, priv->parent.index,
+				"override-colors", buf, sizeof(buf));
+	return JS_NewString(ctx, buf);
+%}

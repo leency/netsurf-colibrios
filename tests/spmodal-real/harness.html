@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>real Sourcepoint renderer, local copy — weather.com consent modal</title>
+<!-- The wrapper half of the sp.loadMessage handshake, with the message JSON
+     captured from cdn.privacy-mgmt.com/wrapper/v2/messages on 2026-08-26
+     inlined (messages.js). sp.html + Notice.js are the live files, unpatched
+     except for relative asset paths, so the modal renders exactly as on
+     weather.com. Everything of interest lands in the log as SPH lines.
+
+     The wrapper script runs BEFORE the iframe is parsed, and loadMessage is
+     re-sent on a timer besides answering sp.readyForPreload: a local-file
+     iframe can finish before the parent's listener exists, and a lost ready
+     event must not wedge the whole fixture on the loader. -->
+<style>
+  html,body { margin:0; padding:0; }
+  iframe { width:997px; height:637px; border:0; display:block; }
+</style>
+<script src="messages.js"></script>
+<script>
+function out(s) { console.log('SPH ' + s); }
+out('parent alive');
+
+var shown = false;
+var sent = 0;
+
+function sendLoad(why) {
+  var f = document.getElementById('spf');
+  if (!f || !f.contentWindow || shown) return;
+  var msg = window.SP_MESSAGES.campaigns[0].message;
+  var payload = { name: 'sp.loadMessage', site_id: 33429,
+                  windowHeight: 637, windowWidth: 997 };
+  var k;
+  for (k in msg) payload[k] = msg[k];
+  f.contentWindow.postMessage(payload, '*');
+  sent++;
+  out('loadMessage sent (' + why + ', n=' + sent + ')');
+}
+
+window.addEventListener('message', function (ev) {
+  if (!ev.data || !ev.data.name) return;
+  try { out('iframe says: ' + JSON.stringify(ev.data).substring(0, 300)); }
+  catch (e) { out('iframe says: ' + ev.data.name); }
+  if (ev.data.name === 'sp.readyForPreload') sendLoad('ready');
+  if (ev.data.name === 'sp.showMessage') shown = true;
+});
+
+window.onload = function () {
+  setTimeout(function () { sendLoad('t1.5'); }, 1500);
+  setTimeout(function () { sendLoad('t3'); }, 3000);
+  setTimeout(function () { sendLoad('t5'); }, 5000);
+  setTimeout(function () { measure(4); }, 4000);
+  setTimeout(function () { measure(12); }, 12000);
+  setTimeout(function () { measure(25); }, 25000);
+  setTimeout(function () { measure(40); }, 40000);
+  setTimeout(function () { measure(60); }, 60000);
+};
+
+function measure(tag) {
+  try {
+    var w = document.getElementById('spf').contentWindow;
+    var doc = w.document;
+    var row = doc.querySelector('.main-content-row');
+    var col = row && row.querySelector('.message-column');
+    var head = doc.querySelector('p.first-focusable-el') ||
+               (col && col.querySelector('p'));
+
+    if (!row || !col) {
+      out('t' + tag + ' selectors missing; body=[' +
+          (doc.body ? doc.body.className + ' n=' +
+           doc.body.childNodes.length : 'none') + ']');
+      return;
+    }
+
+    var rr = row.getBoundingClientRect();
+    var rowcs = w.getComputedStyle(row);
+    var colcs = w.getComputedStyle(col);
+
+    out('t' + tag + ' row attr=[' + row.getAttribute('style') + ']');
+    out('t' + tag + ' col attr=[' + col.getAttribute('style') + ']');
+    out('t' + tag + ' row computed jc=' + rowcs.justifyContent +
+        ' ai=' + rowcs.alignItems + ' w=' + rowcs.width);
+    out('t' + tag + ' col computed jc=' + colcs.justifyContent +
+        ' ai=' + colcs.alignItems + ' alignSelf=' + colcs.alignSelf);
+    out('t' + tag + ' row h=' + row.clientHeight +
+        ' scrollH=' + row.scrollHeight +
+        ' colH=' + Math.round(col.getBoundingClientRect().height) +
+        ' headTopInRow=' +
+        (head ? Math.round(head.getBoundingClientRect().top - rr.top) : 'n/a'));
+  } catch (e) {
+    out('t' + tag + ' measure THREW ' + e);
+  }
+}
+</script>
+</head>
+<body>
+<!-- The query string is REQUIRED: componentDidMount posts sp.readyForPreload
+     only when preload_message=true is in the iframe's own location.search
+     (without it the app waits for an mms fetch that never happens and spins
+     its loader forever). So this fixture must be served over HTTP — from the
+     host, the device reaches it at http://10.0.2.2:<port>/ — not off the
+     disk, whose fetcher does not survive ?query on a filename. -->
+<iframe id="spf" src="sp.html?hasCsp=true&message_id=1233284&consentUUID=null&preload_message=true&version=v1&consentLanguage=en"></iframe>
+</body>
+</html>

@@ -1,0 +1,17 @@
+/* Does the disc cache's block-run merger put every byte where the block
+ * file expects it?
+ *
+ * bs_merge_runs() (content/fs_backing_store.c) fuses the writes of
+ * neighbouring 8 KB blocks into ONE fn 70.3 out of a staging buffer, so a
+ * persist slice of thirty small objects costs a couple of syscalls rather
+ * than sixty. Get the arithmetic wrong and it is not a slow cache, it is a
+ * heap overflow on the browser's main thread, or an object served back the
+ * bytes of its neighbour.
+ *
+ * So: the function itself, cut out of the real source by build-bsmergetest.sh
+ * (never a copy that can drift), driven over the cases the device makes hard
+ * to reach -- a gap in the block sequence, two block files interleaved, a run
+ * that hits the 64 KB cap, an element that does not fit its slot.
+ *
+ * Build and run with ./build-bsmergetest.sh.
+ */

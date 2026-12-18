@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<title>A frame's Location belongs to the frame</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 10em; }
+iframe { width: 320px; height: 50px; }
+</style>
+<body>
+<h3>frame.contentWindow.location</h3>
+<div id="out">running...</div>
+
+<!--
+The frame has no src on purpose. A same-origin frame shares this document's
+JS heap (browser_window__settle_jsheap), and only then does contentWindow
+hand back the frame's ACTUAL global rather than a stand-in -- which is the
+case this fixture is about. `about:blank` inherits its embedder's origin;
+two file:// URLs are NOT same-origin (nsurl has no host to compare, so
+browser_window__frame_same_origin accepts only about:blank/about:srcdoc), so
+a src="child.html" frame would quietly test the stand-in instead.
+-->
+<iframe id="f"></iframe>
+
+<script>
+/* Every Location accessor used to fetch its window from the RUNNING global
+ * instead of from the object it was called on. QuickJS does not switch realms
+ * to call a binding, so the running global here is this page: reads answered
+ * with this page's address, and
+ *
+ *     frame.contentWindow.location.replace("about:blank")
+ *
+ * navigated THIS window. redhat.com's OIDC manager closes its hidden auth
+ * iframe with exactly that call and blanked the whole homepage 30 s after it
+ * had finished loading. */
+var out = document.getElementById('out');
+var lines = [];
+var fails = 0;
+
+function log(t) { lines.push(t); out.textContent = lines.join('\n'); }
+function check(name, cond) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+function tail(u) { return String(u).split('/').pop(); }
+
+var topHref = window.location.href;
+
+window.addEventListener('load', function () {
+  var f = document.getElementById('f');
+  var w = f.contentWindow;
+
+  check('contentWindow exists', !!w);
+  if (!w) { log('fails: ' + fails); return; }
+
+  /* The frame shares this heap, so this is its real Window -- if it is not,
+   * the rest is testing a stand-in and proves nothing. */
+  check('contentWindow is the frame\'s real Window (has location.pathname)',
+        w.location && typeof w.location.pathname === 'string');
+
+  /* 1. Reads answer for the FRAME. */
+  check('contentWindow.location.href is the frame (' + w.location.href + ')',
+        w.location.href === 'about:blank');
+  check('contentDocument.location.href is the frame (' +
+        f.contentDocument.location.href + ')',
+        f.contentDocument.location.href === 'about:blank');
+
+  /* 2. This window's own location is untouched by reading the frame's. */
+  check('our location.href unchanged by the reads',
+        window.location.href === topHref);
+
+  /* 3. A write through the frame's Location navigates the FRAME. This is the
+   *    step that used to replace the whole page. */
+  w.location.replace('flchild2.html');
+
+  check('our location.href unchanged right after replace()',
+        window.location.href === topHref);
+
+  var tries = 0;
+  var poll = setInterval(function () {
+    var here = window.location.href;
+    if (here !== topHref) {
+      clearInterval(poll);
+      fails++;
+      log('FAIL replace() navigated THIS window to ' + tail(here));
+      log('fails: ' + fails);
+      return;
+    }
+    var now = f.contentDocument && f.contentDocument.location.href;
+    if (tail(now) === 'flchild2.html') {
+      clearInterval(poll);
+      check('replace() navigated the frame', true);
+      check('our location.href still unchanged after the frame navigated',
+            window.location.href === topHref);
+      log('fails: ' + fails);
+      return;
+    }
+    if (++tries > 100) {
+      clearInterval(poll);
+      check('replace() navigated the frame (frame is at ' + tail(now) + ')',
+            false);
+      log('fails: ' + fails);
+    }
+  }, 100);
+});
+</script>

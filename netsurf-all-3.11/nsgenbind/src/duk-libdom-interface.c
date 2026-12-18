@@ -230,7 +230,8 @@ output_dump_stack(struct opctx *outc)
 static int
 output_add_method(struct opctx *outc,
                   const char *class_name,
-                  const char *method)
+                  const char *method,
+                  int length)
 {
         outputf(outc,
                 "\t/* Add a method */\n");
@@ -241,7 +242,20 @@ output_add_method(struct opctx *outc,
         outputf(outc,
                 "\tduk_push_c_function(ctx, %s_%s_%s, DUK_VARARGS);\n",
                 DLPFX, class_name, method);
+        /* NetSurf/ColibriOS: the WebIDL length (see operation_length) */
+        if (length > 0) {
+                outputf(outc,
+                        "\tduk_nsk_set_length(ctx, -1, %d);\n", length);
+        }
         output_dump_stack(outc);
+        /* WebIDL says an operation is writable, enumerable and configurable,
+         * and that matters beyond pedantry: a method defined read-only cannot
+         * be monkey-patched, and an assignment to it from strict-mode script
+         * THROWS rather than being ignored. NetSurf's own polyfill.js wraps
+         * XMLHttpRequest.prototype.open to serialise FormData bodies, took a
+         * TypeError there, and lost every polyfill defined after it -- fetch
+         * among them -- to the file's outermost catch. Page bundles patch DOM
+         * methods just as freely. */
         outputf(outc,
                 "\tduk_def_prop(ctx, -3,\n");
         outputf(outc,
@@ -249,11 +263,15 @@ output_add_method(struct opctx *outc,
         outputf(outc,
                 "\t\t     DUK_DEFPROP_HAVE_WRITABLE |\n");
         outputf(outc,
+                "\t\t     DUK_DEFPROP_WRITABLE |\n");
+        outputf(outc,
                 "\t\t     DUK_DEFPROP_HAVE_ENUMERABLE |\n");
         outputf(outc,
                 "\t\t     DUK_DEFPROP_ENUMERABLE |\n");
         outputf(outc,
-                "\t\t     DUK_DEFPROP_HAVE_CONFIGURABLE);\n");
+                "\t\t     DUK_DEFPROP_HAVE_CONFIGURABLE |\n");
+        outputf(outc,
+                "\t\t     DUK_DEFPROP_CONFIGURABLE);\n");
         outputf(outc,
                 "\tduk_pop(ctx);\n\n");
 
@@ -281,6 +299,13 @@ output_populate_rw_property(struct opctx *outc,
                 "\tduk_push_c_function(ctx, %s_%s_%s_setter, 1);\n",
                 DLPFX, class_name, property);
         output_dump_stack(outc);
+        /* Configurable, for the same reason the operation above is: WebIDL
+         * says every interface member is, and without it no script can
+         * redefine a DOM accessor. HAVE_CONFIGURABLE without CONFIGURABLE is
+         * not "leave it alone", it is an explicit configurable:false, so
+         * Object.defineProperty(HTMLImageElement.prototype, 'src', ...) threw
+         * "property is not configurable" -- which is how libraries shim
+         * accessors and how any instrumentation of one has to work. */
         outputf(outc,
                 "\tduk_def_prop(ctx, -4, DUK_DEFPROP_HAVE_GETTER |\n");
         outputf(outc,
@@ -288,7 +313,9 @@ output_populate_rw_property(struct opctx *outc,
         outputf(outc,
                 "\t\tDUK_DEFPROP_HAVE_ENUMERABLE | DUK_DEFPROP_ENUMERABLE |\n");
         outputf(outc,
-                "\t\tDUK_DEFPROP_HAVE_CONFIGURABLE);\n");
+                "\t\tDUK_DEFPROP_HAVE_CONFIGURABLE |\n");
+        outputf(outc,
+                "\t\tDUK_DEFPROP_CONFIGURABLE);\n");
         outputf(outc,
                 "\tduk_pop(ctx);\n\n");
 
@@ -314,12 +341,17 @@ output_populate_ro_property(struct opctx *outc,
                 "\tduk_push_c_function(ctx, %s_%s_%s_getter, 0);\n",
                 DLPFX, class_name, property);
         output_dump_stack(outc);
+        /* Configurable -- see output_populate_rw_property(). A readonly IDL
+         * attribute is still configurable, which is exactly how a polyfill
+         * replaces a getter the port answers wrongly or not at all. */
         outputf(outc,
                 "\tduk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_GETTER |\n");
         outputf(outc,
                 "\t\tDUK_DEFPROP_HAVE_ENUMERABLE | DUK_DEFPROP_ENUMERABLE |\n");
         outputf(outc,
-                "\t\tDUK_DEFPROP_HAVE_CONFIGURABLE);\n");
+                "\t\tDUK_DEFPROP_HAVE_CONFIGURABLE |\n");
+        outputf(outc,
+                "\t\tDUK_DEFPROP_CONFIGURABLE);\n");
         outputf(outc,
                 "\tduk_pop(ctx);\n\n");
 
@@ -368,19 +400,32 @@ output_get_method_private(struct opctx *outc, char *class_name, bool is_global)
         outputf(outc,
                 "\t%s_private_t *priv = NULL;\n", class_name);
         if (is_global) {
+                /* Window IS the global object, so its private data used to
+                 * be read straight off the global. That is sound only while
+                 * a context has one Window: under QuickJS same-origin frames
+                 * share a heap and a page can hold another frame's real
+                 * global, so an accessor may run with a receiver that is a
+                 * DIFFERENT Window -- and the global then answers for the
+                 * wrong one. Prefer the receiver; the helper falls back to
+                 * the global when there is no usable one. */
                 outputf(outc,
-                        "\tduk_push_global_object(ctx);\n");
+                        "\tdukky_push_receiver_or_global(ctx);\n");
+                outputf(outc,
+                        "\tduk_get_prop_string(ctx, -1, %s_magic_string_private);\n",
+                        DLPFX);
+                outputf(outc,
+                        "\tpriv = duk_get_pointer(ctx, -1);\n");
+                outputf(outc,
+                        "\tduk_pop_2(ctx);\n");
         } else {
+                /* NetSurf/ColibriOS: push this, read the private key, take
+                 * the pointer, pop both -- every getter, setter and method
+                 * opened with those four value-stack calls, a sizeable part
+                 * of what a DOM property read cost. One call does the same
+                 * (duk_compat.c: duk_get_this_private). */
                 outputf(outc,
-                        "\tduk_push_this(ctx);\n");
+                        "\tpriv = duk_get_this_private(ctx);\n");
         }
-        outputf(outc,
-                "\tduk_get_prop_string(ctx, -1, %s_magic_string_private);\n",
-                DLPFX);
-        outputf(outc,
-                "\tpriv = duk_get_pointer(ctx, -1);\n");
-        outputf(outc,
-                "\tduk_pop_2(ctx);\n");
         outputf(outc,
                 "\tif (priv == NULL) {\n");
         if (options->dbglog) {
@@ -563,9 +608,15 @@ output_interface_inherit_init(struct opctx *outc,
                         output_cdata(outc, param_node, GENBIND_NODE_TYPE_IDENT);
                 }
 
+                /* Step to the parent's next initialisor parameter.  This used
+                 * to search for a METHOD node, which never matches, so the
+                 * loop always stopped after the first parameter and a parent
+                 * initialisor taking two of them was called with one -- "too
+                 * few arguments" out of the C compiler, in generated code, at
+                 * the first binding that tried it. */
                 inh_param_node = genbind_node_find_type(
                         genbind_node_getnode(inh_init_node),
-                        inh_param_node, GENBIND_NODE_TYPE_METHOD);
+                        inh_param_node, GENBIND_NODE_TYPE_PARAMETER);
         }
 
         outputf(outc, ");\n");
@@ -747,6 +798,34 @@ output_interface_fini(struct opctx *outc,
 
 
 /**
+ * The WebIDL "length" of an operation: over its overloads, the fewest
+ * arguments that precede the first optional or variadic one.
+ */
+static int
+operation_length(struct ir_operation_entry *operatione)
+{
+        int ov, a, best = -1;
+
+        for (ov = 0; ov < operatione->overloadc; ov++) {
+                struct ir_operation_overload_entry *o;
+                int n = 0;
+
+                o = operatione->overloadv + ov;
+                for (a = 0; a < o->argumentc; a++) {
+                        if (o->argumentv[a].optionalc != 0 ||
+                            o->argumentv[a].elipsisc != 0) {
+                                break;
+                        }
+                        n++;
+                }
+                if (best < 0 || n < best) {
+                        best = n;
+                }
+        }
+        return best < 0 ? 0 : best;
+}
+
+/**
  * generate a prototype add for a single class method
  */
 static int
@@ -759,7 +838,8 @@ output_prototype_method(struct opctx *outc,
                 /* normal method on prototype */
                 output_add_method(outc,
                                   interfacee->class_name,
-                                  operatione->name);
+                                  operatione->name,
+                                  operation_length(operatione));
         } else {
                 /* special method on prototype */
                 outputf(outc,
@@ -799,6 +879,7 @@ output_prototype_attribute(struct opctx *outc,
                            struct ir_attribute_entry *attributee)
 {
     if ((attributee->putforwards == NULL) &&
+        (attributee->replaceable == 0) &&
         (attributee->modifier == WEBIDL_TYPE_MODIFIER_READONLY)) {
                 return output_populate_ro_property(outc,
                                                    interfacee->class_name,
@@ -1221,34 +1302,74 @@ output_operation_argument_type_check(
 
         switch (*argument_type) {
         case WEBIDL_TYPE_STRING:
-                /* coerce values to string */
-                outputf(outc,
-                        "\t\tif (!duk_is_string(ctx, %d)) {\n"
-                        "\t\t\tduk_to_string(ctx, %d);\n"
-                        "\t\t}\n", argidx, argidx);
+                /* coerce values to string; a nullable string keeps its
+                 * null/undefined, or ToString would turn a JS null into the
+                 * four-character string "null" before the body could tell
+                 * the difference (createElementNS(null, ...) and
+                 * createDocument(null, null, null) both branch on it) */
+                if (webidl_node_find_type(
+                            webidl_node_getnode(type_node),
+                            NULL,
+                            WEBIDL_NODE_TYPE_TYPE_NULLABLE) != NULL) {
+                        outputf(outc,
+                                "\t\tif (!duk_is_string(ctx, %d) &&\n"
+                                "\t\t    !duk_is_null_or_undefined(ctx, %d)) {\n"
+                                "\t\t\tduk_to_string(ctx, %d);\n"
+                                "\t\t}\n", argidx, argidx, argidx);
+                } else {
+                        outputf(outc,
+                                "\t\tif (!duk_is_string(ctx, %d)) {\n"
+                                "\t\t\tduk_to_string(ctx, %d);\n"
+                                "\t\t}\n", argidx, argidx);
+                }
                 break;
 
+        /* A boolean argument is ToBoolean(value), whatever the value:
+         * WebIDL never rejects one. Only a number used to be converted and
+         * anything else threw "argument N (force) requires a bool" -- which
+         * is what Monaco's `classList.toggle(cls, obj)` hit, killing the
+         * editor before its first paint (tests/vscode, 2026-09-05). An
+         * `undefined` stays as it is: the call arrives padded to the
+         * declared arity, and a body reads undefined as "not passed"
+         * (DOMTokenList.toggle's force). */
         case WEBIDL_TYPE_BOOL:
                 outputf(outc,
-			"\t\tif (!duk_is_boolean(ctx, %d)) {\n"
-			"\t\t\tif (duk_is_number(ctx, %d)) {\n"
-			"\t\t\t\tduk_to_boolean(ctx, %d);\n"
-			"\t\t\t} else {\n"
-			"\t\t\t\treturn duk_error(ctx, DUK_ERR_ERROR, %s_error_fmt_bool_type, %d, \"%s\");\n"
-			"\t\t\t}\n"
-			"\t\t}\n", argidx, argidx, argidx, DLPFX, argidx, argumente->name);
+			"\t\tif (!duk_is_boolean(ctx, %d) &&\n"
+			"\t\t    !duk_is_undefined(ctx, %d)) {\n"
+			"\t\t\tduk_to_boolean(ctx, %d);\n"
+			"\t\t}\n", argidx, argidx, argidx);
                 break;
 
+        /* WebIDL says a numeric argument is converted, not rejected: the
+         * caller's value goes through ToNumber. Throwing instead is a real
+         * incompatibility -- tippy.js opens with
+         * clearTimeout(undefined), which every browser treats as a no-op and
+         * this used to turn into "argument 0 (handle) requires a number",
+         * killing the event listener that called it. */
         case WEBIDL_TYPE_FLOAT:
         case WEBIDL_TYPE_DOUBLE:
+                outputf(outc,
+                        "\t\tif (!duk_is_number(ctx, %d)) {\n"
+                        "\t\t\tduk_to_number(ctx, %d);\n"
+                        "\t\t}\n",
+                        argidx, argidx);
+                break;
+
+        /* The integer types go one step further: ToInt32 and friends turn a
+         * NaN into 0, which is what makes clearTimeout(undefined) a no-op
+         * rather than a lookup for handle NaN. */
         case WEBIDL_TYPE_SHORT:
         case WEBIDL_TYPE_LONG:
         case WEBIDL_TYPE_LONGLONG:
                 outputf(outc,
                         "\t\tif (!duk_is_number(ctx, %d)) {\n"
-                        "\t\t\treturn duk_error(ctx, DUK_ERR_ERROR, %s_error_fmt_number_type, %d, \"%s\");\n"
+                        "\t\t\tduk_double_t dukky_num = duk_to_number(ctx, %d);\n"
+                        "\t\t\tif (dukky_num != dukky_num) {\n"
+                        "\t\t\t\tduk_push_int(ctx, 0);\n"
+                        "\t\t\t\tduk_replace(ctx, %d);\n"
+                        "\t\t\t}\n"
                         "\t\t}\n",
-                        argidx, DLPFX, argidx, argumente->name);
+                        argidx, argidx, argidx);
                 break;
 
 
@@ -1521,6 +1642,54 @@ output_putforwards_setter(struct opctx *outc,
 
 
 /**
+ * Generate class property setter for a [Replaceable] attribute
+ *
+ * WebIDL's [Replaceable] means the accessor is readonly only until a script
+ * assigns to it: the assignment installs an own data property on the
+ * receiver, which shadows the accessor from then on. Emitted instead of the
+ * usual body because it needs no private data -- it never touches the C side.
+ */
+static int
+output_replaceable_setter(struct opctx *outc,
+                          struct ir_entry *interfacee,
+                          struct ir_attribute_entry *atributee)
+{
+        outputf(outc,
+                "static duk_ret_t %s_%s_%s_setter(duk_context *ctx)\n",
+                DLPFX, interfacee->class_name, atributee->name);
+        outputf(outc,
+                "{\n");
+        outputf(outc,
+                "\t/* [Replaceable]: shadow the accessor with the value */\n");
+        outputf(outc,
+                "\tduk_push_this(ctx);\n");
+        outputf(outc,
+                "\tduk_push_string(ctx, \"%s\");\n", atributee->name);
+        outputf(outc,
+                "\tduk_dup(ctx, 0);\n");
+        outputf(outc,
+                "\tduk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE |\n");
+        outputf(outc,
+                "\t\tDUK_DEFPROP_HAVE_WRITABLE | DUK_DEFPROP_WRITABLE |\n");
+        outputf(outc,
+                "\t\tDUK_DEFPROP_HAVE_ENUMERABLE | DUK_DEFPROP_ENUMERABLE |\n");
+        outputf(outc,
+                "\t\tDUK_DEFPROP_HAVE_CONFIGURABLE |\n");
+        outputf(outc,
+                "\t\tDUK_DEFPROP_CONFIGURABLE |\n");
+        outputf(outc,
+                "\t\tDUK_DEFPROP_FORCE);\n");
+        outputf(outc,
+                "\tduk_pop(ctx);\n");
+        outputf(outc,
+                "\treturn 0;\n"
+                "}\n\n");
+
+        return 0;
+}
+
+
+/**
  * Generate class property setter for a single attribute
  */
 static int
@@ -1529,6 +1698,14 @@ output_attribute_setter(struct opctx *outc,
                         struct ir_attribute_entry *atributee)
 {
         int res = -1;
+
+        /* a [Replaceable] attribute with no hand-written setter gets the
+         * generic shadowing one, which wants no private data */
+        if ((atributee->replaceable != 0) &&
+            (atributee->setter == NULL) &&
+            (atributee->putforwards == NULL)) {
+                return output_replaceable_setter(outc, interfacee, atributee);
+        }
 
        /* setter definition */
         outputf(outc,
@@ -1606,9 +1783,11 @@ output_interface_attribute(struct opctx *outc,
 
         res = output_attribute_getter(outc, interfacee, atributee);
 
-        /* only read/write and putforward attributes have a setter */
+        /* only read/write, putforward and replaceable attributes have a
+         * setter */
         if ((atributee->modifier != WEBIDL_TYPE_MODIFIER_READONLY) ||
-            (atributee->putforwards != NULL)) {
+            (atributee->putforwards != NULL) ||
+            (atributee->replaceable != 0)) {
                 res = output_attribute_setter(outc, interfacee, atributee);
         }
 

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<title>MessagePort handshake across ORIGINS</title>
+<!-- Needs two host ports (8099 and 8100 of tools' http server), so not part
+     of an unattended sweep. -->
+<meta name="ns-sweep" content="manual">
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 10em; }
+</style>
+<body>
+<h3>Port handshake from a CROSS-ORIGIN frame</h3>
+<div id="out">running...</div>
+<iframe id="f" src="http://10.0.2.2:8100/pmportsrcchild.html"
+        width="360" height="60"></iframe>
+<script>
+/* Same shape as pmportsrc.html, but the frame is another origin -- which is
+ * every reCAPTCHA on the web except Google's own pages. A cross-origin frame
+ * cannot hand over its real Window, so `event.source` is a stand-in; the
+ * page's guard still compares it to `iframe.contentWindow` by identity, so
+ * the two have to be the SAME stand-in. A browsing context has exactly one
+ * WindowProxy, and this is the test for it.
+ */
+var out = document.getElementById('out');
+var lines = [];
+var done = {};
+
+function log(t) {
+  lines.push(t);
+  out.textContent = lines.join('\n');
+  try { console.log('PMPORTX ' + t); } catch (e) { }
+}
+function check(name, cond) {
+  if (done[name]) { return; }
+  done[name] = true;
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+var frame = document.getElementById('f');
+
+window.addEventListener('message', function (e) {
+  if (!e.data || e.data.token !== 'ns-port-setup') { return; }
+
+  log('setup seen: identical=' + (e.source === frame.contentWindow) +
+      ' origin=' + e.origin +
+      ' ports=' + ((e.ports && e.ports.length) || 0));
+
+  check('cross-origin event.source is present', !!e.source);
+  check('cross-origin event.source === iframe.contentWindow',
+        e.source === frame.contentWindow);
+  check('cross-origin handshake carried a port',
+        !!(e.ports && e.ports[0]));
+
+  if (!e.ports || !e.ports[0]) { return; }
+  var port = e.ports[0];
+  port.onmessage = function (ev) {
+    check('cross-origin port delivered its first message',
+          ev.data && ev.data.n === 1);
+    port.postMessage({ reply: ev.data && ev.data.n });
+  };
+});
+
+window.setTimeout(function () {
+  check('cross-origin event.source is present', false);
+  check('cross-origin event.source === iframe.contentWindow', false);
+  check('cross-origin handshake carried a port', false);
+  check('cross-origin port delivered its first message', false);
+  log('--- done ---');
+}, 25000);
+</script>
+</body>

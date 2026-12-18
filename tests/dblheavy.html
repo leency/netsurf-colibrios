@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- Double-click detection under load (the mspaintmeme.com shape).
+
+     The click handler burns 600ms, like a page whose pointerdown/click JS
+     plus reflow costs real time. With the double-click window measured at
+     the FRONTEND from click arrival to click arrival, the first click's own
+     processing ate the 500ms budget and a physical double-click could never
+     register as one. Measured from end-of-processing to next arrival
+     (frontends/kolibrios/gui.c), the busy handler no longer matters.
+
+     Expected in the log after a physical double-click on the box:
+       JSLOG CLICK detail=1
+       JSLOG CLICK detail=2
+       JSLOG DBLCLICK OK
+     and the box turns green. A slow pair of clicks stays two singles. -->
+<html>
+<head><meta charset="utf-8"><title>dblclick under load</title>
+<meta name="ns-sweep" content="manual"></head>
+<body style="margin:0;font:16px sans-serif">
+<div id="t" style="width:420px;height:280px;background:#c8c8c8;
+	display:flex;align-items:center;justify-content:center">
+	double-click me
+</div>
+<script>
+var t = document.getElementById('t');
+t.addEventListener('click', function (e) {
+	console.log('CLICK detail=' + e.detail);
+	/* burn ~250ms, as a heavy page's handlers would: enough that an
+	 * arrival-to-arrival window (the old detector) is already spent
+	 * before the second click can be processed, while the loop still
+	 * frees up in time to see that second click at all */
+	var end = Date.now() + 250;
+	while (Date.now() < end) { }
+});
+t.addEventListener('dblclick', function () {
+	t.style.background = '#00cc44';
+	t.textContent = 'DBLCLICK OK';
+	console.log('DBLCLICK OK');
+});
+</script>
+</body>
+</html>

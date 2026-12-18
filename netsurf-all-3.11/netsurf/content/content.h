@@ -357,6 +357,16 @@ bool content_keypress(struct hlcache_handle *h, uint32_t key);
 
 
 /**
+ * Handle key releases (fires the DOM keyup event; no editing action).
+ *
+ * \param  h	Content handle
+ * \param  key	The UCS4 character codepoint
+ * \return true if key handled, false otherwise
+ */
+bool content_keyup(struct hlcache_handle *h, uint32_t key);
+
+
+/**
  * A window containing the content has been opened.
  *
  * \param h	 handle to content that has been opened
@@ -449,6 +459,15 @@ struct content_rfc5988_link *content_find_rfc5988_link(struct hlcache_handle *h,
  */
 content_status content_get_status(struct hlcache_handle *h);
 
+/**
+ * Retrieve the HTTP status code of the response a content was made from.
+ *
+ * \param h handle to the content
+ * \return HTTP status, or 0 if unknown (not HTTP, or an unrevalidated
+ *         disc-cache hit)
+ */
+long content_get_http_code(struct hlcache_handle *h);
+
 
 /**
  * Retrieve status of content
@@ -525,6 +544,25 @@ bool content_is_locked(struct hlcache_handle *h);
  * \return Whether the JS function was successfully injected into the content
  */
 bool content_exec(struct hlcache_handle *h, const char *src, size_t srclen);
+
+/**
+ * Fire an event at the content's Window object, if it has one.
+ *
+ * This is how the browser core tells a loaded page that something happened
+ * to its browsing context from outside the page's own script -- a history
+ * traversal that stayed in the same document (popstate), a fragment change
+ * (hashchange), and the like. Contents without a script environment simply
+ * ignore it.
+ *
+ * \param h The handle to the content
+ * \param type Event type, e.g. "popstate"
+ * \param state_json Optional JSON-encoded value to expose as the event's
+ *                   .state property, or NULL for none
+ * \return Whether the event was delivered (false also when there is nothing
+ *         to deliver to, which callers may treat as success)
+ */
+bool content_fire_window_event(struct hlcache_handle *h, const char *type,
+		const char *state_json);
 
 /**
  * Determine if the content referred to any insecure objects.

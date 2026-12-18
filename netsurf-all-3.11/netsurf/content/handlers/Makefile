@@ -18,6 +18,11 @@ include content/handlers/html/Makefile
 
 S_CONTENT += $(addprefix handlers/html/,$(S_HTML))
 
+# Font file content handler sources
+include content/handlers/font/Makefile
+
+S_CONTENT += $(addprefix handlers/font/,$(S_FONT))
+
 # Text content handler sources
 include content/handlers/text/Makefile
 

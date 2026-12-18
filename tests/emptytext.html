@@ -1,0 +1,45 @@
+<!doctype html><meta charset=utf-8><title>empty text nodes buy no line box</title>
+<!-- Marko/React/Preact anchor their dynamic fragments with
+     document.createTextNode(""). Chrome gives such a node no line box at
+     all; NetSurf used to give it the block's full strut, which is what
+     inflated ebay.com's masthead and footer. Numbers below from Chrome. -->
+<style>
+body{font:14px/1.4 sans-serif;margin:0}
+.wrap{outline:1px solid #ccc;width:300px}
+.row{outline:1px solid #f0f}
+.btn{display:block;width:155px;height:39px;padding:0 20px;border:1px solid #000;
+     background:#3665f3;color:#fff;font:13px sans-serif;text-align:center;position:relative}
+.btn::after{content:"";position:absolute;inset:-1px;border:1px solid #fff}
+.btn span{display:block;line-height:17px}
+#out{white-space:pre;font:12px monospace;margin-top:16px}
+</style>
+<div class=wrap id=wrap><div class=row id=row>content</div></div>
+<button class=btn id=btn><span id=lbl>Search</span></button>
+<div id=out></div>
+<script>
+onload=()=>{
+ const w=document.getElementById('wrap'), r=document.getElementById('row');
+ /* Six empty anchors around the one real child, the way a hydrating
+    framework leaves them. */
+ for (let i=0;i<3;i++) {
+   w.insertBefore(document.createTextNode(''), r);
+   w.appendChild(document.createTextNode(''));
+ }
+ /* The button's label is a block; the ::after overlay leaves a second
+    anonymous container inside the button with nothing in it. */
+ const bt=document.getElementById('btn'), lb=document.getElementById('lbl');
+ bt.appendChild(document.createTextNode(''));
+
+ const rc=(e)=>e.getBoundingClientRect();
+ const wh=Math.round(rc(w).height);
+ const lo=Math.round(rc(lb).top-rc(bt).top);   /* label offset in the button */
+ const fail=[];
+ /* The wrapper is exactly its one real line: the six anchors add nothing. */
+ if (wh>24) fail.push('empty text nodes added '+(wh-20)+'px to the wrapper');
+ /* 39px button, one 17px line: (39-17)/2 = 11.  Two lines put it at 2. */
+ if (lo>6) fail.push('button label '+lo+'px from the top, expected ~11');
+ document.getElementById('out').textContent=
+   'wrap h='+wh+' (expect ~20)\nlabel top='+lo+' (expect ~11)\n'+
+   (fail.length?('FAIL: '+fail.join('; ')):'PASS');
+};
+</script>

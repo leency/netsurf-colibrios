@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Positioned z-index:auto siblings paint in tree order</title>
+<style>
+body { margin: 0; font: 14px sans-serif; background: #fff; }
+#log { padding: 8px; }
+.row { padding: 2px 0; }
+.pass { color: #060; }
+.fail { color: #c00; font-weight: bold; }
+.note { color: #666; font-size: 12px; }
+
+/* ---- Card A: edition.cnn.com's "CNN Shorts" card ----------------------
+ *
+ * Three positioned `z-index: auto` siblings. CSS 2.1 Appendix E paints all
+ * of them in step 8, in TREE ORDER: photo, then badge, then caption. Only
+ * the photo clips, and a clipping relative box used to be the only one
+ * lifted into the step-8 pass -- so it painted over the two that follow it
+ * and the bottom half of the card was a bare photograph. */
+.card { position: relative; width: 200px; height: 340px; margin: 8px; }
+.photo { position: relative; overflow: hidden; width: 200px; height: 340px; }
+.photo img { position: relative; width: 100%; height: auto; }
+.badge { position: relative; height: 0; }
+.badge span { position: relative; top: -240px; left: 8px;
+	background: #000; color: #fff; padding: 3px 6px; font-size: 12px; }
+.caption { position: relative; bottom: 60px; width: 100%;
+	box-sizing: border-box; padding: 10px; color: #fff; font-weight: 700; }
+
+/* ---- Card B: paypal.com's hero ---------------------------------------
+ *
+ * An opaque absolute panel FIRST, the clipping relative photo SECOND. Tree
+ * order puts the photo on top; it is out of flow that the panel reaches
+ * step 8, so the photo has to be lifted there with it or the card comes out
+ * blank white. */
+.hero { position: relative; width: 200px; height: 120px; margin: 8px; }
+.panel { position: absolute; inset: 0; background: #fff; }
+.shot { position: relative; overflow: hidden; width: 200px; height: 120px;
+	background: #0a0; }
+</style>
+</head>
+<body>
+
+<div class="card" id="cardA">
+  <div class="photo" id="photoA">
+    <img id="imgA" alt=""
+      src="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'200'%20height%3D'340'%3E%3Crect%20width%3D'200'%20height%3D'340'%20fill%3D'%23246'%2F%3E%3C%2Fsvg%3E">
+  </div>
+  <div class="badge" id="badgeA"><span id="badgeTextA">0:40</span></div>
+  <div class="caption" id="capA">Heavy rainfall hits Japan</div>
+</div>
+
+<div class="hero" id="heroB">
+  <div class="panel" id="panelB"></div>
+  <div class="shot" id="shotB"></div>
+</div>
+
+<div id="log"></div>
+
+<script>
+/* Nothing is measurable while the document is still being parsed, so the
+ * whole check waits for load -- and then for a tick past it, because the
+ * first layout after load can still be settling (in a real Chrome, running
+ * straight out of the load handler has all three points hit nothing at
+ * all). A run that hits nothing is retried once before it is believed. */
+window.addEventListener('load', function () {
+  setTimeout(function () { run(0); }, 150);
+});
+
+function run(attempt) {
+  var log = document.getElementById('log');
+
+  function say(cls, text) {
+    var d = document.createElement('div');
+    d.className = 'row ' + cls;
+    d.textContent = text;
+    log.appendChild(d);
+  }
+
+  function id(el) { return (el && el.id) ? '#' + el.id : String(el); }
+
+  /* The hit test follows the paint order exactly, so the topmost element at
+   * a point IS the one painted last there. It is a SECONDARY reading: some
+   * contexts (a headless snapshot render, for one) hit-test nothing at all
+   * and answer null everywhere, which says nothing about paint order. The
+   * picture above is the primary result, and it is unambiguous. */
+  var res = [], nothing = 0, i;
+
+  function probe(name, el, dx, dy, want) {
+    var r = el.getBoundingClientRect();
+    var x = r.left + dx, y = r.top + dy;
+    var got = document.elementFromPoint(x, y);
+
+    if (got === null)
+      nothing++;
+    res.push({ name: name, x: x, y: y, got: got, want: want, r: r });
+  }
+
+  var cap = document.getElementById('capA');
+  var badge = document.getElementById('badgeTextA');
+  var shot = document.getElementById('shotB');
+
+  /* The caption and the badge come after the photo in tree order, so each
+   * is above it where they overlap. */
+  probe('A: caption over the clipping photo', cap, 4, 4, cap);
+  probe('A: badge over the clipping photo', badge, 4, 4, badge);
+  /* ...and the photo is above the absolute panel written before it. */
+  probe('B: clipping photo over the earlier absolute panel', shot, 100, 60,
+        shot);
+
+  /* Nothing anywhere: give the layout another moment, then say so rather
+   * than reporting three failures the picture contradicts. */
+  if (nothing === res.length && attempt === 0) {
+    setTimeout(function () { run(1); }, 500);
+    return;
+  }
+
+  say('note', 'Expected picture: white caption and a black "0:40" pill both ' +
+      'ON the dark blue photo, and a solid green box (no white).');
+
+  for (i = 0; i < res.length; i++) {
+    var e = res[i];
+
+    if (e.got === null && nothing === res.length) {
+      say('note', 'n/a  ' + e.name +
+          ' -- elementFromPoint answers null everywhere here; ' +
+          'read the picture instead');
+      continue;
+    }
+    say(e.got === e.want ? 'pass' : 'fail',
+        (e.got === e.want ? 'PASS ' : 'FAIL ') + e.name +
+        ' -- topmost at (' + Math.round(e.x) + ',' + Math.round(e.y) +
+        ') is ' + id(e.got) +
+        (e.got === e.want ? '' : ', expected ' + id(e.want)));
+    if (e.got !== e.want)
+      say('note', '     ' + id(e.want) + ' rect: ' +
+          Math.round(e.r.left) + ',' + Math.round(e.r.top) + ' ' +
+          Math.round(e.r.width) + 'x' + Math.round(e.r.height));
+  }
+}
+</script>
+</body>
+</html>

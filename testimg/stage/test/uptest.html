@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Upload wire test</title>
+</head>
+<body>
+<h1>Upload wire test</h1>
+
+<p>Posts a multipart form to the dumper running on the QEMU host
+(<code>10.0.2.2:8080</code>). No JavaScript, no phpBB &mdash; just our own
+multipart encoder against a server that prints what it received.</p>
+
+<form action="http://10.0.2.2:8080/up" method="post"
+      enctype="multipart/form-data">
+  <p>text field:
+     <input type="text" name="subject" value="hello"></p>
+  <p>file:
+     <input type="file" name="fileupload"></p>
+  <p><input type="submit" name="post" value="Send"></p>
+</form>
+
+<hr>
+
+<p>Same form with no file at all &mdash; tells us whether plain POST works
+when there is nothing large to push.</p>
+
+<form action="http://10.0.2.2:8080/nofile" method="post"
+      enctype="multipart/form-data">
+  <p>text field:
+     <input type="text" name="subject" value="tiny"></p>
+  <p><input type="submit" name="post" value="Send without file"></p>
+</form>
+
+</body>
+</html>

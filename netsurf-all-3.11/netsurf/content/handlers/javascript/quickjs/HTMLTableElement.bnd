@@ -1,0 +1,289 @@
+/* HTML table element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLTableElement(struct dom_html_element *html_table_element::html_element);
+
+getter HTMLTableElement::align();
+setter HTMLTableElement::align();
+
+getter HTMLTableElement::bgColor();
+setter HTMLTableElement::bgColor();
+
+getter HTMLTableElement::border();
+setter HTMLTableElement::border();
+
+getter HTMLTableElement::cellPadding();
+setter HTMLTableElement::cellPadding();
+
+getter HTMLTableElement::cellSpacing();
+setter HTMLTableElement::cellSpacing();
+
+getter HTMLTableElement::frame();
+setter HTMLTableElement::frame();
+
+getter HTMLTableElement::rules();
+setter HTMLTableElement::rules();
+
+getter HTMLTableElement::summary();
+setter HTMLTableElement::summary();
+
+getter HTMLTableElement::width();
+setter HTMLTableElement::width();
+
+getter HTMLTableElement::caption()
+%{
+	dom_html_table_caption_element *el = NULL;
+
+	if (dom_html_table_element_get_caption((dom_html_table_element *)((node_private_t *)priv)->node, &el) != DOM_NO_ERR) {
+		el = NULL;
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+/* Assigning null removes the section; assigning a node re-homes it in this
+ * table.  libdom appends rather than using the spec insertion point, which
+ * no script observes short of comparing childNodes order afterwards. */
+setter HTMLTableElement::caption()
+%{
+	dom_html_table_element *table = (dom_html_table_element *)((node_private_t *)priv)->node;
+	dom_exception err;
+
+	if (nsq_is_nullish(val)) {
+		err = dom_html_table_element_delete_caption(table);
+	} else {
+		dom_node *n = nsq_arg_node(ctx, val, "HTMLTableElement",
+					   "caption", 1);
+
+		if (n == NULL) {
+			return JS_EXCEPTION;
+		}
+		err = dom_html_table_element_set_caption(table, (dom_html_table_caption_element *)n);
+	}
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "caption");
+	}
+	return JS_UNDEFINED;
+%}
+
+getter HTMLTableElement::tHead()
+%{
+	dom_html_table_section_element *el = NULL;
+
+	if (dom_html_table_element_get_t_head((dom_html_table_element *)((node_private_t *)priv)->node, &el) != DOM_NO_ERR) {
+		el = NULL;
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+setter HTMLTableElement::tHead()
+%{
+	dom_html_table_element *table = (dom_html_table_element *)((node_private_t *)priv)->node;
+	dom_exception err;
+
+	if (nsq_is_nullish(val)) {
+		err = dom_html_table_element_delete_t_head(table);
+	} else {
+		dom_node *n = nsq_arg_node(ctx, val, "HTMLTableElement",
+					   "tHead", 1);
+
+		if (n == NULL) {
+			return JS_EXCEPTION;
+		}
+		err = dom_html_table_element_set_t_head(table, (dom_html_table_section_element *)n);
+	}
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "tHead");
+	}
+	return JS_UNDEFINED;
+%}
+
+getter HTMLTableElement::tFoot()
+%{
+	dom_html_table_section_element *el = NULL;
+
+	if (dom_html_table_element_get_t_foot((dom_html_table_element *)((node_private_t *)priv)->node, &el) != DOM_NO_ERR) {
+		el = NULL;
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+setter HTMLTableElement::tFoot()
+%{
+	dom_html_table_element *table = (dom_html_table_element *)((node_private_t *)priv)->node;
+	dom_exception err;
+
+	if (nsq_is_nullish(val)) {
+		err = dom_html_table_element_delete_t_foot(table);
+	} else {
+		dom_node *n = nsq_arg_node(ctx, val, "HTMLTableElement",
+					   "tFoot", 1);
+
+		if (n == NULL) {
+			return JS_EXCEPTION;
+		}
+		err = dom_html_table_element_set_t_foot(table, (dom_html_table_section_element *)n);
+	}
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "tFoot");
+	}
+	return JS_UNDEFINED;
+%}
+
+getter HTMLTableElement::rows()
+%{
+	dom_html_collection *coll = NULL;
+
+	if (dom_html_table_element_get_rows((dom_html_table_element *)((node_private_t *)priv)->node, &coll) != DOM_NO_ERR || coll == NULL) {
+		return JS_UNDEFINED;
+	}
+	return nsk_collection(ctx, coll);
+%}
+
+getter HTMLTableElement::tBodies()
+%{
+	dom_html_collection *coll = NULL;
+
+	if (dom_html_table_element_get_t_bodies((dom_html_table_element *)((node_private_t *)priv)->node, &coll) != DOM_NO_ERR || coll == NULL) {
+		return JS_UNDEFINED;
+	}
+	return nsk_collection(ctx, coll);
+%}
+
+/* The create* trio return the existing section when there is one. */
+method HTMLTableElement::createCaption()
+%{
+	dom_html_element *el = NULL;
+	dom_exception err;
+
+	err = dom_html_table_element_create_caption((dom_html_table_element *)((node_private_t *)priv)->node, &el);
+	if (err != DOM_NO_ERR || el == NULL) {
+		return nsq_throw_dom(ctx, err, "createCaption");
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+method HTMLTableElement::deleteCaption()
+%{
+	dom_exception err = dom_html_table_element_delete_caption((dom_html_table_element *)((node_private_t *)priv)->node);
+
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "deleteCaption");
+	}
+	return JS_UNDEFINED;
+%}
+
+method HTMLTableElement::createTHead()
+%{
+	dom_html_element *el = NULL;
+	dom_exception err;
+
+	err = dom_html_table_element_create_t_head((dom_html_table_element *)((node_private_t *)priv)->node, &el);
+	if (err != DOM_NO_ERR || el == NULL) {
+		return nsq_throw_dom(ctx, err, "createTHead");
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+method HTMLTableElement::deleteTHead()
+%{
+	dom_exception err = dom_html_table_element_delete_t_head((dom_html_table_element *)((node_private_t *)priv)->node);
+
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "deleteTHead");
+	}
+	return JS_UNDEFINED;
+%}
+
+method HTMLTableElement::createTFoot()
+%{
+	dom_html_element *el = NULL;
+	dom_exception err;
+
+	err = dom_html_table_element_create_t_foot((dom_html_table_element *)((node_private_t *)priv)->node, &el);
+	if (err != DOM_NO_ERR || el == NULL) {
+		return nsq_throw_dom(ctx, err, "createTFoot");
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+method HTMLTableElement::deleteTFoot()
+%{
+	dom_exception err = dom_html_table_element_delete_t_foot((dom_html_table_element *)((node_private_t *)priv)->node);
+
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "deleteTFoot");
+	}
+	return JS_UNDEFINED;
+%}
+
+/* insertRow on an empty table grows a tbody to hold the row; with rows
+ * present libdom walks thead, then tbodies, then tfoot to find the section
+ * the index lands in.  The index defaults to -1 (append). */
+method HTMLTableElement::insertRow()
+%{
+	dom_html_element *row = NULL;
+	dom_exception err;
+	int32_t index = -1;
+
+	if (!JS_IsUndefined(argv[0]) && JS_ToInt32(ctx, &index, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_html_table_element_insert_row((dom_html_table_element *)((node_private_t *)priv)->node, index, &row);
+	if (err != DOM_NO_ERR || row == NULL) {
+		return nsq_throw_dom(ctx, err, "insertRow");
+	}
+	return nsq_node_take(ctx, (dom_node *)row);
+%}
+
+method HTMLTableElement::deleteRow()
+%{
+	dom_exception err;
+	int32_t index;
+
+	if (JS_ToInt32(ctx, &index, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_html_table_element_delete_row((dom_html_table_element *)((node_private_t *)priv)->node, index);
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "deleteRow");
+	}
+	return JS_UNDEFINED;
+%}
+
+/* createTBody(): a fresh tbody appended after any existing ones, which is
+ * where a table-building library puts its rows. */
+method HTMLTableElement::createTBody()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_document *doc = NULL;
+	dom_element *tbody = NULL;
+	dom_string *tag = NULL;
+	dom_node *spare = NULL;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL)
+		return JS_UNDEFINED;
+
+	if (dom_string_create((const uint8_t *)"tbody", 5, &tag) ==
+			DOM_NO_ERR) {
+		dom_document_create_element(doc, tag, &tbody);
+		dom_string_unref(tag);
+	}
+	dom_node_unref((dom_node *)doc);
+
+	if (tbody == NULL)
+		return JS_UNDEFINED;
+
+	if (dom_node_append_child(node, (dom_node *)tbody, &spare) ==
+			DOM_NO_ERR && spare != NULL)
+		dom_node_unref(spare);
+
+	return nsq_node_take(ctx, (dom_node *)tbody);
+%}

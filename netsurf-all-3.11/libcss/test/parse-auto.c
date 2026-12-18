@@ -678,6 +678,32 @@ void dump_selector_detail(css_selector_detail *detail, char **ptr)
 				**ptr = ')';
 				*ptr += 1;
 			}
+		} else if (detail->value_type ==
+				CSS_SELECTOR_DETAIL_VALUE_SELECTORS) {
+			/* A functional pseudo whose argument is a whole
+			 * selector list: `:is(.a,.b)`, and `:not()` when its
+			 * argument is anything richer than one simple
+			 * selector. Reading the union as an nth expression
+			 * printed the list pointer as a count --
+			 * `E:not(:not(10927808n+0))` -- and every such case
+			 * failed on a name mismatch that said nothing. */
+			uint32_t i;
+
+			**ptr = '(';
+			*ptr += 1;
+			for (i = 0; detail->value.selectors != NULL &&
+					i < detail->value.selectors->n_selectors;
+					i++) {
+				if (i > 0) {
+					**ptr = ',';
+					*ptr += 1;
+				}
+				dump_selector(
+					detail->value.selectors->selectors[i],
+					ptr);
+			}
+			**ptr = ')';
+			*ptr += 1;
 		} else {
 			*ptr += sprintf(*ptr, "(%dn+%d)",
 					detail->value.nth.a,

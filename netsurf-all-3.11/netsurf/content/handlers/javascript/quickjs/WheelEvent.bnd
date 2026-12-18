@@ -1,0 +1,62 @@
+/* WheelEvent binding for browser using duktape and libdom
+ *
+ * Copyright 2026 The NetSurf Browser Project
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * The interface existed and every attribute on it read undefined, which is
+ * the shape of bug that hurts most: a page could register a `wheel` handler,
+ * be called, and then compute `NaN` from `e.deltaY`.  Scroll-driven UI --
+ * carousels, sticky headers, infinite lists, custom scrollbars -- is built
+ * on exactly these four numbers.
+ *
+ * libdom has a dom_mouse_wheel_event class, but it models the withdrawn DOM 3
+ * event: one `wheelDelta` scalar with no axis and no unit.  The deltas are
+ * therefore carried on dom_mouse_event, which WheelEvent derives from anyway.
+ */
+
+getter WheelEvent::deltaX ()
+%{
+	double x = 0.0, y = 0.0, z = 0.0;
+	uint32_t mode = 0;
+
+	dom_mouse_event_get_deltas(priv->parent.parent.parent.evt,
+				   &x, &y, &z, &mode);
+	return JS_NewFloat64(ctx, x);
+%}
+
+getter WheelEvent::deltaY ()
+%{
+	double x = 0.0, y = 0.0, z = 0.0;
+	uint32_t mode = 0;
+
+	dom_mouse_event_get_deltas(priv->parent.parent.parent.evt,
+				   &x, &y, &z, &mode);
+	return JS_NewFloat64(ctx, y);
+%}
+
+getter WheelEvent::deltaZ ()
+%{
+	double x = 0.0, y = 0.0, z = 0.0;
+	uint32_t mode = 0;
+
+	dom_mouse_event_get_deltas(priv->parent.parent.parent.evt,
+				   &x, &y, &z, &mode);
+	return JS_NewFloat64(ctx, z);
+%}
+
+/* Always DOM_DELTA_PIXEL (0): the front end reports the wheel in pixels of
+ * intended scroll, not in lines, so reporting mode 1 would have callers
+ * multiply by a line height that was already applied. */
+getter WheelEvent::deltaMode ()
+%{
+	double x = 0.0, y = 0.0, z = 0.0;
+	uint32_t mode = 0;
+
+	dom_mouse_event_get_deltas(priv->parent.parent.parent.evt,
+				   &x, &y, &z, &mode);
+	return JS_NewUint32(ctx, mode);
+%}

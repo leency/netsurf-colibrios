@@ -43,6 +43,13 @@ void _dom_mouse_event_destroy(struct dom_mouse_event *evt)
 dom_exception _dom_mouse_event_initialise(struct dom_mouse_event *evt)
 {
 	evt->modifier_state = 0;
+	evt->button = 0;
+	evt->buttons = 0;
+	evt->related_target = NULL;
+	evt->delta_x = 0.0;
+	evt->delta_y = 0.0;
+	evt->delta_z = 0.0;
+	evt->delta_mode = 0;
 
 	return _dom_ui_event_initialise((dom_ui_event *) evt);
 }
@@ -51,6 +58,15 @@ dom_exception _dom_mouse_event_initialise(struct dom_mouse_event *evt)
 void _virtual_dom_mouse_event_destroy(struct dom_event *evt)
 {
 	_dom_mouse_event_destroy((dom_mouse_event *) evt);
+}
+
+/* Exported function, see include/dom/events/mouse_event.h */
+bool _dom_event_is_mouse_event(struct dom_event *evt)
+{
+	/* The vtable is per class and this one is private to this file, so it
+	 * identifies the class exactly. Subclasses (the wheel events) install
+	 * their own and are deliberately not counted. */
+	return evt != NULL && evt->vtable == &_event_vtable;
 }
 
 /*----------------------------------------------------------------------*/
@@ -192,6 +208,78 @@ dom_exception _dom_mouse_event_get_button(dom_mouse_event *evt,
 }
 
 /**
+ * Get the mask of buttons currently held down
+ *
+ * \param evt      The Event object
+ * \param buttons  The button mask
+ * \return DOM_NO_ERR.
+ */
+dom_exception _dom_mouse_event_get_buttons(dom_mouse_event *evt,
+		unsigned short *buttons)
+{
+	*buttons = evt->buttons;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Set the mask of buttons currently held down
+ *
+ * \param evt      The Event object
+ * \param buttons  The button mask
+ * \return DOM_NO_ERR.
+ */
+dom_exception _dom_mouse_event_set_buttons(dom_mouse_event *evt,
+		unsigned short buttons)
+{
+	evt->buttons = buttons;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Get the wheel deltas
+ *
+ * \param evt   The Event object
+ * \param x     Receives deltaX
+ * \param y     Receives deltaY
+ * \param z     Receives deltaZ
+ * \param mode  Receives deltaMode
+ * \return DOM_NO_ERR.
+ */
+dom_exception _dom_mouse_event_get_deltas(dom_mouse_event *evt,
+		double *x, double *y, double *z, uint32_t *mode)
+{
+	*x = evt->delta_x;
+	*y = evt->delta_y;
+	*z = evt->delta_z;
+	*mode = evt->delta_mode;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Set the wheel deltas
+ *
+ * \param evt   The Event object
+ * \param x     deltaX
+ * \param y     deltaY
+ * \param z     deltaZ
+ * \param mode  deltaMode: 0 pixels, 1 lines, 2 pages
+ * \return DOM_NO_ERR.
+ */
+dom_exception _dom_mouse_event_set_deltas(dom_mouse_event *evt,
+		double x, double y, double z, uint32_t mode)
+{
+	evt->delta_x = x;
+	evt->delta_y = y;
+	evt->delta_z = z;
+	evt->delta_mode = mode;
+
+	return DOM_NO_ERR;
+}
+
+/**
  * Get the related target
  *
  * \param evt  The Event object
@@ -305,6 +393,7 @@ dom_exception _dom_mouse_event_init(dom_mouse_event *evt,
 	}
 	
 	evt->button = button;
+	evt->buttons = 0;
 	evt->related_target = et;
 
 	return _dom_ui_event_init(&evt->base, type, bubble, cancelable, view,
@@ -359,6 +448,7 @@ dom_exception _dom_mouse_event_init_ns(dom_mouse_event *evt,
 	}
 	
 	evt->button = button;
+	evt->buttons = 0;
 	evt->related_target = et;
 
 	return _dom_ui_event_init_ns(&evt->base, namespace, type, bubble,

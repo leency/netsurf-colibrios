@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>docnamed</title>
+<!--
+  websdr.org reaches its forms as document.<name> and its view radios as
+  form.group[i]. Checks: document named access (forms, images; misses stay
+  undefined; Node/EventTarget members still win), a radio group as an
+  array with item()/value, and <input type=range> value + default.
+-->
+</head><body>
+<form name="viewform" action="#">
+ <span id="btns"></span>
+ <input type="checkbox" name="allowkeys">
+</form>
+<form name="freqform" action="#"><input type="text" name="frequency" value="14100"></form>
+<img name="logo" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="">
+<input type="range" id="vol" min="-20" max="6" value="0" step="1">
+<input type="range" id="mid">
+<pre id="out"></pre>
+<script>
+var res = [], fails = 0;
+function check(name, fn) {
+	var ok;
+	try { ok = fn(); } catch (e) { ok = false; name += ' threw ' + e; }
+	if (!ok) fails++;
+	res.push((ok ? 'PASS ' : 'FAIL ') + name);
+}
+window.onload = function () {
+	document.getElementById('btns').innerHTML =
+		'<input type="radio" name="group" value="a">' +
+		'<input type="radio" name="group" value="b">' +
+		'<input type="radio" name="group" value="c">';
+	check('document.viewform is the form', function () {
+		return document.viewform && document.viewform.nodeName === 'FORM';
+	});
+	check("'freqform' in document", function () { return 'freqform' in document; });
+	check('document.logo is the img', function () {
+		return document.logo && document.logo.nodeName === 'IMG';
+	});
+	check('document.nosuchname is undefined', function () {
+		return document.nosuchname === undefined;
+	});
+	check('document.addEventListener still the method', function () {
+		return typeof document.addEventListener === 'function';
+	});
+	check('form.frequency.value', function () {
+		return document.freqform.frequency.value === '14100';
+	});
+	check('radio group is a list of 3', function () {
+		return document.viewform.group.length === 3;
+	});
+	check('group[2].checked = true sticks', function () {
+		document.viewform.group[2].checked = true;
+		return document.viewform.group[2].checked === true;
+	});
+	check('group.value is the checked one', function () {
+		return document.viewform.group.value === 'c';
+	});
+	check('group.value = "a" checks a', function () {
+		document.viewform.group.value = 'a';
+		return document.viewform.group[0].checked === true;
+	});
+	check('single control stays the element', function () {
+		return document.viewform.allowkeys.type === 'checkbox';
+	});
+	check('range type and value', function () {
+		var v = document.getElementById('vol');
+		return v.type === 'range' && v.value === '0';
+	});
+	check('range lays out', function () {
+		return document.getElementById('vol').offsetWidth > 0;
+	});
+	document.getElementById('out').textContent = res.join('\n');
+	document.title = 'VERDICT ' + (fails ? fails + ' FAIL' : 'PASS');
+	console.log('VERDICT ' + document.title + ' :: ' + res.join(' | '));
+};
+</script>
+</body></html>

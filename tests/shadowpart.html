@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>::part() reaches into a shadow tree, and only through a part</title>
+<meta name="ns-sweep" content="visual">
+<!--
+  `::part()` is the one selector that crosses a shadow boundary on purpose: a
+  component names an inner element with `part="..."` and the tree above it may
+  style that name and nothing else.
+
+  Every card below is the same declarative shadow root. The document sheet
+  styles it through `::part()` only; the plain `.inner` rule at the end must
+  have no effect on any of them, which is the encapsulation half of the
+  feature and the easier half to break.
+
+  All green = correct. Any red band, or any card whose text is not the colour
+  its caption claims, is a failure.
+-->
+<style>
+html, body { margin: 0; font: 16px/22px sans-serif; }
+section { margin: 12px; }
+h2 { font-size: 15px; margin: 0 0 4px; }
+x-card, x-other { display: block; margin-bottom: 4px; }
+
+/* 1. tag host + part name */
+x-card::part(label) { color: green; font-weight: bold; }
+
+/* 2. the SAME part name in a different component is untouched by the above */
+x-other::part(label) { color: green; text-decoration: underline; }
+
+/* 3. a bare ::part() reaches any host */
+::part(box) { border: 2px solid green; padding: 2px; }
+
+/* 4. `part` is a token list: `part="label extra"` answers to both */
+::part(extra) { background: #dfd; }
+
+/* 5. pseudo-classes after ::part() test the part element itself */
+x-card::part(label):hover { color: teal; }
+
+/* 6. two names required, and this card has only one of them */
+::part(label missing) { color: red; }
+
+/* 7. the part element's PARENT is not its host */
+.wrap::part(label) { color: red; }
+
+/* 8. ENCAPSULATION: no plain document rule may reach inside a shadow tree,
+      not even one in the same sheet as the part rules above. */
+.inner { color: red !important; background: red !important; }
+/* `.wrap` only ever exists inside a shadow root, so this probe cannot fire
+   on the loose span in the last section. */
+.wrap span { outline: 2px solid red; }
+</style>
+
+<section>
+	<h2>1, 4, 5 &mdash; bold green on pale green, teal on hover</h2>
+	<x-card>
+		<template shadowrootmode="open">
+			<style>
+				.wrap { font-style: italic; }
+			</style>
+			<div class="wrap">
+				<span class="inner" part="label extra">card label</span>
+			</div>
+		</template>
+	</x-card>
+</section>
+
+<section>
+	<h2>2 &mdash; underlined green, NOT bold</h2>
+	<x-other>
+		<template shadowrootmode="open">
+			<div class="wrap">
+				<span class="inner" part="label">other label</span>
+			</div>
+		</template>
+	</x-other>
+</section>
+
+<section>
+	<h2>3 &mdash; green box border, text left alone</h2>
+	<x-card>
+		<template shadowrootmode="open">
+			<div class="inner" part="box">boxed content</div>
+		</template>
+	</x-card>
+</section>
+
+<section>
+	<h2>&mdash; a `part` outside any shadow tree is inert (plain black)</h2>
+	<span part="label">loose part attribute</span>
+</section>

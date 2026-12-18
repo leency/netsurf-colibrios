@@ -139,7 +139,7 @@ include Makefile.defaults
 $(eval $(call feature_switch,JPEG,JPEG (libjpeg),-DWITH_JPEG,-ljpeg,-UWITH_JPEG,))
 $(eval $(call feature_switch,HARU_PDF,PDF export (haru),-DWITH_PDF_EXPORT,-lhpdf -lpng,-UWITH_PDF_EXPORT,))
 $(eval $(call feature_switch,LIBICONV_PLUG,glibc internal iconv,-DLIBICONV_PLUG,,-ULIBICONV_PLUG,-liconv))
-$(eval $(call feature_switch,DUKTAPE,Javascript (Duktape),,,,,))
+$(eval $(call feature_switch,QUICKJS,Javascript (QuickJS),,,,,))
 
 # Common libraries with pkgconfig
 $(eval $(call pkg_config_find_and_add,libcss,CSS))
@@ -173,6 +173,7 @@ $(eval $(call pkg_config_find_and_add_enabled,OPENSSL,openssl,OpenSSL))
 $(eval $(call pkg_config_find_and_add_enabled,UTF8PROC,libutf8proc,utf8))
 $(eval $(call pkg_config_find_and_add_enabled,JPEGXL,libjxl,JPEGXL))
 $(eval $(call pkg_config_find_and_add_enabled,WEBP,libwebp,WEBP))
+$(eval $(call pkg_config_find_and_add_enabled,AVIF,libavif,AVIF))
 $(eval $(call pkg_config_find_and_add_enabled,PNG,libpng,PNG))
 $(eval $(call pkg_config_find_and_add_enabled,BMP,libnsbmp,BMP))
 $(eval $(call pkg_config_find_and_add_enabled,GIF,libnsgif,GIF))
@@ -330,6 +331,23 @@ IFLAGS = $(addprefix -I,$(INCLUDE_DIRS))
 
 $(EXETARGET): $(OBJECTS) $(RESOURCES) $(MESSAGES) tools/linktrace-to-depfile.pl
 	$(VQ)echo "    LINK: $(EXETARGET)"
+ifeq ($(TARGET),kolibrios)
+	@# ColibriOS: raw kos32-ld link via a response file (dodges the >8191-char
+	@# Windows cmdline limit), then objcopy the app.lds ELF to a flat MENUET02.
+	@# No runtime library is bound any more: loadhttp.obj went with the
+	@# http.obj fetcher, and loadnet.obj (network.obj's getaddrinfo) with
+	@# the switch to the fetcher's own UDP resolver, content/fetchers/nsk_dns.c.
+	$(file >nslink.rsp,$(subst /c/,C:/,$(OBJECTS) $(LDFLAGS)) -o $(EXETARGET).elf)
+	$(Q)$(LD) @nslink.rsp
+	@# -R: the PE leftovers (.reloc 88K, .edata, .idata) and the unwind
+	@# tables (.eh_frame, 1.16 MiB -- see app-stack.lds) sit AFTER ___iend
+	@# and the ColibriOS loader never reads them -- the app is flat at base
+	@# 0 (no relocation), imports nothing (static libc, no .obj libraries).
+	@# They matter because the kernel's load_file() refuses executables
+	@# over 16 MiB ("File not found" in the Run dialog), and this dead
+	@# weight is what pushed the binary over the line on 2026-08-26.
+	$(Q)kos32-objcopy -O binary -R .reloc -R .edata -R .idata -R .eh_frame $(EXETARGET).elf $(EXETARGET)
+else
 ifneq ($(TARGET),riscos)
 	$(Q)$(CC) -o $(EXETARGET) $(OBJECTS) $(LDFLAGS) > $(DEPROOT)/link-raw.d
 else
@@ -345,6 +363,7 @@ endif
 	$(VQ)echo "LINKDEPS: $(EXETARGET)"
 	$(Q)echo -n "$(EXETARGET) $(DEPROOT)/link.d: " > $(DEPROOT)/link.d
 	$(Q)$(PERL) tools/linktrace-to-depfile.pl < $(DEPROOT)/link-raw.d >> $(DEPROOT)/link.d
+endif
 ifeq ($(NETSURF_STRIP_BINARY),YES)
 	$(VQ)echo "   STRIP: $(EXETARGET)"
 	$(Q)$(STRIP) $(EXETARGET)

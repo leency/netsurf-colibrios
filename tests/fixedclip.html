@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>abs in fixed in a short scroller</title>
+<meta name="ns-sweep" content="manual">
+<!--
+music.youtube.com's mobile player page, reduced (2026-09-21). The page is
+position:fixed with a transform, its .content wrapper is overflow-y:auto and
+only 64px tall, the player panel inside it is position:fixed too, and the
+panel's artwork row and title/controls block are position:absolute. The
+wrapper is not on the containing-block chain of any of them: the panel's
+containing block is the transformed page, the absolute boxes' is the panel.
+So the 64px wrapper clips NOTHING below it.
+
+PASS: a small grey X at the top left, a green ART block, three text lines, and
+a blue SHEET bar at the bottom of the window.
+FAIL: only the X and the red strip of the top 64px; black below.
+-->
+<style>
+html, body { margin: 0; background: #fff; }
+.page { position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+        z-index: 6; transform: translate(0, 0);
+        background: #030303; color: #fff; font: 16px sans-serif; }
+.content { overflow-y: auto; }
+.bar { height: 64px; background: #a00; padding: 12px 60px;
+       box-sizing: border-box; }
+.panel { position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+         transform: translate(0); display: flex; flex-direction: column; }
+.x { position: absolute; top: 8px; left: 20px; width: 24px; height: 24px;
+     background: #888; color: #000; text-align: center; }
+.row { position: absolute; top: 72px; left: 0; width: 100%; height: 160px;
+       display: flex; justify-content: center; }
+.art { width: 240px; height: 160px; background: #0a0; font-size: 28px;
+       line-height: 160px; text-align: center; }
+.ctl { position: absolute; top: 260px; left: 32px; right: 32px; }
+.ctl p { margin: 6px 0; }
+.sheet { position: fixed; left: 0; top: 64px; width: 100%;
+         height: calc(100vh - 68px); background: #03c;
+         transform: translateY(calc(100vh - 68px - 64px));
+         padding: 20px; box-sizing: border-box; font-size: 20px; }
+</style>
+<div class="page">
+ <div class="content">
+  <div class="bar">in the wrapper</div>
+  <div class="panel">
+   <div class="x">X</div>
+   <div class="row"><div class="art">ART</div></div>
+   <div class="ctl">
+    <p>Song title line</p>
+    <p>Artist line</p>
+    <p>0:00 ------------ 3:25</p>
+   </div>
+  </div>
+  <div class="sheet">SHEET: Up next / Lyrics / Related</div>
+ </div>
+</div>

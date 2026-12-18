@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>&lt;img&gt;: declared size with no object, and alt text</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+table { border-collapse: collapse; }
+td { padding: 2px 10px 2px 0; border-bottom: 1px solid #ddd;
+     vertical-align: top; }
+th { text-align: left; padding-right: 10px; border-bottom: 2px solid #999; }
+.ok  { color: #060; }
+.bad { color: #c00; font-weight: bold; }
+#look img { outline: 1px solid #09c; }
+#look p { background: #f4f4f4; margin: 4px 0; }
+.css42 { width: 42px; height: 42px; }
+</style>
+</head>
+<body>
+
+<!--
+  What a browser does with an <img> that has no picture to show. Every
+  number below was measured in Chrome, at this font size, before it was
+  written down.
+
+    no src + alt="" or no alt   the element represents nothing, so it is a
+                                replaced box of the size it declared: 42x42.
+    no src + a non-empty alt    the element IS that text. The declared size
+                                does not apply -- neither the attributes nor
+                                CSS -- and it lays out as an inline run.
+    a src that 404s + alt       the declared box wins again: 42x42, with the
+                                alt text drawn inside it and clipped.
+
+  The first of those is what this port used to get wrong: it left the box
+  neither replaced nor sized, so it measured 0 wide (the 1em fallback), and
+  a lazily-loaded image reserved no space at all until its src arrived.
+-->
+<div id="look">
+<p>[<img width="42" height="42" alt="">] empty alt, 42x42 attrs: a reserved empty box</p>
+<p>[<img width="42" height="42">] no alt at all, 42x42 attrs: a reserved empty box</p>
+<p>[<img width="42" height="42" alt="alt text, declared size, no src">] non-empty alt, no src: this text is the element; the 42x42 is ignored and the text wraps like any inline</p>
+<p>[<img class="css42" alt="css sized, no src">] same, sized by CSS instead of attributes</p>
+<p>[<img alt="alt text, no declared size">] no size anywhere: alt text flows inline</p>
+<p>[<img width="42" height="42" alt="alt text in a box that 404s" src="does-not-exist-404.png">] a src that fails: 42x42 box, alt text clipped to the blue outline and NOT painted over this sentence</p>
+</div>
+
+<h3>Results</h3>
+<table id="out"><tr><th>case</th><th></th><th>got</th><th>want</th></tr></table>
+
+<script>
+/* Sizes are read in window.onload: a measurement taken at parse time is
+ * before the first layout and answers 0 for everything (see
+ * tests/svginline.html). */
+var rows = [];
+
+function wh(el) {
+    var r;
+    if (!el) { return 'no element'; }
+    r = el.getBoundingClientRect();
+    return Math.round(r.width) + 'x' + Math.round(r.height);
+}
+function put(name, got, want, was) {
+    var ok = (String(got) === String(want));
+    rows.push('<tr><td>' + name + '</td><td class="' + (ok ? 'ok' : 'bad') +
+              '">' + (ok ? 'PASS' : 'FAIL') + '</td><td>' + got +
+              '</td><td>want ' + want +
+              (was ? ' <i>(was ' + was + ')</i>' : '') + '</td></tr>');
+}
+/* Rows whose right answer is "a run of text": the exact width belongs to the
+ * font, and the height to however many lines the text wrapped onto in this
+ * window. What is being asserted is that it is text at all -- not zero wide,
+ * and not the declared 42x42 box. */
+function puttext(name, el, was) {
+    var r = el.getBoundingClientRect();
+    var ok = r.width > 20 && r.height > 0 &&
+             !(Math.round(r.width) === 42 && Math.round(r.height) === 42);
+    rows.push('<tr><td>' + name + '</td><td class="' + (ok ? 'ok' : 'bad') +
+              '">' + (ok ? 'PASS' : 'FAIL') + '</td><td>' + wh(el) +
+              '</td><td>want a run of text: not 0 wide, not 42x42' +
+              (was ? ' <i>(was ' + was + ')</i>' : '') + '</td></tr>');
+}
+function note(name, text) {
+    rows.push('<tr><td>' + name + '</td><td>--</td><td colspan="2">' +
+              text + '</td></tr>');
+}
+function draw() {
+    document.getElementById('out').innerHTML =
+        '<tr><th>case</th><th></th><th>got</th><th>want</th></tr>' +
+        rows.join('');
+}
+function detail(el) {
+    var cs;
+    if (!el) { return 'no element'; }
+    try { cs = window.getComputedStyle(el); } catch (e) { cs = null; }
+    return 'gBCR ' + wh(el) + ' | offset ' + el.offsetWidth + 'x' +
+           el.offsetHeight + ' | computed ' +
+           (cs ? cs.width + ' / ' + cs.height : '?');
+}
+
+window.onload = function () {
+    var imgs = document.getElementById('look').getElementsByTagName('img');
+
+    /* ---- parser-written, already laid out ---------------------------- */
+    put('1. attrs 42x42, alt="", no src', wh(imgs[0]), '42x42', '0x16');
+    put('2. attrs 42x42, no alt attribute, no src', wh(imgs[1]), '42x42',
+        '0x16');
+
+    /* The two that must NOT change: a non-empty alt with no src is text,
+     * and text is not sized by the width and height of an image. */
+    puttext('3. attrs 42x42, non-empty alt, no src', imgs[2]);
+    puttext('4. CSS 42x42, non-empty alt, no src', imgs[3]);
+    puttext('5. no declared size at all, alt text', imgs[4]);
+
+    /* A src that cannot be fetched still reserves its declared box -- this
+     * one has always worked, and is here so a regression shows up. It needs
+     * the page to have a real URL to resolve the relative src against: open
+     * the file, don't paste it into a data: URL. */
+    put('6. attrs 42x42, alt, src that 404s', wh(imgs[5]), '42x42');
+
+    /* ---- the lazy-loading idiom, which is the point of all this ------ */
+    var lazy = document.createElement('div');
+    lazy.innerHTML = '<img width="42" height="42" alt="">';
+    document.body.appendChild(lazy);
+    var li = lazy.firstChild;
+    put('7. script-inserted, src not set yet', wh(li), '42x42', '0x16');
+    note('8. the same, in detail', detail(li));
+
+    /* ---- a declared size inside a table cell: the reserved box has to
+     *      size the column, which is what a zero-wide image loses ------ */
+    var tbl = document.createElement('table');
+    tbl.innerHTML = '<tr><td id="tdimg">' +
+                    '<img width="42" height="42" alt=""></td></tr>';
+    document.body.appendChild(tbl);
+    put('9. cell around a src-less 42x42 img',
+        document.getElementById('tdimg').getBoundingClientRect().width >= 42 ?
+            'cell >= 42 wide' : 'cell narrower than 42',
+        'cell >= 42 wide', 'cell narrower than 42');
+
+    /* A 1x1 GIF assigned after the fact: the reserved box must survive the
+     * object arriving, and must not jump when it does. */
+    li.src = 'data:image/gif;base64,' +
+             'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+    draw();
+
+    setTimeout(function () {
+        put('10. one second on, src now set', wh(li), '42x42');
+        document.body.removeChild(lazy);
+        document.body.removeChild(tbl);
+        draw();
+    }, 1000);
+};
+</script>
+</body>
+</html>

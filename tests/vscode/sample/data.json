@@ -1,0 +1,11 @@
+{
+  "name": "vscode-kolibrios",
+  "version": "0.52.2",
+  "engine": "NetSurf 3.11X + QuickJS",
+  "features": ["highlighting", "intellisense", "find-replace", "multi-cursor"],
+  "workers": false,
+  "paths": {
+    "app": "/hd0/1/test/vscode/index.html",
+    "workspace": "/hd0/1/test/vscode/sample"
+  }
+}

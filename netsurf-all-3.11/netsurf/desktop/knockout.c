@@ -84,6 +84,30 @@
 #define KNOCKOUT_BOXES 768	/* 28 bytes each */
 #define KNOCKOUT_POLYGONS 3072	/* 4 bytes each */
 
+/**
+ * How many boxes may accumulate before the session is flushed early.
+ *
+ * Every opaque fill walks the whole accumulated box list to see what it
+ * occludes, so the cost of a redraw is quadratic in how long that list is
+ * allowed to grow. That is invisible on a page of a few dozen boxes and
+ * ruinous on a grid: a 100x100 table plots ~31000 fills per frame, and at the
+ * old 768-box ceiling each of them compared against hundreds of boxes that
+ * cannot possibly overlap it -- 12 million rectangle tests, ~640 ms a frame,
+ * against 90 ms for every actual fill in the same frame.
+ *
+ * Flushing early costs nothing but the replay it was going to do anyway, and
+ * the occlusion it can still find is the one worth having: a background and
+ * the content drawn over it are adjacent in plot order, not hundreds of plots
+ * apart. Total comparisons fall from n*768/2 to n*BOXES_SOFT/2.
+ */
+#define KNOCKOUT_BOXES_SOFT 48
+
+/* How much work the occlusion test did, and how often the early flush fired.
+ * Read with the F12 dump: `visits` per fill is the quadratic term made
+ * visible, so a page that provokes it again cannot do so silently. */
+unsigned int nsk_knockout_visits;
+unsigned int nsk_knockout_flushes;
+
 struct knockout_box;
 struct knockout_entry;
 
@@ -181,6 +205,35 @@ static struct plotter_table real_plot;
 
 static struct rect clip_cur;
 static int nested_depth = 0;
+
+/**
+ * Trace every knockout session boundary.
+ *
+ * A leaked session only shows itself much later, at the next top-level
+ * start, so the interesting line is always the one BEFORE the complaint:
+ * `ret=` is the caller's return address, symbolizable with tools/sym.py.
+ * `knk=` says whether the caller handed us an already-knockout context.
+ */
+static void
+nsk_knockout_trace(const char *what, const struct redraw_context *ctx,
+		   void *ret)
+{
+	extern void nsk_log(const char *);
+	static int budget = 4000;
+	char b[120];
+
+	if (budget <= 0) {
+		return;
+	}
+	budget--;
+
+	snprintf(b, sizeof(b),
+		 "KNOCKOUT %s depth=%d entries=%d knk=%d plot=%p ret=%p\n",
+		 what, nested_depth, knockout_entry_cur,
+		 (int) (ctx->plot->rectangle == knockout_plotters.rectangle),
+		 (const void *) ctx->plot, ret);
+	nsk_log(b);
+}
 
 
 /**
@@ -406,6 +459,7 @@ knockout_calculate(const struct redraw_context *ctx,
 		box = owner->child;
 
 	for (parent = box; parent; parent = parent->next) {
+		nsk_knockout_visits++;
 		/* permanently delink deleted nodes */
 		if (parent->deleted) {
 			if (prev) {
@@ -543,8 +597,25 @@ knockout_plot_rectangle(const struct redraw_context *ctx,
 			return NSERROR_OK;
 		}
 
-		/* fills both knock out and get knocked out */
-		knockout_calculate(ctx, kx0, ky0, kx1, ky1, NULL);
+		/* Fills both knock out and get knocked out -- but only an
+		 * OPAQUE fill occludes what is beneath it. A translucent fill
+		 * (nonzero inverse-alpha top byte; the ColibriOS frontend
+		 * alpha-blends such fills, e.g. linear-gradient() strips) must
+		 * leave earlier plots alone or it would blend against stale
+		 * framebuffer pixels instead of the content beneath it. It can
+		 * still be knocked out by later opaque plots itself. */
+		/* Bound the occlusion test: see KNOCKOUT_BOXES_SOFT. The flush
+		 * has to happen BEFORE the walk, or the walk it is meant to
+		 * shorten has already run. */
+		if (knockout_box_cur >= KNOCKOUT_BOXES_SOFT) {
+			nsk_knockout_flushes++;
+			res = knockout_plot_flush(ctx);
+			if (res != NSERROR_OK)
+				return res;
+		}
+
+		if ((pstyle->fill_colour & 0xff000000) == 0)
+			knockout_calculate(ctx, kx0, ky0, kx1, ky1, NULL);
 		knockout_boxes[knockout_box_cur].bbox = *rect;
 		knockout_boxes[knockout_box_cur].deleted = false;
 		knockout_boxes[knockout_box_cur].child = NULL;
@@ -886,6 +957,14 @@ knockout_plot_bitmap(const struct redraw_context *ctx,
 			return NSERROR_OK;
 	}
 
+	/* Same bound as the fill path (see KNOCKOUT_BOXES_SOFT). */
+	if (knockout_box_cur >= KNOCKOUT_BOXES_SOFT) {
+		nsk_knockout_flushes++;
+		ffres = knockout_plot_flush(ctx);
+		if (ffres != NSERROR_OK)
+			return ffres;
+	}
+
 	/* tiled bitmaps both knock out and get knocked out */
 	if (guit->bitmap->get_opaque(bitmap)) {
 		knockout_calculate(ctx, kx0, ky0, kx1, ky1, NULL);
@@ -971,12 +1050,28 @@ static nserror knockout_plot_group_end(const struct redraw_context *ctx)
 bool knockout_plot_start(const struct redraw_context *ctx,
 			 struct redraw_context *knk_ctx)
 {
+	nsk_knockout_trace("start", ctx, __builtin_return_address(0));
+
 	/* check if we're recursing */
 	if (nested_depth++ > 0) {
 		/* we should already have the knockout renderer as default */
-		assert(ctx->plot->rectangle == knockout_plotters.rectangle);
-		*knk_ctx = *ctx;
-		return true;
+		if (ctx->plot->rectangle != knockout_plotters.rectangle) {
+			/* A second top-level redraw opened on top of a
+			 * session someone failed to close: the depth is
+			 * stale, not a real nesting. Take this as the start
+			 * of a fresh session rather than asserting -- the
+			 * trace above names the caller on both sides. */
+			nsk_knockout_trace("start STALE-DEPTH", ctx,
+					   __builtin_return_address(0));
+			nested_depth = 1;
+			knockout_entry_cur = 0;
+			knockout_box_cur = 0;
+			knockout_polygon_cur = 0;
+			knockout_list = NULL;
+		} else {
+			*knk_ctx = *ctx;
+			return true;
+		}
 	}
 
 	/* end any previous sessions */
@@ -996,13 +1091,30 @@ bool knockout_plot_start(const struct redraw_context *ctx,
 /* exported functions documented in desktop/knockout.h */
 bool knockout_plot_end(const struct redraw_context *ctx)
 {
+	nsk_knockout_trace("end", ctx, __builtin_return_address(0));
+
 	/* only output when we've finished any nesting */
 	if (--nested_depth == 0) {
 		return knockout_plot_flush(ctx);
 	}
 
-	assert(nested_depth > 0);
+	if (nested_depth < 0) {
+		/* One end too many: the counter is now poisoned for every
+		 * later session, so clamp it and say who did it. */
+		nsk_knockout_trace("end UNDERFLOW", ctx,
+				   __builtin_return_address(0));
+		nested_depth = 0;
+	}
 	return true;
+}
+
+
+/* exported function documented in desktop/knockout.h */
+bool knockout_plot_sync(const struct redraw_context *ctx)
+{
+	if (ctx->plot != &knockout_plotters)
+		return true;
+	return knockout_plot_flush(ctx) == NSERROR_OK;
 }
 
 

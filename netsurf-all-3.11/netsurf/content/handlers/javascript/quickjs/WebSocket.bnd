@@ -1,0 +1,817 @@
+/* WebSocket binding using QuickJS and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Copyright 2026 KolibriOS NetSurf port
+ */
+
+/*
+ * The WebSocket API over the RFC 6455 client in
+ * content/fetchers/nsk_websocket.c, which does the protocol; everything here
+ * is the object model around it.
+ *
+ * A WebSocket is a real EventTarget: its listeners, on<type> handlers and
+ * dispatchEvent() are the shared ones in qjs_events.c, and the events it
+ * fires are real Event / MessageEvent / CloseEvent objects.
+ */
+
+class WebSocket {
+	private JSContext *ctx;		/* NULL once its thread is gone */
+	private JSRuntime *rt;
+	private struct nsk_ws *ws;
+	private int ready_state;
+	private bool binary_arraybuffer;
+	private char *url;
+	private struct ws_pin *pin;	/* the wrapper, held while not CLOSED */
+};
+
+prologue WebSocket()
+%{
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "utils/nsurl.h"
+#include "utils/corestrings.h"
+#include "content/fetchers/nsk_websocket.h"
+#include "netsurf/content.h"
+#include "html/private.h"
+#include "kolibrios/kolibri_prof.h"
+
+/* The readyState values, which are also the IDL constants. */
+#define WS_RS_CONNECTING 0
+#define WS_RS_OPEN       1
+#define WS_RS_CLOSING    2
+#define WS_RS_CLOSED     3
+
+/*
+ * The protocol client calls back with only the private, so the wrapper has to
+ * be reachable from it -- and kept alive while it can still be called back:
+ * a page that does `new WebSocket(u).onmessage = f` keeps no reference of its
+ * own, and the socket must not be collected under it (HTML's "garbage
+ * collection" rules for WebSocket). The pin is a counted reference the GC
+ * does not see, taken at construction and dropped once the socket is CLOSED
+ * and its close event fired, or when its thread goes.
+ */
+struct ws_pin {
+	JSValue self;
+};
+
+static void ws_unpin(JSRuntime *rt, web_socket_private_t *priv)
+{
+	struct ws_pin *pin = priv->pin;
+
+	if (pin == NULL)
+		return;
+	priv->pin = NULL;
+	/* may finalise the wrapper, so nothing of priv after this */
+	JS_FreeValueRT(rt, pin->self);
+	free(pin);
+}
+
+/** A trusted, non-bubbling, non-cancelable event of type, wrapped as klass:
+ * 0 for a plain Event, else NSQ_CLASS_MESSAGE_EVENT / NSQ_CLASS_CLOSE_EVENT. */
+static JSValue ws_new_event(JSContext *ctx, dom_string *type, int klass)
+{
+	dom_event *evt = NULL;
+	JSValue ev;
+
+	if (dom_event_create(&evt) != DOM_NO_ERR)
+		return JS_ThrowOutOfMemory(ctx);
+	if (dom_event_init(evt, type, false, false) != DOM_NO_ERR) {
+		dom_event_unref(evt);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	dom_event_set_is_trusted(evt, true);
+
+	if (klass == NSQ_CLASS_MESSAGE_EVENT) {
+		ev = nsq_message_event___new(ctx, evt);
+	} else if (klass == NSQ_CLASS_CLOSE_EVENT) {
+		ev = nsq_close_event___new(ctx, evt);
+	} else {
+		ev = nsq_event(ctx, evt);
+	}
+	dom_event_unref(evt);
+	return ev;
+}
+
+/**
+ * Fire one event at the socket: build it, then the shared dispatch, which
+ * runs the on<type> handler and the listeners in registration order and
+ * reports whatever they throw.
+ *
+ * This is an OUTERMOST entry into script, from the poll callback several C
+ * frames down, so it is bracketed as one: leaving the thread is where the
+ * microtask queue is drained. For a promise-driven protocol that is not a
+ * small delay, it is the whole thing -- web.telegram.org's MTProto transport
+ * does `resolveRead(true)` in onmessage and everything downstream hangs off
+ * that promise; without the drain its login QR took four minutes.
+ *
+ * \param data  the message payload (taken), or JS_UNDEFINED
+ */
+static void ws_fire(web_socket_private_t *priv, dom_string *type, int klass,
+		    JSValue data, uint16_t code, const char *reason,
+		    bool clean)
+{
+	JSContext *ctx = priv->ctx;
+	JSValue obj, ev;
+	int ph;
+
+	if (ctx == NULL || priv->pin == NULL) {
+		if (ctx != NULL)
+			JS_FreeValue(ctx, data);
+		return;
+	}
+	obj = JS_DupValue(ctx, priv->pin->self);
+
+	nsq_enter(ctx);
+	/* Script entered from the socket pump: charge it to the JS phase,
+	 * or it lands in the "Download" residual. */
+	ph = nsk_load_enter(NSK_LOAD_JS);
+
+	ev = ws_new_event(ctx, type, klass);
+	if (JS_IsException(ev)) {
+		JS_FreeValue(ctx, data);
+		nsq_report_exception(ctx, "WebSocket event");
+	} else {
+		if (klass == NSQ_CLASS_MESSAGE_EVENT) {
+			JS_DefinePropertyValueStr(ctx, ev, "data", data,
+						  JS_PROP_C_W_E);
+			/* "" for a socket message; pages read them unguarded */
+			JS_DefinePropertyValueStr(ctx, ev, "origin",
+				JS_NewString(ctx, ""), JS_PROP_C_W_E);
+			JS_DefinePropertyValueStr(ctx, ev, "lastEventId",
+				JS_NewString(ctx, ""), JS_PROP_C_W_E);
+		} else {
+			JS_FreeValue(ctx, data);
+		}
+		if (klass == NSQ_CLASS_CLOSE_EVENT) {
+			JS_DefinePropertyValueStr(ctx, ev, "code",
+				JS_NewUint32(ctx, code), JS_PROP_C_W_E);
+			JS_DefinePropertyValueStr(ctx, ev, "reason",
+				JS_NewString(ctx, reason != NULL ? reason : ""),
+				JS_PROP_C_W_E);
+			JS_DefinePropertyValueStr(ctx, ev, "wasClean",
+				JS_NewBool(ctx, clean), JS_PROP_C_W_E);
+		}
+		nsq_dispatch_to_object(ctx, obj, ev);
+		JS_FreeValue(ctx, ev);
+	}
+
+	nsk_load_leave(ph);
+	JS_FreeValue(ctx, obj);
+	nsq_leave(ctx);
+}
+
+/* Thread teardown: the thread this socket dispatches into is going away, so
+ * the socket goes with it. No script may run here.
+ *
+ * Without this a connection outlived the context that owned its callback:
+ * bot.tomshardware.com's socket sat open for seven minutes, the page was
+ * navigated away, and the server's close frame arrived afterwards and walked
+ * into a freed context. nsk_ws_destroy() detaches the callback before it
+ * finishes the close, and ctx is nulled first, so nothing reaches ws_fire()
+ * again; dropping the pin then lets the wrapper go with its realm. */
+static void ws_thread_cleanup(void *pw)
+{
+	web_socket_private_t *priv = pw;
+
+	priv->ctx = NULL;
+	if (priv->ws != NULL) {
+		nsk_ws_destroy(priv->ws);
+		priv->ws = NULL;
+	}
+	priv->ready_state = WS_RS_CLOSED;
+	ws_unpin(priv->rt, priv);
+}
+
+/* A binary message as binaryType asks for it: an ArrayBuffer, or a Blob --
+ * the page's Blob (polyfill.js), built from the bytes -- when that is what
+ * the default "blob" means. */
+static JSValue ws_binary_payload(JSContext *ctx, web_socket_private_t *priv,
+				 const void *data, size_t len)
+{
+	JSValue ab = JS_NewArrayBufferCopy(ctx, data, len);
+	JSValue global, ctor, parts, blob;
+
+	if (priv->binary_arraybuffer || JS_IsException(ab))
+		return ab;
+
+	global = JS_GetGlobalObject(ctx);
+	ctor = JS_GetPropertyStr(ctx, global, "Blob");
+	JS_FreeValue(ctx, global);
+	if (!JS_IsConstructor(ctx, ctor)) {
+		JS_FreeValue(ctx, ctor);
+		return ab;
+	}
+	parts = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, parts, 0, ab);
+	blob = JS_CallConstructor(ctx, ctor, 1, (JSValueConst *)&parts);
+	JS_FreeValue(ctx, parts);
+	JS_FreeValue(ctx, ctor);
+	return blob;
+}
+
+/** The protocol client calling back. */
+static void ws_event_cb(void *pw, enum nsk_ws_event ev, const void *data,
+			size_t len, uint16_t code, const char *reason,
+			bool clean)
+{
+	web_socket_private_t *priv = pw;
+	JSContext *ctx;
+	JSValue payload;
+
+	if (priv == NULL || priv->ctx == NULL)
+		return;
+	ctx = priv->ctx;
+
+	switch (ev) {
+	case NSK_WS_OPEN:
+		priv->ready_state = WS_RS_OPEN;
+		ws_fire(priv, corestring_dom_open, 0, JS_UNDEFINED, 0, NULL,
+			false);
+		break;
+
+	case NSK_WS_TEXT:
+		payload = JS_NewStringLen(ctx, (const char *)data, len);
+		ws_fire(priv, corestring_dom_message, NSQ_CLASS_MESSAGE_EVENT,
+			payload, 0, NULL, false);
+		break;
+
+	case NSK_WS_BINARY:
+		payload = ws_binary_payload(ctx, priv, data, len);
+		if (JS_IsException(payload)) {
+			nsq_report_exception(ctx, "WebSocket message");
+			break;
+		}
+		ws_fire(priv, corestring_dom_message, NSQ_CLASS_MESSAGE_EVENT,
+			payload, 0, NULL, false);
+		break;
+
+	case NSK_WS_ERROR:
+		ws_fire(priv, corestring_dom_error, 0, JS_UNDEFINED, 0, NULL,
+			false);
+		break;
+
+	case NSK_WS_CLOSE:
+		priv->ready_state = WS_RS_CLOSED;
+		ws_fire(priv, corestring_dom_close, NSQ_CLASS_CLOSE_EVENT,
+			JS_UNDEFINED, code, reason, clean);
+		/* nothing can call back any more: let the wrapper go */
+		ws_unpin(priv->rt, priv);
+		break;
+	}
+}
+
+/**
+ * The document's origin, for the Origin header the handshake must carry.
+ *
+ * A server that checks Origin -- and any server worth connecting to does --
+ * rejects a handshake without one. With the port when the URL has one (nsurl
+ * keeps only a non-default port): the WebSDR server answers 403 to an Origin
+ * that names its host without its :8901.
+ */
+static char *ws_document_origin(JSContext *ctx)
+{
+	struct html_content *htmlc = nsq_owner_doc(ctx);
+	nsurl *url;
+	lwc_string *scheme, *host, *port;
+	char buf[256];
+
+	if (htmlc == NULL)
+		return NULL;
+	url = content_get_url(&htmlc->base);
+	if (url == NULL)
+		return NULL;
+
+	scheme = nsurl_get_component(url, NSURL_SCHEME);
+	host = nsurl_get_component(url, NSURL_HOST);
+	if (scheme == NULL || host == NULL) {
+		if (scheme != NULL)
+			lwc_string_unref(scheme);
+		if (host != NULL)
+			lwc_string_unref(host);
+		return NULL;
+	}
+	port = nsurl_get_component(url, NSURL_PORT);
+	snprintf(buf, sizeof(buf), "%s://%s%s%s", lwc_string_data(scheme),
+		 lwc_string_data(host), port != NULL ? ":" : "",
+		 port != NULL ? lwc_string_data(port) : "");
+	lwc_string_unref(scheme);
+	lwc_string_unref(host);
+	if (port != NULL)
+		lwc_string_unref(port);
+
+	return strdup(buf);
+}
+
+/**
+ * The constructor's URL steps: parse against the document's base, map http
+ * and https to ws and wss, and refuse any other scheme and any fragment --
+ * each of those a SyntaxError, thrown before anything is attempted.
+ */
+static JSValue ws_resolve_url(JSContext *ctx, JSValueConst v, char **out)
+{
+	struct html_content *htmlc = nsq_owner_doc(ctx);
+	NSQ_CSTR(in) = nsq_cstr(ctx, v);
+	nsurl *url = NULL, *swapped = NULL;
+	lwc_string *scheme;
+	const char *s, *to = NULL;
+	nserror err;
+
+	*out = NULL;
+	if (in.s == NULL)
+		return JS_EXCEPTION;
+
+	if (htmlc != NULL && htmlc->base_url != NULL)
+		err = nsurl_join(htmlc->base_url, in.s, &url);
+	else
+		err = nsurl_create(in.s, &url);
+	if (err != NSERROR_OK)
+		return nsq_throw_dom_named(ctx, "SyntaxError",
+			"The URL is not a valid WebSocket URL.");
+
+	scheme = nsurl_get_component(url, NSURL_SCHEME);
+	s = scheme != NULL ? lwc_string_data(scheme) : "";
+	if (strcasecmp(s, "http") == 0) {
+		to = "ws";
+	} else if (strcasecmp(s, "https") == 0) {
+		to = "wss";
+	} else if (strcasecmp(s, "ws") != 0 && strcasecmp(s, "wss") != 0) {
+		if (scheme != NULL)
+			lwc_string_unref(scheme);
+		nsurl_unref(url);
+		return nsq_throw_dom_named(ctx, "SyntaxError",
+			"The URL's scheme must be 'ws' or 'wss'.");
+	}
+	if (scheme != NULL)
+		lwc_string_unref(scheme);
+
+	if (nsurl_has_component(url, NSURL_FRAGMENT)) {
+		nsurl_unref(url);
+		return nsq_throw_dom_named(ctx, "SyntaxError",
+			"A WebSocket URL may not contain a fragment.");
+	}
+
+	if (to != NULL) {
+		lwc_string *ns = NULL;
+
+		if (lwc_intern_string(to, strlen(to), &ns) == lwc_error_ok) {
+			err = nsurl_replace_scheme(url, ns, &swapped);
+			lwc_string_unref(ns);
+			if (err == NSERROR_OK) {
+				nsurl_unref(url);
+				url = swapped;
+			}
+		}
+	}
+
+	*out = strdup(nsurl_access(url));
+	nsurl_unref(url);
+	if (*out == NULL)
+		return JS_ThrowOutOfMemory(ctx);
+	return JS_UNDEFINED;
+}
+
+/* A subprotocol is an RFC 7230 token. */
+static bool ws_is_token(const char *s, size_t n)
+{
+	size_t i;
+
+	if (n == 0)
+		return false;
+	for (i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+
+		if (c <= 0x20 || c >= 0x7f ||
+		    strchr("()<>@,;:\\\"/[]?={}", c) != NULL)
+			return false;
+	}
+	return true;
+}
+
+/**
+ * The protocols argument -- a string or a sequence of them -- as the
+ * comma-separated handshake header value; NULL in *out for none. A protocol
+ * that is not a token, or one named twice, is a SyntaxError.
+ */
+static JSValue ws_protocols(JSContext *ctx, JSValueConst v, char **out)
+{
+	JSValue list;
+	uint32_t n = 0, i, j;
+	char *buf = NULL;
+	size_t used = 0;
+	JSValue ret = JS_UNDEFINED;
+
+	*out = NULL;
+	if (JS_IsUndefined(v))
+		return JS_UNDEFINED;
+
+	if (JS_IsArray(v)) {
+		JSValue l = JS_GetPropertyStr(ctx, v, "length");
+
+		if (JS_ToUint32(ctx, &n, l) < 0) {
+			JS_FreeValue(ctx, l);
+			return JS_EXCEPTION;
+		}
+		JS_FreeValue(ctx, l);
+		list = JS_DupValue(ctx, v);
+	} else {
+		list = JS_NewArray(ctx);
+		JS_SetPropertyUint32(ctx, list, 0, JS_DupValue(ctx, v));
+		n = 1;
+	}
+
+	for (i = 0; i < n && JS_IsUndefined(ret); i++) {
+		JSValue item = JS_GetPropertyUint32(ctx, list, i);
+		size_t len;
+		const char *p = JS_ToCStringLen(ctx, &len, item);
+		char *nb;
+
+		JS_FreeValue(ctx, item);
+		if (p == NULL) {
+			ret = JS_EXCEPTION;
+			break;
+		}
+		if (!ws_is_token(p, len)) {
+			ret = nsq_throw_dom_named(ctx, "SyntaxError",
+				"A subprotocol is not a valid token.");
+		} else {
+			/* a repeat of one already in the list */
+			for (j = 0; j < i; j++) {
+				JSValue o = JS_GetPropertyUint32(ctx, list, j);
+				size_t olen;
+				const char *q = JS_ToCStringLen(ctx, &olen, o);
+
+				JS_FreeValue(ctx, o);
+				if (q != NULL && olen == len &&
+				    memcmp(p, q, len) == 0) {
+					ret = nsq_throw_dom_named(ctx,
+						"SyntaxError",
+						"A subprotocol is named "
+						"twice.");
+				}
+				if (q != NULL)
+					JS_FreeCString(ctx, q);
+				if (!JS_IsUndefined(ret))
+					break;
+			}
+		}
+		if (JS_IsUndefined(ret)) {
+			nb = realloc(buf, used + len + 2);
+			if (nb == NULL) {
+				ret = JS_ThrowOutOfMemory(ctx);
+			} else {
+				buf = nb;
+				if (used > 0)
+					buf[used++] = ',';
+				memcpy(buf + used, p, len);
+				used += len;
+				buf[used] = '\0';
+			}
+		}
+		JS_FreeCString(ctx, p);
+	}
+	JS_FreeValue(ctx, list);
+
+	if (!JS_IsUndefined(ret)) {
+		free(buf);
+		return ret;
+	}
+	*out = buf;
+	return JS_UNDEFINED;
+}
+%}
+
+init WebSocket()
+%{
+	priv->ctx = ctx;
+	priv->rt = JS_GetRuntime(ctx);
+	priv->ws = NULL;
+	priv->ready_state = WS_RS_CONNECTING;
+	priv->binary_arraybuffer = false;
+	priv->url = NULL;
+	priv->pin = NULL;
+%}
+
+constructor WebSocket()
+%{
+	char *protocols = NULL;
+	char *origin;
+	JSValue r;
+
+	if (argc < 1)
+		return nsq_throw_argc(ctx, "WebSocket", "constructor", 1, argc);
+	r = ws_resolve_url(ctx, argv[0], &priv->url);
+	if (JS_IsException(r))
+		return r;
+	r = ws_protocols(ctx, argc > 1 ? argv[1] : JS_UNDEFINED, &protocols);
+	if (JS_IsException(r))
+		return r;
+
+	/* One line per attempt: when a page's own machinery goes quiet, the
+	 * first thing to settle is whether it ever asked for a socket. */
+	{
+		char b[256];
+
+		snprintf(b, sizeof(b), "WSNEW %.200s\n", priv->url);
+		nsk_log(b);
+	}
+
+	priv->pin = malloc(sizeof(*priv->pin));
+	if (priv->pin == NULL) {
+		free(protocols);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	priv->pin->self = JS_DupValue(ctx, obj);
+
+	origin = ws_document_origin(ctx);
+	priv->ws = nsk_ws_open(priv->url, protocols, origin, ws_event_cb,
+			       priv);
+	free(protocols);
+	free(origin);
+
+	if (priv->ws == NULL) {
+		/* the client could not even start (out of sockets, say) */
+		priv->ready_state = WS_RS_CLOSED;
+		ws_unpin(priv->rt, priv);
+		return JS_UNDEFINED;
+	}
+
+	/* The page's reference may outlive the thread: the cleanup cancels at
+	 * thread teardown, the only moment that is guaranteed. */
+	nsq_register_cleanup(ctx, ws_thread_cleanup, priv);
+	return JS_UNDEFINED;
+%}
+
+fini WebSocket()
+%{
+	/* ctx is NULL once the cleanup ran, and then it is unregistered */
+	if (priv->ctx != NULL && priv->ws != NULL)
+		nsq_unregister_cleanup(rt, ws_thread_cleanup, priv);
+	if (priv->ws != NULL) {
+		nsk_ws_destroy(priv->ws);
+		priv->ws = NULL;
+	}
+	/* a finalised wrapper is unpinned already: the pin keeps it alive */
+	free(priv->pin);
+	free(priv->url);
+%}
+
+getter WebSocket::url()
+%{
+	return JS_NewString(ctx, priv->url != NULL ? priv->url : "");
+%}
+
+getter WebSocket::readyState()
+%{
+	return JS_NewUint32(ctx, (uint32_t)priv->ready_state);
+%}
+
+getter WebSocket::bufferedAmount()
+%{
+	return JS_NewFloat64(ctx, priv->ws != NULL ?
+			     (double)nsk_ws_buffered(priv->ws) : 0);
+%}
+
+getter WebSocket::protocol()
+%{
+	return JS_NewString(ctx, priv->ws != NULL ?
+			    nsk_ws_protocol(priv->ws) : "");
+%}
+
+getter WebSocket::extensions()
+%{
+	return JS_NewString(ctx, priv->ws != NULL ?
+			    nsk_ws_extensions(priv->ws) : "");
+%}
+
+getter WebSocket::binaryType()
+%{
+	return JS_NewString(ctx, priv->binary_arraybuffer ? "arraybuffer" :
+			    "blob");
+%}
+
+/* An enumeration attribute: a value outside the enumeration is ignored, not
+ * an exception (WebIDL). */
+setter WebSocket::binaryType()
+%{
+	NSQ_CSTR(v) = nsq_cstr(ctx, val);
+
+	if (v.s == NULL)
+		return JS_EXCEPTION;
+	if (strcmp(v.s, "arraybuffer") == 0)
+		priv->binary_arraybuffer = true;
+	else if (strcmp(v.s, "blob") == 0)
+		priv->binary_arraybuffer = false;
+	return JS_UNDEFINED;
+%}
+
+/*
+ * send(data): a string goes as a text frame, an ArrayBuffer, a view or a Blob
+ * as a binary one. Before the socket is open it is an InvalidStateError;
+ * after it has started closing the data is discarded without one.
+ */
+method WebSocket::send()
+%{
+	JSValueConst v = argv[0];
+	const void *data = NULL;
+	size_t len = 0;
+	bool binary = false;
+	char *owned = NULL;
+	NSQ_CSTR(text) = { NULL, NULL, 0 };
+
+	if (priv->ready_state == WS_RS_CONNECTING)
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+			"WebSocket is still in the CONNECTING state.");
+
+	if (JS_IsObject(v) &&
+	    (JS_IsArrayBuffer(v) || JS_GetTypedArrayType(v) >= 0 ||
+	     JS_IsDataView(v))) {
+		data = nsq_bytes(ctx, v, &len);
+		if (data == NULL && JS_HasException(ctx))
+			return JS_EXCEPTION;
+		binary = true;
+	} else if (JS_IsObject(v)) {
+		/* The page's Blob (polyfill.js) keeps its content in
+		 * _blobText: one char per byte when built from bytes
+		 * (_nsBytes), else text. Either way a Blob is a binary
+		 * frame. Anything else is stringified, as USVString. */
+		JSValue bt = JS_GetPropertyStr(ctx, v, "_blobText");
+
+		if (JS_IsException(bt))
+			return bt;
+		if (JS_IsString(bt)) {
+			JSValue nb = JS_GetPropertyStr(ctx, v, "_nsBytes");
+			int bytes = JS_ToBool(ctx, nb);
+
+			JS_FreeValue(ctx, nb);
+			text = nsq_cstr(ctx, bt);
+			JS_FreeValue(ctx, bt);
+			if (text.s == NULL)
+				return JS_EXCEPTION;
+			binary = true;
+			data = text.s;
+			len = text.len;
+			if (bytes == 1) {
+				/* UTF-8 of chars 0..255 back to bytes */
+				const unsigned char *p =
+					(const unsigned char *)text.s;
+				size_t i, o = 0;
+
+				owned = malloc(text.len + 1);
+				if (owned == NULL)
+					return JS_ThrowOutOfMemory(ctx);
+				for (i = 0; i < text.len; i++) {
+					if (p[i] >= 0xc0 && i + 1 < text.len) {
+						owned[o++] = (char)(((p[i] & 0x1f)
+							<< 6) | (p[i + 1] & 0x3f));
+						i++;
+					} else {
+						owned[o++] = (char)p[i];
+					}
+				}
+				data = owned;
+				len = o;
+			}
+		} else {
+			JS_FreeValue(ctx, bt);
+		}
+	}
+	if (data == NULL && !binary) {
+		text = nsq_cstr(ctx, v);
+		if (text.s == NULL)
+			return JS_EXCEPTION;
+		data = text.s;
+		len = text.len;
+	}
+
+	if (priv->ready_state == WS_RS_OPEN && priv->ws != NULL) {
+		if (!nsk_ws_send(priv->ws, data, len, binary)) {
+			/* the send buffer is full: HTML closes the
+			 * connection rather than drop data silently */
+			nsk_log("WSSEND buffer full, closing\n");
+			priv->ready_state = WS_RS_CLOSING;
+			nsk_ws_close(priv->ws, 1009, "");
+		}
+	}
+	free(owned);
+	return JS_UNDEFINED;
+%}
+
+method WebSocket::close()
+%{
+	uint32_t code = 1000;
+	bool have_code = false;
+	NSQ_CSTR(reason) = { NULL, NULL, 0 };
+
+	if (!JS_IsUndefined(argv[0])) {
+		double d;
+
+		/* [Clamp] unsigned short */
+		if (JS_ToFloat64(ctx, &d, argv[0]) < 0)
+			return JS_EXCEPTION;
+		if (d != d)
+			d = 0;
+		if (d < 0)
+			d = 0;
+		if (d > 65535)
+			d = 65535;
+		code = (uint32_t)(d + 0.5);
+		if ((double)code - d == 0.5 && (code & 1))
+			code--;	/* round half to even */
+		have_code = true;
+
+		/* 1000, or the 3000-4999 range reserved for applications:
+		 * everything else is not for an endpoint to send. */
+		if (code != 1000 && (code < 3000 || code > 4999))
+			return nsq_throw_dom_named(ctx, "InvalidAccessError",
+				"The close code must be 1000 or in "
+				"3000-4999.");
+	}
+	if (argc > 1 && !JS_IsUndefined(argv[1])) {
+		reason = nsq_cstr(ctx, argv[1]);
+		if (reason.s == NULL)
+			return JS_EXCEPTION;
+		if (reason.len > 123)
+			return nsq_throw_dom_named(ctx, "SyntaxError",
+				"The close reason is longer than 123 bytes.");
+	}
+
+	if (priv->ready_state == WS_RS_CLOSING ||
+	    priv->ready_state == WS_RS_CLOSED || priv->ws == NULL)
+		return JS_UNDEFINED;
+
+	/* From CONNECTING this fails the connection; the client reports it
+	 * with error and close events like any other failure. */
+	priv->ready_state = WS_RS_CLOSING;
+	nsk_ws_close(priv->ws, have_code ? (uint16_t)code :
+		     (reason.s != NULL ? 1000 : 0),
+		     reason.s != NULL ? reason.s : "");
+	return JS_UNDEFINED;
+%}
+
+/* EventTarget's own: html.idl restates these on the interface, so they are
+ * bound here, to the same shared implementation. */
+method WebSocket::addEventListener()
+%{
+	return nsq_add_event_listener(ctx, this_val, &priv->parent, argc, argv);
+%}
+
+method WebSocket::removeEventListener()
+%{
+	return nsq_remove_event_listener(ctx, &priv->parent, argc, argv);
+%}
+
+method WebSocket::dispatchEvent()
+%{
+	return nsq_dispatch_event(ctx, this_val, &priv->parent, argv[0]);
+%}
+
+getter WebSocket::onopen()
+%{
+	return nsq_event_handler_get(ctx, &priv->parent, corestring_dom_open);
+%}
+
+setter WebSocket::onopen()
+%{
+	return nsq_event_handler_set(ctx, &priv->parent, corestring_dom_open,
+				     val);
+%}
+
+getter WebSocket::onmessage()
+%{
+	return nsq_event_handler_get(ctx, &priv->parent,
+				     corestring_dom_message);
+%}
+
+setter WebSocket::onmessage()
+%{
+	return nsq_event_handler_set(ctx, &priv->parent,
+				     corestring_dom_message, val);
+%}
+
+getter WebSocket::onerror()
+%{
+	return nsq_event_handler_get(ctx, &priv->parent, corestring_dom_error);
+%}
+
+setter WebSocket::onerror()
+%{
+	return nsq_event_handler_set(ctx, &priv->parent, corestring_dom_error,
+				     val);
+%}
+
+getter WebSocket::onclose()
+%{
+	return nsq_event_handler_get(ctx, &priv->parent, corestring_dom_close);
+%}
+
+setter WebSocket::onclose()
+%{
+	return nsq_event_handler_set(ctx, &priv->parent, corestring_dom_close,
+				     val);
+%}

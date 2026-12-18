@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<title>CSSOM-view on a plain Element</title>
+<style>
+body { font: 14px sans-serif; }
+#plain, #probe { width: 120px; height: 40px; border: 3px solid #333;
+	 padding: 5px; }
+#probe { overflow: auto; }
+#probe div { width: 400px; height: 300px; }
+.pass { color: #060; } .fail { color: #b00; font-weight: bold; }
+</style>
+
+<h1>CSSOM-view lives on Element</h1>
+
+<p>html5test's MathML probe measures <code>&lt;math&gt;</code>'s first child --
+a non-HTML node, which libdom hands to script as a plain <code>Element</code>.
+While getBoundingClientRect() was an HTMLElement member that threw, and one
+throw aborts html5test's whole run.</p>
+
+<div id="host"></div>
+<div id="plain">no overflow</div>
+<div id="probe"><div></div></div>
+
+<ul id="out"></ul>
+
+<script>
+function check(name, ok, detail) {
+	var li = document.createElement('li');
+	li.className = ok ? 'pass' : 'fail';
+	li.textContent = (ok ? 'PASS ' : 'FAIL ') + name +
+			 (detail === undefined ? '' : ' -- ' + detail);
+	document.getElementById('out').appendChild(li);
+}
+
+window.onload = function () {
+	var host = document.getElementById('host');
+
+	/* Exactly html5test's mathml test. */
+	host.innerHTML = "<math><mspace height='23px' width='77px'/></math>";
+	var math = host.firstChild;
+	check('math parsed', math !== null && math.nodeType === 1,
+	      math && math.nodeName);
+	check('math.getBoundingClientRect is a function',
+	      typeof math.getBoundingClientRect === 'function');
+	if (typeof math.getBoundingClientRect === 'function') {
+		var r = math.getBoundingClientRect();
+		check('math rect has the six edges',
+		      typeof r.width === 'number' && typeof r.height === 'number' &&
+		      typeof r.top === 'number' && typeof r.left === 'number' &&
+		      typeof r.right === 'number' && typeof r.bottom === 'number',
+		      r.left + ',' + r.top + ' ' + r.width + 'x' + r.height);
+	}
+	check('math.getClientRects is a function',
+	      typeof math.getClientRects === 'function');
+	check('math.clientWidth reads', typeof math.clientWidth === 'number',
+	      String(math.clientWidth));
+
+	/* An SVG child is the same case. */
+	host.innerHTML = "<svg width='60' height='30'><rect width='60' height='30'/></svg>";
+	var rect = host.firstChild.firstChild;
+	check('svg <rect>.getBoundingClientRect is a function',
+	      typeof rect.getBoundingClientRect === 'function', rect.nodeName);
+
+	/* HTMLElement must still have all of it, by inheritance. */
+	var probe = document.getElementById('probe');
+	var pr = probe.getBoundingClientRect();
+	check('div gBCR width == offsetWidth', pr.width === probe.offsetWidth,
+	      pr.width + ' vs ' + probe.offsetWidth);
+	/* Measured on a NON-scrolling box: Chrome subtracts a classic
+	 * scrollbar from clientWidth, NetSurf draws its bars outside the box,
+	 * so #probe would disagree for reasons that are not this test's. */
+	var plain = document.getElementById('plain');
+	check('div clientWidth is the padding box',
+	      plain.clientWidth === 130, String(plain.clientWidth));
+	check('div clientLeft is the border width', plain.clientLeft === 3,
+	      String(plain.clientLeft));
+	check('div scrollWidth sees the overflow', probe.scrollWidth >= 400,
+	      String(probe.scrollWidth));
+	probe.scrollTop = 50;
+	check('div scrollTop round-trips', probe.scrollTop === 50,
+	      String(probe.scrollTop));
+	/* The root element reports the viewport, not the <html> box, so this
+	 * stays near innerWidth however long the page is. Chrome subtracts the
+	 * classic scrollbar here; NetSurf draws its bars outside the box. */
+	check('documentElement.clientWidth is the viewport',
+	      Math.abs(document.documentElement.clientWidth -
+		       window.innerWidth) <= 20,
+	      document.documentElement.clientWidth + ' vs ' + window.innerWidth);
+	check('scrollIntoView is callable',
+	      typeof probe.scrollIntoView === 'function');
+};
+</script>

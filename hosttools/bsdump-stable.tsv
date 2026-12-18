@@ -1,0 +1,101 @@
+G	css-animations-1	AnimationEvent	extends=Event	members=animationName,elapsedTime,pseudoElement	methods=	props=
+G	css-animations-1	CSSRule	extends=	members=	methods=	props=KEYFRAMES_RULE,KEYFRAME_RULE
+G	css-animations-1	CSSKeyframesRule	extends=CSSRule	members=name,cssRules,length	methods=appendRule,deleteRule,findRule	props=
+G	css-animations-1	CSSKeyframeRule	extends=CSSRule	members=keyText,style	methods=	props=
+G	css-animations-1	HTMLElement	extends=	members=onanimationstart,onanimationiteration,onanimationend,onanimationcancel	methods=	props=
+A	css-animations-1	@keyframes	prelude=foo	contents=	descs=
+V	css-cascade-3	properties	["color","font-weight","background-image","width"]
+V	css-cascade-3	unset	{"link":"#inherit-initial","tests":"unset"}
+V	css-cascade-4	properties	["color","font-weight","background-image","all"]
+V	css-cascade-4	revert	{"link":"#default","tests":"revert"}
+V	css-color-3	properties	["color","background-color","border-color","text-decoration-color","column-rule-color"]
+V	css-color-3	rgba	{"link":"#rgba-color","mdn":"color_value/rgba()","tests":"rgba(0,0,0,.5)"}
+V	css-color-3	hsl	{"link":"#hsl-color","mdn":"color_value/hsl()","tests":"hsl(0,0%,0%)"}
+V	css-color-3	hsla	{"link":"#hsla-color","mdn":"color_value/hsla()","tests":"hsl(0,0%,0%,.5)"}
+V	css-color-3	currentColor	{"link":"#currentcolor","mdn":"color_value","tests":"currentColor"}
+V	css-color-3	transparent	{"link":"#transparent","mdn":"color_value","tests":"transparent"}
+V	css-color-4	rgb_hsl_extensions	{"titleMd":"Extensions to `rgb()`, `rgba()`, `hsl()`, `hsla()`","descriptionMd":"Comma-less syntax, optional alpha, mixing types, `none`, `<angle>` for hue, `<number>` for any component","mdnGroup":"C
+V	css-color-4	Hex	{"link":"#hex-notation","dataType":"color","children":{"#RGBA":{"value":"#0008"},"#RRGGBBAA":{"value":"#00000088"}}}
+V	css-color-4	rebeccapurple	{"link":"#named-colors","mdn":"color_value","dataType":"color"}
+V	css-color-4	system colors	{"link":"#css-system-colors","mdn":"color_value","dataType":"color","children":["Canvas","CanvasText","LinkText","VisitedText","ActiveText","ButtonFace","Field","FieldText","Highlight","HighlightText"
+V	css-color-4	hwb()	{"link":"#the-hwb-notation","mdn":"color_value/hwb","dataType":"color","args":["0 0 0","0 0 0 / .5","0 0 0 / 50%","0deg 0 0","0 0% 0","0 0 0%","none none none","0 0 0 / none"]}
+V	css-color-4	lab()	{"link":"#specifying-lab-lch","mdn":"color_value/lab","dataType":"color","args":["0 0 0","0 0 0 / .5","0 0 0 / 50%","0% 0 0","0 0% 0","0 0 0%","none none none","0 0 0 / none"]}
+V	css-color-4	oklab()	{"link":"#specifying-oklab-lch","mdn":"color_value/oklab","dataType":"color","args":["0 0 0","0 0 0 / .5","0 0 0 / 50%","0% 0 0","0 0% 0","0 0 0%","none none none","0 0 0 / none"]}
+V	css-color-4	lch()	{"link":"#specifying-lch-lch","mdn":"color_value/lch","dataType":"color","args":["0 0 0","0 0 0 / .5","0 0 0 / 50%","0% 0 0","0 0% 0","0 0 0deg","none none none","0 0 0 / none"]}
+V	css-color-4	oklch()	{"link":"#specifying-oklch-lch","mdn":"color_value/oklch","dataType":"color","args":["0 0 0","0 0 0 / .5","0 0 0 / 50%","0% 0 0","0 0% 0","0 0 0deg","none none none","0 0 0 / none"]}
+V	css-color-4	color()	{"link":"#color-function","mdn":"color_value/color","dataType":"color","children":{"srgb":{"args":["srgb 0 0 0","srgb 0 0 0 / .5","srgb 0 0 0 / 50%","srgb 0% 0 0","srgb 0 0% 0","srgb 0 0 0%","srgb non
+G	css-conditional-3	CSSRule	extends=	members=	methods=	props=SUPPORTS_RULE
+G	css-conditional-3	CSSConditionRule	extends=CSSGroupingRule	members=conditionText	methods=	props=
+G	css-conditional-3	CSSMediaRule	extends=CSSConditionRule	members=media,matches	methods=	props=
+G	css-conditional-3	CSSSupportsRule	extends=CSSConditionRule	members=matches	methods=	props=
+G	css-conditional-3	CSS	extends=	members=	methods=	props=supports
+A	css-conditional-3	@supports	prelude=	contents=	descs=
+G	css-counter-styles-3	CSSRule	extends=	members=	methods=	props=COUNTER_STYLE_RULE
+G	css-counter-styles-3	CSSCounterStyleRule	extends=CSSRule	members=name,system,symbols,additiveSymbols,negative,prefix,suffix,range,pad,speakAs,fallback	methods=	props=
+A	css-counter-styles-3	@counter-style	prelude=foo	contents=	descs=system[7] symbols[6] additive-symbols[2] negative[2] prefix[3] suffix[3] range[7] pad[2] speak-as[6] fallback[1]
+G	css-font-loading-3	FontFace	extends=	members=family,style,weight,stretch,unicodeRange,variant,featureSettings,variationSettings,display,ascentOverride,descentOverride,lineGapOverride,status,loaded,features,variations,palettes	methods=load	props=
+G	css-font-loading-3	FontFaceFeatures	extends=	members=	methods=	props=
+G	css-font-loading-3	FontFaceVariationAxis	extends=	members=name,axisTag,minimumValue,maximumValue,defaultValue	methods=	props=
+G	css-font-loading-3	FontFacePalettes	extends=	members=length	methods=	props=
+G	css-font-loading-3	FontFacePalette	extends=	members=length,usableWithLightBackground,usableWithDarkBackground	methods=	props=
+G	css-font-loading-3	FontFaceSet	extends=	members=onloading,onloadingdone,onloadingerror,ready,status	methods=add,delete,clear,load,check	props=
+G	css-font-loading-3	FontFaceSetLoadEvent	extends=	members=fontfaces	methods=	props=
+G	css-font-loading-3	document	extends=	members=	methods=	props=fonts
+G	css-fonts-3	CSSFontFaceRule	extends=	members=	methods=	props=
+A	css-fonts-3	@font-face	prelude=	contents=	descs=src[3] font-family[1] font-style[3] font-weight[11] font-stretch[9] font-feature-settings[5] font-variation-settings[2] unicode-range[4]
+V	css-fonts-3	font-variant	{"link":"#font-variant-prop","properties":["font-variant"],"tests":["none","common-ligatures","no-common-ligatures","discretionary-ligatures","no-discretionary-ligatures","historical-ligatures","no-hi
+G	css-fonts-4	CSSRule	extends=	members=	methods=	props=FONT_FEATURE_VALUES_RULE
+G	css-fonts-4	CSSFontFeatureValuesRule	extends=CSSRule	members=fontFamily,annotation,ornaments,stylistic,swash,characterVariant,styleset	methods=	props=
+G	css-fonts-4	CSSFontFeatureValuesMap	extends=	members=	methods=set	props=
+G	css-fonts-4	CSSFontPaletteValuesRule	extends=CSSRule	members=name,fontFamily,basePalette,overrideColors	methods=	props=
+A	css-fonts-4	@font-face	prelude=	contents=	descs=ascent-override[0] descent-override[0] line-gap-override[0] font-named-instance[0] font-display[0] font-stretch[0] font-style[0] font-variation-settings[0] font-weight[0] src[0]
+A	css-fonts-4	@font-feature-values	prelude=Foo	contents=	descs=
+A	css-fonts-4	@font-palette-values	prelude=--custom-palette	contents=	descs=0[0] 1[0] 2[0] 3[0]
+V	css-images-3	linear-gradient()	{"link":"#linear-gradients","mdn":"linear-gradient","dataType":"image","args":["white, black","to right, white, black","45deg, white, black","white 50%, black 5px","red","red 0","red 50px","0, red"]}
+V	css-images-3	radial-gradient()	{"link":"#radial-gradients","mdn":"radial-gradient","dataType":"image","args":["white, black","circle, white, black","ellipse, white, black","closest-corner, white, black","circle farthest-side, white
+V	css-images-3	repeating-linear-gradient()	{"link":"#repeating-gradients","dataType":"image","args":["white, black","red"]}
+V	css-images-3	repeating-radial-gradient()	{"link":"#repeating-gradients","dataType":"image","args":["white, black","red"]}
+A	css-namespaces-3	@namespace	prelude=	contents=false	descs=
+G	css-transitions-1	TransitionEvent	extends=Event	members=propertyName,elapsedTime,pseudoElement	methods=	props=
+G	css-transitions-1	HTMLElement	extends=	members=ontransitionstart,ontransitionrun,ontransitionend,ontransitioncancel	methods=	props=
+U	css-values-3	rem	{"link":"#rem","mdn":"length","dataType":"length"}
+U	css-values-3	ch	{"link":"#ch","mdn":"length","dataType":"length"}
+U	css-values-3	vw	{"link":"#vw","mdn":"length","dataType":"length"}
+U	css-values-3	vh	{"link":"#vh","mdn":"length","dataType":"length"}
+U	css-values-3	vmin	{"link":"#vmin","mdn":"length","dataType":"length"}
+U	css-values-3	vmax	{"link":"#vmax","mdn":"length","dataType":"length"}
+U	css-values-3	Q	{"link":"#Q","mdn":"length","dataType":"length"}
+V	css-values-3	calc()	{"link":"#calc-notation","dataTypes":{"length":{"args":["1em - 1px","2 * 1px","1px + calc(1px)"]},"length-percentage":{"args":["1em - 1%","100%/3"]},"percentage":{"args":["2% - 1%","2 * 1%"]},"number"
+V	css-variables-1	var(--*)	{"link":"#using-variables","mdn":"var","properties":["width"],"tests":["var(--foo)","var(--foo, fallback)"]}
+G	css-view-transitions-1	document	extends=	members=	methods=	props=
+G	css-view-transitions-1	ViewTransition	extends=	members=updateCallbackDone,ready,finished	methods=skipTransition	props=
+V	css2-cascade	properties	["color","border-color"]
+V	css2-cascade	inherit	{"link":"#value-def-inherit"}
+M	css2-media	Syntax	["all","print","screen","print, screen"]
+A	css2-page	@page	prelude=	contents=	descs=0[0] 1[0] 2[0] 3[0] 4[0]
+M	mediaqueries-3	Syntax	["not print","only screen","(width)","screen and (width)","not print and (width)","only screen and (width)","(width) and (height)"]
+M	mediaqueries-3	width	["(width)","(width:1280px)","(min-width:1px)","(max-width: 1px)"]
+M	mediaqueries-3	height	["(height)","(height:720px)","(min-height:1px)","(max-height: 1px)"]
+M	mediaqueries-3	device-width	["(device-width)","(device-width:1280px)","(min-device-width:1px)","(max-device-width:1000000px)"]
+M	mediaqueries-3	device-height	["(device-height)","(device-height:720px)","(min-device-height:1px)","(max-device-height:1000000px)"]
+M	mediaqueries-3	orientation	["(orientation)","(orientation:portrait)","(orientation:landscape)"]
+M	mediaqueries-3	aspect-ratio	["(aspect-ratio)","(aspect-ratio:16/9)","(aspect-ratio:16 / 9)","(min-aspect-ratio:1/1000000)","(max-aspect-ratio:1000000/1)"]
+M	mediaqueries-3	device-aspect-ratio	["(device-aspect-ratio)","(device-aspect-ratio:16/9)","(device-aspect-ratio:16 / 9)","(min-device-aspect-ratio:1/1000000)","(max-device-aspect-ratio:1000000/1)"]
+M	mediaqueries-3	color	["(color)","(color: 8)","(min-color: 0)","(max-color: 1000000)"]
+M	mediaqueries-3	color-index	["(color-index)","(color-index: 256)","(min-color-index: 0)","(max-color-index: 1000000)"]
+M	mediaqueries-3	monochrome	["(monochrome)","(monochrome: 8)","(min-monochrome: 0)","(max-monochrome: 1000000)"]
+M	mediaqueries-3	resolution	["(resolution)","(resolution:96dpi)","(resolution:10dpcm)","(min-resolution: 1dpi)","(max-resolution: 1000000dpi)"]
+M	mediaqueries-3	scan	["(scan)","(scan: progressive)","(scan: interlace)"]
+M	mediaqueries-3	grid	["(grid)","(grid: 0)","(grid: 1)"]
+M	mediaqueries-4	Syntax	["not (width)","(width) or (height)","(not (width))","((width) and (height))","((width) or (height))","all and not (width)","all and (not (width))","all and ((width) and (height))","all and ((width) or (height))","(width = 1280px)","(width < 1000000px)","(width <= 1000000px)","(width > 1px)","(width >= 1px)","(1280px = width)","(1px < width)","(1px <= width)","(1000000px > width)","(1000000px >= width)","(1px <= width < 1000000px)","(1000000px > width >= 1px)"]
+M	mediaqueries-4	resolution	["(resolution: infinite)"]
+M	mediaqueries-4	hover	["(hover)","(hover: none)","(hover: hover)"]
+M	mediaqueries-4	any-hover	["(any-hover)","(any-hover: none)","(any-hover: hover)"]
+M	mediaqueries-4	pointer	["(pointer)","(pointer: none)","(pointer: coarse)","(pointer: fine)"]
+M	mediaqueries-4	any-pointer	["(any-pointer)","(any-pointer: none)","(any-pointer: coarse)","(any-pointer: fine)"]
+M	mediaqueries-4	update	["(update)","(update: none)","(update: slow)","(update: fast)"]
+M	mediaqueries-4	overflow-block	["(overflow-block)","(overflow-block: none)","(overflow-block: scroll)","(overflow-block: paged)"]
+M	mediaqueries-4	overflow-inline	["(overflow-inline)","(overflow-inline: none)","(overflow-inline: scroll)"]
+M	mediaqueries-4	color-gamut	["(color-gamut)","(color-gamut: srgb)","(color-gamut: p3)","(color-gamut: rec2020)"]
+M	mediaqueries-4	aspect-ratio	["(aspect-ratio: 1280.1/720.01)","(max-aspect-ratio: 1280.1/720.01)","(min-aspect-ratio: 0.2)"]
+M	mediaqueries-4	device-aspect-ratio	["(device-aspect-ratio:1280.1/720.01)","(max-device-aspect-ratio:1280.1/720.01)","(min-device-aspect-ratio:0.2)"]

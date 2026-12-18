@@ -1,0 +1,901 @@
+/* HTMLMediaElement binding using duktape and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Copyright 2026 KolibriOS NetSurf port
+ */
+
+/*
+ * HTMLMediaElement, for a user agent that decodes no media at all.
+ *
+ * It is worth having anyway, and the reason is not the video: it is that a
+ * page which touches `video.canPlayType`, `audio.play().catch(...)` or
+ * `el.readyState` and gets `undefined` back does not fall back gracefully --
+ * it throws, and the throw takes down whatever ran after it, which is
+ * routinely the code that renders the rest of the page. What this binding
+ * provides is the *honest* answers the spec already defines for a media
+ * element that has no resource:
+ *
+ *   networkState   NETWORK_NO_SOURCE -- resource selection found nothing
+ *   readyState     HAVE_NOTHING
+ *   duration       NaN
+ *   paused         true, ended false, seeking false
+ *   buffered/played/seekable  empty TimeRanges
+ *   canPlayType()  "" for every type, which is the spec's "cannot play"
+ *   play()         a Promise rejected with NotSupportedError, which is
+ *                  exactly what a real browser gives for an unplayable src
+ *
+ * Nothing here pretends. There is deliberately no timer advancing
+ * currentTime, no `playing`/`timeupdate` event and no autoplay: a page that
+ * waits for `ended` waits for something a browser would also never deliver
+ * for a source it cannot decode.
+ *
+ * Resource selection is not run on insertion either, so a <video> does not
+ * fire `error` merely by existing; load() and play() are where the failure
+ * is reported, because those are the points the page asked a question.
+ *
+ * Not implemented: audioTracks/videoTracks/textTracks and addTextTrack().
+ * A track list would have to be a lie about content we never parsed, and an
+ * absent property at least reads as absent.
+ */
+
+class HTMLMediaElement {
+	private JSValue error;		/* MediaError, once resource selection failed */
+	private JSValue src_object;
+	/* element state with no content attribute behind it: with no playback
+	 * to drive them only the page moves these, so they are kept as set */
+	private double current_time;
+	private double volume;
+	private double rate;
+	private double default_rate;
+	private bool muted_set;		/* muted assigned: overrides the attribute */
+	private bool muted;
+};
+
+init HTMLMediaElement(struct dom_html_element *html_media_element::html_element)
+%{
+	priv->volume = 1.0;
+	priv->rate = 1.0;
+	priv->default_rate = 1.0;
+%}
+
+prologue HTMLMediaElement()
+%{
+#include <math.h>
+
+#include "netsurf/misc.h"
+#include "desktop/gui_internal.h"
+#include "javascript/quickjs/nsk_media.h"
+#include "kolibrios/kolibri_media.h"
+
+/* Values the spec fixes for a media element with no resource... */
+#define NSK_MEDIA_NETWORK_NO_SOURCE 3
+#define NSK_MEDIA_HAVE_NOTHING      0
+/* ...and what an element with a decoded one reports. A picture is in memory
+ * whole before the first frame comes out (kolibri_media.h), so there is no
+ * state between "nothing" and "all of it"; sound is opened while its fetch
+ * runs (image/video.c), which is the one case of NETWORK_LOADING. readyState
+ * still says ENOUGH: the decoder is a second ahead, and the bytes arrive
+ * faster than they play. */
+#define NSK_MEDIA_NETWORK_IDLE      1
+#define NSK_MEDIA_NETWORK_LOADING   2
+#define NSK_MEDIA_HAVE_ENOUGH_DATA  4
+
+/**
+ * Push a TimeRanges holding [start, end), or an empty one when end is not
+ * past start. One range is all this engine ever has: what is decodable is
+ * a single stretch from the start of the file (TimeRanges.bnd).
+ */
+static JSValue nsk_media_timeranges(JSContext *ctx, double start, double end)
+{
+	return nsq_time_ranges___new(ctx, start, end);
+}
+
+/**
+ * Deliver the `error` event a failed resource selection owes the element.
+ *
+ * Queued rather than fired inline. The spec queues it as a task, and here
+ * that is not a formality: retry logic of the shape
+ * `v.onerror = () => v.load()` is common, and dispatching from inside
+ * load() would recurse until the stack ran out.
+ */
+static void nsk_media_error_cb(void *pw)
+{
+	dom_node *node = pw;
+
+	{ char b[64];
+	  snprintf(b, sizeof b, "MEDIAERR fail node=%p\n", (void *) node);
+	  nsk_log(b); }
+	fire_generic_dom_event(corestring_dom_error, node, false, false);
+	dom_node_unref(node);
+}
+
+/**
+ * The `emptied` a load() owes an element that already had a resource.
+ *
+ * The load algorithm, finding networkState not EMPTY, fires `emptied` (as a
+ * task) before selecting the resource again. soundcloud.com's player hands
+ * its `new Audio()` a src and then calls load() -- and waits for exactly
+ * this event ("Putting media element in the state that is expected...")
+ * before it seeks and calls play(). Without it: metadata read, and then
+ * silence (2026-09-13).
+ */
+static void nsk_media_emptied_cb(void *pw)
+{
+	dom_node *node = pw;
+
+	nsk_media_trace("fire emptied", node, 0);
+	fire_generic_dom_event(corestring_dom_emptied, node, false, false);
+	dom_node_unref(node);
+}
+
+static void nsk_media_queue_emptied(dom_node *node)
+{
+	dom_node_ref(node);
+	guit->misc->schedule(0, nsk_media_emptied_cb, node);
+}
+
+/**
+ * The tail of a seek: `timeupdate` then `seeked`, as a task.
+ *
+ * soundcloud.com's _performSeek() sets currentTime and waits for `seeked`
+ * before it believes the position; without one it seeks again, and again,
+ * and the same few seconds play over and over (2026-09-13, scrubbing the
+ * timeline). `seeking` goes out synchronously from the setter, as the spec
+ * has it.
+ */
+static void nsk_media_seeked_cb(void *pw)
+{
+	dom_node *node = pw;
+
+	nsk_media_trace("fire seeked", node, 0);
+	fire_generic_dom_event(corestring_dom_timeupdate, node, false, false);
+	fire_generic_dom_event(corestring_dom_seeked, node, false, false);
+	dom_node_unref(node);
+}
+
+static void nsk_media_queue_seeked(dom_node *node)
+{
+	dom_node_ref(node);
+	guit->misc->schedule(0, nsk_media_seeked_cb, node);
+}
+
+/**
+ * Record that this element's resource could not be used, and tell the page.
+ *
+ * The spec's resource selection algorithm, having exhausted the candidates,
+ * sets the element's error to MEDIA_ERR_SRC_NOT_SUPPORTED, leaves
+ * networkState at NETWORK_NO_SOURCE and fires `error` at the element. That is
+ * precisely the state this engine is always in, so the only question is when
+ * to say so -- and the answer is when the page asks, via load() or play(),
+ * rather than spontaneously on insertion.
+ */
+static void nsk_media_fail(JSContext *ctx, html_media_element_private_t *priv,
+			   dom_node *node)
+{
+	if (JS_IsUndefined(priv->error)) {
+		JSValue err = nsq_media_error___new(ctx);
+
+		if (JS_IsException(err)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		} else {
+			priv->error = err;
+		}
+	}
+	dom_node_ref(node);
+	guit->misc->schedule(0, nsk_media_error_cb, node);
+}
+
+/* getTrackById()/getCueById() on a list that is permanently empty. */
+static JSValue nsk_track_lookup_null(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	(void) ctx; (void) this_val; (void) argc; (void) argv;
+	return JS_NULL;
+}
+
+/* A disabled track accepts cues and renders none, which is exactly what a
+ * caller that adds subtitles to a track it just made expects to happen. */
+static JSValue nsk_track_nop(JSContext *ctx, JSValueConst this_val,
+			     int argc, JSValueConst *argv)
+{
+	(void) ctx; (void) this_val; (void) argc; (void) argv;
+	return JS_UNDEFINED;
+}
+
+/* An object branded as interface klass with the given own data members:
+ * `v.textTracks instanceof TextTrackList` and {}.toString.call() are what a
+ * player module checks before deciding it has a track API at all. Own
+ * properties shadow the generated prototype's stubs. */
+static JSValue nsk_media_branded(JSContext *ctx, int klass)
+{
+	JSValue proto = nsq_proto(ctx, klass);
+	JSValue o = JS_NewObjectProto(ctx, proto);
+
+	JS_FreeValue(ctx, proto);
+	return o;
+}
+
+static void nsk_media_own(JSContext *ctx, JSValueConst o, const char *name,
+			  JSValue v)
+{
+	JS_DefinePropertyValueStr(ctx, o, name, v, JS_PROP_C_W_E);
+}
+
+/* An empty Audio/Video/TextTrackList; VideoTrackList adds selectedIndex. */
+static JSValue nsk_empty_track_list(JSContext *ctx, int klass,
+				    bool selected_index)
+{
+	JSValue o = nsk_media_branded(ctx, klass);
+
+	if (JS_IsException(o)) {
+		return o;
+	}
+	nsk_media_own(ctx, o, "length", JS_NewInt32(ctx, 0));
+	nsk_media_own(ctx, o, "getTrackById",
+		      JS_NewCFunction(ctx, nsk_track_lookup_null,
+				      "getTrackById", 1));
+	nsk_media_own(ctx, o, "onaddtrack", JS_NULL);
+	nsk_media_own(ctx, o, "onremovetrack", JS_NULL);
+	nsk_media_own(ctx, o, "onchange", JS_NULL);
+	if (selected_index) {
+		nsk_media_own(ctx, o, "selectedIndex", JS_NewInt32(ctx, -1));
+	}
+	return o;
+}
+
+/* One empty cue list per track, so `track.cues.length` and
+ * `track.activeCues.length` both answer. */
+static JSValue nsk_empty_cue_list(JSContext *ctx)
+{
+	JSValue o = nsk_media_branded(ctx, NSQ_CLASS_TEXT_TRACK_CUE_LIST);
+
+	if (JS_IsException(o)) {
+		return o;
+	}
+	nsk_media_own(ctx, o, "length", JS_NewInt32(ctx, 0));
+	nsk_media_own(ctx, o, "getCueById",
+		      JS_NewCFunction(ctx, nsk_track_lookup_null,
+				      "getCueById", 1));
+	return o;
+}
+
+/* A rate, volume or time argument. */
+static int nsk_media_num(JSContext *ctx, JSValueConst v, double *out)
+{
+	return JS_ToFloat64(ctx, out, v);
+}
+%}
+
+/* ---- error state ------------------------------------------------------- */
+
+getter HTMLMediaElement::error()
+%{
+	nsk_media_trace("get error", ((node_private_t *)priv)->node, 0);
+	if (JS_IsUndefined(priv->error)) {
+		return JS_NULL;
+	}
+	return JS_DupValue(ctx, priv->error);
+%}
+
+/* ---- network state ----------------------------------------------------- */
+
+getter HTMLMediaElement::src()
+%{
+	return nsk_media_url_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_src);
+%}
+
+setter HTMLMediaElement::src()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	JSValue r;
+
+	nsk_media_trace("set src", node, 0);
+	r = nsk_media_set_str_attr(ctx, node, corestring_dom_src, val);
+	if (JS_IsException(r)) {
+		return r;
+	}
+	/* A new resource starts clean: the load algorithm sets `error` to
+	 * null before selecting, and a page checks it after. */
+	JS_FreeValue(ctx, priv->error);
+	priv->error = JS_UNDEFINED;
+
+	/* Assigning src runs resource selection, i.e. starts the load. For
+	 * an element in the box tree the attribute change re-boxes it and
+	 * box construction fetches (dom_event.c); for one outside it -- the
+	 * `new Audio()` case -- nothing else ever would. */
+	if (nsk_media_boxless(node)) {
+		nsk_media_ensure_fetch(node);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* Per spec currentSrc is the resource that resource selection actually
+ * settled on -- and none ever is here, so it stays the empty string the spec
+ * gives it before selection completes. */
+getter HTMLMediaElement::currentSrc()
+%{
+	return JS_NewStringLen(ctx, "", 0);
+%}
+
+getter HTMLMediaElement::srcObject()
+%{
+	if (JS_IsUndefined(priv->src_object)) {
+		return JS_NULL;
+	}
+	return JS_DupValue(ctx, priv->src_object);
+%}
+
+/* Kept so that a round trip reads back what was assigned; nothing consumes
+ * it, since there is no pipeline for a MediaStream to feed. */
+setter HTMLMediaElement::srcObject()
+%{
+	JS_FreeValue(ctx, priv->src_object);
+	priv->src_object = JS_DupValue(ctx, val);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMediaElement::crossOrigin()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	bool present = false;
+
+	dom_element_has_attribute((dom_element *)node,
+				  corestring_dom_crossorigin, &present);
+	if (present == false) {
+		return JS_NULL;
+	}
+
+	return nsk_media_str_attr(ctx, node, corestring_dom_crossorigin);
+%}
+
+setter HTMLMediaElement::crossOrigin()
+%{
+	return nsk_media_set_str_attr(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_crossorigin, val);
+%}
+
+getter HTMLMediaElement::networkState()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	unsigned ns = c == NULL ? NSK_MEDIA_NETWORK_NO_SOURCE :
+		      nsvideo_is_loading(c) ? NSK_MEDIA_NETWORK_LOADING :
+		      NSK_MEDIA_NETWORK_IDLE;
+
+	nsk_media_trace("get networkState", node, ns);
+	return JS_NewUint32(ctx, ns);
+%}
+
+getter HTMLMediaElement::preload()
+%{
+	return nsk_media_str_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_preload);
+%}
+
+setter HTMLMediaElement::preload()
+%{
+	return nsk_media_set_str_attr(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_preload, val);
+%}
+
+/* What has arrived and is decodable: from the start to as far as the bytes
+ * go (image/video.c scales the duration by the fraction fetched). A page's
+ * own player reads this before it dares call play(). */
+getter HTMLMediaElement::buffered()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	double end = c != NULL ? nsvideo_get_buffered(c) : 0.0;
+
+	nsk_media_trace("get buffered.end", node, end);
+	return nsk_media_timeranges(ctx, 0.0, end);
+%}
+
+/* load() resets the element and starts fetching its resource again.
+ *
+ * It used to be an unconditional `error`, from when this engine decoded no
+ * media at all and the only honest answer to "load this" was "cannot". It
+ * decodes video now, and the lie became load-bearing: www.apple.com's
+ * InlineMedia arms `video.addEventListener("error", () => this.destroy())`
+ * and then calls load(), so the very act of asking tore the component down
+ * -- the `.inline-media-wrapper` was removed, the `enhanced` class dropped,
+ * and the "College, sorted." tile drew empty.
+ *
+ * The fetch itself is not this method's to start: a <video> carries its
+ * resource as the object on its box, kicked off by box construction the same
+ * way an <img> is. So there are three answers. A decoder already here: hand
+ * out the readiness run again, which is what a browser's load() ends in.
+ * A named resource with no decoder yet: say nothing -- the fetch is running
+ * or about to, and the readiness run is delivered when it lands. Nothing
+ * named at all: that is the spec's NETWORK_NO_SOURCE, and `error` is right.
+ */
+method HTMLMediaElement::load()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+
+	if (c != NULL) {
+		/* Queued first, so that it lands before the readiness run
+		 * the notify below queues. */
+		nsk_media_trace("load (decoder)", node, 0);
+		nsk_media_queue_emptied(node);
+		nsvideo_notify_ready(c);
+		return JS_UNDEFINED;
+	}
+
+	/* For a box-less element this is what actually starts the fetch:
+	 * `audio.src = url; audio.load()` and then a play() from a `canplay`
+	 * listener is the other common shape. The src assignment already ran
+	 * resource selection, so networkState is LOADING and this load()
+	 * owes `emptied` before it starts over. */
+	if (nsk_media_ensure_fetch(node) || nsk_media_has_source(node)) {
+		nsk_media_trace("load (fetching)", node, 0);
+		nsk_media_queue_emptied(node);
+		return JS_UNDEFINED;
+	}
+
+	/* Nothing named: the spec's resource selection sets networkState to
+	 * NETWORK_EMPTY and stops. No error, no event. soundcloud.com
+	 * (2026-09-13) calls load() on its `new Audio()` at start-up, long
+	 * before any src, and the `error` this used to fire -- with a
+	 * MediaError left on the element -- was read back after the real
+	 * src arrived and taken as the track being broken: pause(), no
+	 * play(), silence. */
+	nsk_media_trace("load (no source)", node, 0);
+	return JS_UNDEFINED;
+%}
+
+/* "" is the spec's answer for a type the user agent cannot play; "probably"
+ * for one it can. A page picks between its <source>s on this, so it has to
+ * answer about the codecs actually built into ffmpeg here -- container and
+ * `codecs=` alike, since the same container carries both what this build
+ * decodes and what it does not. */
+method HTMLMediaElement::canPlayType()
+%{
+	const char *type = JS_ToCString(ctx, argv[0]);
+	JSValue ret;
+
+	(void) priv;
+	if (type == NULL) {
+		return JS_EXCEPTION;
+	}
+	/* "probably" is only for a type that names its codecs; a bare
+	 * container ("audio/mpeg", "video/x-matroska") is "maybe", as the
+	 * spec and Firefox have it. */
+	if (!nsk_media_can_play(type)) {
+		ret = JS_NewStringLen(ctx, "", 0);
+	} else {
+		ret = JS_NewString(ctx, strstr(type, "codecs") != NULL ?
+				   "probably" : "maybe");
+	}
+	JS_FreeCString(ctx, type);
+	return ret;
+%}
+
+/* ---- ready state ------------------------------------------------------- */
+
+getter HTMLMediaElement::readyState()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	/* A MediaSource goes up and down with what is buffered at the
+	 * playhead; a file is all or nothing (image/video.c). */
+	unsigned rs = c != NULL ? nsvideo_ready_state(c) :
+		      NSK_MEDIA_HAVE_NOTHING;
+
+	nsk_media_trace("get readyState", node, rs);
+	return JS_NewUint32(ctx, rs);
+%}
+
+getter HTMLMediaElement::seeking()
+%{
+	struct content *c = nsk_media_content(((node_private_t *)priv)->node);
+
+	return JS_NewBool(ctx, c != NULL && nsvideo_is_seeking(c));
+%}
+
+/* ---- playback state ---------------------------------------------------- */
+
+getter HTMLMediaElement::currentTime()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+
+	if (c != NULL) {
+		double p = nsvideo_get_position(c);
+
+		nsk_media_trace("get currentTime", node, p);
+		return JS_NewFloat64(ctx, p);
+	}
+	nsk_media_trace("get currentTime (no decoder)", node, 0);
+	/* No decoder: the property still reads back what the page set. */
+	return JS_NewFloat64(ctx, priv->current_time);
+%}
+
+setter HTMLMediaElement::currentTime()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	double t;
+
+	if (nsk_media_num(ctx, val, &t) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_media_trace("set currentTime", node, t);
+	priv->current_time = t;
+	if (c != NULL) {
+		fire_generic_dom_event(corestring_dom_seeking, node,
+				       false, false);
+		nsvideo_set_position(c, t);
+		/* A MediaSource seek is over when the page has appended the
+		 * frames it lands on; image/video.c fires `seeked` then. */
+		if (nsvideo_is_mse(c) == false) {
+			nsk_media_queue_seeked(node);
+		}
+	}
+	return JS_UNDEFINED;
+%}
+
+method HTMLMediaElement::fastSeek()
+%{
+	double t;
+
+	if (nsk_media_num(ctx, argv[0], &t) < 0) {
+		return JS_EXCEPTION;
+	}
+	priv->current_time = t;
+	return JS_UNDEFINED;
+%}
+
+/* NaN is what the spec gives a media element whose duration is not known,
+ * which is still the answer for one with no decoder -- or with a container
+ * that does not carry a duration. */
+getter HTMLMediaElement::duration()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	double d = c != NULL ? nsvideo_get_duration(c) : 0.0;
+
+	nsk_media_trace("get duration", node, d);
+	return JS_NewFloat64(ctx, d > 0.0 ? d : NAN);
+%}
+
+/* An invalid Date, per the spec's "unknown" case. */
+method HTMLMediaElement::getStartDate()
+%{
+	(void) priv;
+	return JS_NewDate(ctx, NAN);
+%}
+
+getter HTMLMediaElement::paused()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	bool paused = c == NULL || nsvideo_is_playing(c) == false;
+
+	nsk_media_trace("get paused", node, paused ? 1 : 0);
+	return JS_NewBool(ctx, paused);
+%}
+
+getter HTMLMediaElement::ended()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	bool ended = c != NULL && nsvideo_has_ended(c);
+
+	nsk_media_trace("get ended", node, ended ? 1 : 0);
+	return JS_NewBool(ctx, ended);
+%}
+
+getter HTMLMediaElement::defaultPlaybackRate()
+%{
+	return JS_NewFloat64(ctx, priv->default_rate);
+%}
+
+setter HTMLMediaElement::defaultPlaybackRate()
+%{
+	return nsk_media_num(ctx, val, &priv->default_rate) < 0 ?
+		JS_EXCEPTION : JS_UNDEFINED;
+%}
+
+getter HTMLMediaElement::playbackRate()
+%{
+	return JS_NewFloat64(ctx, priv->rate);
+%}
+
+setter HTMLMediaElement::playbackRate()
+%{
+	return nsk_media_num(ctx, val, &priv->rate) < 0 ?
+		JS_EXCEPTION : JS_UNDEFINED;
+%}
+
+getter HTMLMediaElement::played()
+%{
+	(void) priv;
+	return nsk_media_timeranges(ctx, 0.0, 0.0);
+%}
+
+getter HTMLMediaElement::seekable()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	double d = c != NULL ? nsvideo_get_duration(c) : 0.0;
+
+	nsk_media_trace("get seekable.end", node, d);
+	return nsk_media_timeranges(ctx, 0.0, d);
+%}
+
+getter HTMLMediaElement::ended()
+%{
+	return JS_NewBool(ctx, false);
+%}
+
+getter HTMLMediaElement::autoplay()
+%{
+	return nsk_media_bool_attr(ctx, ((node_private_t *)priv)->node,
+				 corestring_dom_autoplay);
+%}
+
+setter HTMLMediaElement::autoplay()
+%{
+	return nsk_media_set_bool_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_autoplay, val);
+%}
+
+getter HTMLMediaElement::loop()
+%{
+	return nsk_media_bool_attr(ctx, ((node_private_t *)priv)->node,
+				 corestring_dom_loop);
+%}
+
+setter HTMLMediaElement::loop()
+%{
+	return nsk_media_set_bool_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_loop, val);
+%}
+
+/*
+ * play() returns a promise: resolved once playback is running, rejected with
+ * NotSupportedError when the element has no decoder.
+ *
+ * The IDL in WebIDL/html.idl still says `void play()`, which is the 2016
+ * spelling; every engine has returned a promise since, and the modern idiom
+ * -- `el.play().catch(...)`, or `.then()` to reveal a control bar -- is a
+ * TypeError on undefined without it. The rejection is the branch pages use to
+ * hide the player and leave the poster up, so it has to stay reachable.
+ */
+method HTMLMediaElement::play()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+	JSValue funcs[2], p, err;
+	char b[96];
+
+	snprintf(b, sizeof b, "MEDIAJS play node=%p content=%p boxless=%d\n",
+		 (void *) node, (void *) c, (int) nsk_media_boxless(node));
+	nsk_log(b);
+
+	if (c != NULL) {
+		nsvideo_play(c);
+		p = nsk_media_resolved(ctx);
+		fire_generic_dom_event(corestring_dom_play, node,
+				       false, false);
+		return p;
+	}
+
+	/* No decoder yet, but a resource on its way -- or one this call can
+	 * send for. `new Audio(url).play()` is the whole of how a page plays
+	 * a sound, and the element in it never has a box: the binding fetches,
+	 * and image/video.c honours the mark left here when the bytes land.
+	 * The promise resolves now rather than then; a page that waits on it
+	 * to reveal its controls is not kept waiting for the network. */
+	if (nsk_media_ensure_fetch(node)) {
+		nsk_media_set_play_pending(node);
+		p = nsk_media_resolved(ctx);
+		fire_generic_dom_event(corestring_dom_play, node,
+				       false, false);
+		return p;
+	}
+
+	nsk_media_fail(ctx, priv, node);
+
+	/* rejected with NotSupportedError, as a browser does for an
+	 * unplayable source: the branch pages use to leave the poster up */
+	p = JS_NewPromiseCapability(ctx, funcs);
+	if (JS_IsException(p)) {
+		return p;
+	}
+	nsq_throw_dom_named(ctx, "NotSupportedError",
+			    "The element has no supported sources.");
+	err = JS_GetException(ctx);
+	JS_FreeValue(ctx, JS_Call(ctx, funcs[1], JS_UNDEFINED, 1,
+				  (JSValueConst *)&err));
+	JS_FreeValue(ctx, err);
+	JS_FreeValue(ctx, funcs[0]);
+	JS_FreeValue(ctx, funcs[1]);
+	return p;
+%}
+
+/* With no decoder there is nothing to pause, and the spec makes pause() a
+ * no-op with no event in exactly that case. */
+method HTMLMediaElement::pause()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content *c = nsk_media_content(node);
+
+	{ char b[96];
+	  snprintf(b, sizeof b, "MEDIAJS pause node=%p content=%p playing=%d\n",
+		   (void *) node, (void *) c,
+		   (int) (c != NULL && nsvideo_is_playing(c)));
+	  nsk_log(b); }
+
+	if (c != NULL && nsvideo_is_playing(c)) {
+		nsvideo_pause(c);
+		fire_generic_dom_event(corestring_dom_pause, node,
+				       false, false);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* ---- media controller -------------------------------------------------- */
+
+getter HTMLMediaElement::mediaGroup()
+%{
+	return nsk_media_str_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_mediagroup);
+%}
+
+setter HTMLMediaElement::mediaGroup()
+%{
+	return nsk_media_set_str_attr(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_mediagroup, val);
+%}
+
+getter HTMLMediaElement::controller()
+%{
+	return JS_NULL;
+%}
+
+/* ---- controls ---------------------------------------------------------- */
+
+getter HTMLMediaElement::controls()
+%{
+	return nsk_media_bool_attr(ctx, ((node_private_t *)priv)->node,
+				 corestring_dom_controls);
+%}
+
+setter HTMLMediaElement::controls()
+%{
+	return nsk_media_set_bool_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_controls, val);
+%}
+
+getter HTMLMediaElement::volume()
+%{
+	return JS_NewFloat64(ctx, priv->volume);
+%}
+
+/* Out of range is an IndexSizeError even on a silent element: the check is
+ * the spec's, and a page that relies on catching it should still catch it. */
+setter HTMLMediaElement::volume()
+%{
+	double v;
+
+	if (nsk_media_num(ctx, val, &v) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (!(v >= 0.0 && v <= 1.0)) {
+		return nsk_media_throw_index_size(ctx,
+				"volume must be in [0, 1]");
+	}
+	nsk_media_trace("set volume", ((node_private_t *)priv)->node, v);
+	priv->volume = v;
+	return JS_UNDEFINED;
+%}
+
+/* `muted` is element state, not a reflection: the content attribute of that
+ * name is what defaultMuted reflects. Getting the two the wrong way round is
+ * the standard mistake, and it shows up as a mute button that will not stay
+ * pressed across a reload. */
+getter HTMLMediaElement::muted()
+%{
+	bool present = false;
+
+	if (priv->muted_set) {
+		return JS_NewBool(ctx, priv->muted);
+	}
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node, corestring_dom_muted,
+				  &present);
+	return JS_NewBool(ctx, present);
+%}
+
+setter HTMLMediaElement::muted()
+%{
+	priv->muted = JS_ToBool(ctx, val) == 1;
+	priv->muted_set = true;
+	nsk_media_trace("set muted", ((node_private_t *)priv)->node, priv->muted ? 1 : 0);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMediaElement::defaultMuted()
+%{
+	return nsk_media_bool_attr(ctx, ((node_private_t *)priv)->node,
+				 corestring_dom_muted);
+%}
+
+setter HTMLMediaElement::defaultMuted()
+%{
+	return nsk_media_set_bool_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_muted, val);
+%}
+
+/* ---- the track lists -----------------------------------------------------
+ *
+ * No demuxer here exposes tracks, so all three lists are empty -- but they
+ * must EXIST: a player module reads `video.textTracks.length` while wiring
+ * its subtitle menu, and undefined there throws its whole setup away.  The
+ * lists carry the on* fields as plain data so assignment does not throw.
+ */
+
+getter HTMLMediaElement::audioTracks()
+%{
+	(void) priv;
+	return nsk_empty_track_list(ctx, NSQ_CLASS_AUDIO_TRACK_LIST, false);
+%}
+
+getter HTMLMediaElement::videoTracks()
+%{
+	(void) priv;
+	return nsk_empty_track_list(ctx, NSQ_CLASS_VIDEO_TRACK_LIST, true);
+%}
+
+getter HTMLMediaElement::textTracks()
+%{
+	(void) priv;
+	return nsk_empty_track_list(ctx, NSQ_CLASS_TEXT_TRACK_LIST, false);
+%}
+
+/* addTextTrack must return the track it made; a dead object with the right
+ * fields lets a caller that adds cues into it proceed (they simply never
+ * render, as with a disabled track). */
+method HTMLMediaElement::addTextTrack()
+%{
+	JSValue t;
+
+	(void) priv;
+	t = nsk_media_branded(ctx, NSQ_CLASS_TEXT_TRACK);
+	if (JS_IsException(t)) {
+		return t;
+	}
+	/* Every TextTrack member as an own property: the prototype's stubs
+	 * would be worse than a gap -- `track.addCue` a function that
+	 * silently does nothing rather than an undefined a caller tests. */
+	nsk_media_own(ctx, t, "kind", JS_DupValue(ctx, argv[0]));
+	/* The spec starts an added track "hidden" -- cues are active,
+	 * nothing is rendered -- and that is what Chrome answers. */
+	nsk_media_own(ctx, t, "mode", JS_NewString(ctx, "hidden"));
+	nsk_media_own(ctx, t, "cues", nsk_empty_cue_list(ctx));
+	nsk_media_own(ctx, t, "activeCues", nsk_empty_cue_list(ctx));
+	nsk_media_own(ctx, t, "id", JS_NewStringLen(ctx, "", 0));
+	nsk_media_own(ctx, t, "label", JS_IsString(argv[1]) ?
+		      JS_DupValue(ctx, argv[1]) : JS_NewStringLen(ctx, "", 0));
+	nsk_media_own(ctx, t, "language", JS_IsString(argv[2]) ?
+		      JS_DupValue(ctx, argv[2]) : JS_NewStringLen(ctx, "", 0));
+	nsk_media_own(ctx, t, "addCue",
+		      JS_NewCFunction(ctx, nsk_track_nop, "addCue", 1));
+	nsk_media_own(ctx, t, "removeCue",
+		      JS_NewCFunction(ctx, nsk_track_nop, "removeCue", 1));
+	nsk_media_own(ctx, t, "oncuechange", JS_NULL);
+	return t;
+%}
+
+/* MediaController was withdrawn from the platform. */
+setter HTMLMediaElement::controller()
+%{
+	return JS_UNDEFINED;
+%}

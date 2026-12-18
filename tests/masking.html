@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>masking: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.grid { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.tile { width: 120px; height: 120px; background: linear-gradient(135deg, #2a7fff, #ff5722);
+	color: #fff; font-weight: bold; display: flex; align-items: center;
+	justify-content: center; text-align: center; }
+/* Each tile below is drawn through one masking feature. What the eye
+   should see is in the tile's own text. */
+#circle { clip-path: circle(45% at 50% 50%); }
+#inset { clip-path: inset(10px 20px round 16px); }
+#polygon { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+#ellipse { clip-path: ellipse(60px 40px at center); }
+#path { clip-path: path("M60 0 L120 120 L0 120 Z"); }
+#gradmask { mask-image: linear-gradient(to right, black, transparent); }
+#radmask { mask-image: radial-gradient(circle, black 40%, transparent 70%); }
+#lummask { mask-image: linear-gradient(to bottom, white, black); mask-mode: luminance; }
+#twomask { mask-image: linear-gradient(to right, black 50%, transparent 50%),
+		       linear-gradient(to bottom, black 50%, transparent 50%);
+	   mask-composite: intersect; }
+#sizedmask { mask-image: radial-gradient(circle, black 45%, transparent 50%);
+	     mask-size: 40px 40px; mask-repeat: repeat; }
+#boxclip { clip-path: content-box; padding: 20px; }
+</style>
+</head>
+<body>
+
+<h1>CSS Masking 1: clip-path and mask-*</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div class="grid">
+<div class="tile" id="circle">circle</div>
+<div class="tile" id="inset">inset,<br>rounded</div>
+<div class="tile" id="polygon">triangle</div>
+<div class="tile" id="ellipse">ellipse</div>
+<div class="tile" id="path">path()<br>triangle</div>
+<div class="tile" id="gradmask">fades<br>to the right</div>
+<div class="tile" id="radmask">soft<br>disc</div>
+<div class="tile" id="lummask">luminance:<br>fades down</div>
+<div class="tile" id="twomask">top-left<br>quarter only</div>
+<div class="tile" id="sizedmask">dot<br>pattern</div>
+<div class="tile" id="boxclip">content-box<br>only</div>
+</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function supports(decl, want) {
+	check("CSS.supports(" + decl + ")", CSS.supports(decl),
+		want === undefined ? true : want);
+}
+
+window.onload = function () {
+	supports("clip-path: circle(50%)");
+	supports("clip-path: inset(10px round 5px)");
+	supports("clip-path: polygon(evenodd, 0 0, 100% 0, 50% 100%)");
+	supports("clip-path: path('M0 0h10v10z')");
+	supports("clip-path: ellipse(closest-side farthest-side at 30% 40%)");
+	supports("clip-path: margin-box");
+	supports("clip-path: circle() border-box");
+	supports("clip-path: url(#c)");
+	supports("clip-path: url(#c) border-box", false);
+	supports("mask-image: linear-gradient(black 0%, transparent 100%)");
+	supports("mask-image: url(a.png), url(b.png)");
+	supports("mask-mode: alpha");
+	supports("mask-mode: luminance, match-source");
+	supports("mask-repeat: no-repeat, repeat-x");
+	supports("mask-position: top left, 10px 20%");
+	supports("mask-clip: no-clip");
+	supports("mask-clip: fill-box, stroke-box");
+	supports("mask-origin: view-box");
+	supports("mask-origin: no-clip", false);
+	supports("mask-size: cover, 10px auto");
+	supports("mask-composite: add, subtract, intersect, exclude");
+	supports("mask: url(m.svg) left / 16px repeat-y, url(c.svg) right / 16px repeat-y");
+	supports("mask: top");
+	supports("mask: none");
+	supports("mask: url(a.png) luminance exclude no-clip");
+
+	var cs = getComputedStyle(document.getElementById("circle"));
+	check("getComputedStyle clip-path is not empty",
+		cs.clipPath !== "" && cs.clipPath !== undefined, true);
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total +
+		" (the tiles below are the visual check)";
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "masking: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

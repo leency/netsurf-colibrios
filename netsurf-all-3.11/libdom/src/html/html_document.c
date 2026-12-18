@@ -67,10 +67,13 @@
 #include "html/html_iframe_element.h"
 #include "html/html_isindex_element.h"
 
+#include <dom/dom.h>
+
 #include "core/attr.h"
 #include "core/string.h"
 #include "utils/namespace.h"
 #include "utils/utils.h"
+#include "utils/validate.h"
 
 static const struct dom_html_document_vtable html_document_vtable = {
 	{
@@ -197,17 +200,36 @@ bool _dom_html_document_finalise(dom_html_document *doc)
 {
 	int sidx;
 	
-	if (doc->cookie != NULL)
+	/* NULL as they go. This finalise can run more than once on the same
+	 * document: it returns false when _dom_document_finalise() finds
+	 * nodes still pending, the document stays allocated, and the next
+	 * destroy starts again from the top. Leaving the pointers behind made
+	 * that second pass unref five freed strings -- and, when the second
+	 * entry arrived while the first was still inside the loops below, the
+	 * memoised table too. The arrays already null themselves; these did
+	 * not. */
+	if (doc->cookie != NULL) {
 		dom_string_unref(doc->cookie);
-	if (doc->url != NULL)
+		doc->cookie = NULL;
+	}
+	if (doc->url != NULL) {
 		dom_string_unref(doc->url);
-	if (doc->domain != NULL)
+		doc->url = NULL;
+	}
+	if (doc->domain != NULL) {
 		dom_string_unref(doc->domain);
-	if (doc->referrer != NULL)
+		doc->domain = NULL;
+	}
+	if (doc->referrer != NULL) {
 		dom_string_unref(doc->referrer);
-	if (doc->title != NULL)
+		doc->referrer = NULL;
+	}
+	if (doc->title != NULL) {
 		dom_string_unref(doc->title);
-	
+		doc->title = NULL;
+	}
+
+
 	if (doc->memoised != NULL) {
 		for(sidx = 0; sidx < hds_COUNT; ++sidx) {
 			if (doc->memoised[sidx] != NULL) {
@@ -236,8 +258,22 @@ void _dom_html_document_destroy(dom_node_internal *node)
 {
 	dom_html_document *doc = (dom_html_document *) node;
 
-	if (_dom_html_document_finalise(doc) == true)
+	/* The same re-entrancy guard as _dom_document_destroy(), and for the
+	 * same reason: destroying a node can come back here through the
+	 * pending list while this teardown is still walking the document.
+	 * An HTMLDocument never reaches _dom_document_destroy() -- its vtable
+	 * points here -- so the flag has to be taken on both roads. */
+	if (doc->base.in_destroy)
+		return;
+
+	doc->base.in_destroy = true;
+
+	if (_dom_html_document_finalise(doc) == true) {
 		free(doc);
+		return;
+	}
+
+	doc->base.in_destroy = false;
 }
 
 dom_exception _dom_html_document_copy(dom_node_internal *old,
@@ -524,13 +560,22 @@ static inline dom_html_element_type _dom_html_document_get_element_type(
 
 /* Overloaded methods inherited from super class */
 
-/** Internal method to support both kinds of create method */
+/** Internal method to support both kinds of create method
+ *
+ * preserve_case is set for foreign-namespace elements: they keep the
+ * author's spelling in tagName/nodeName and get no HTML element type
+ * detection, but they are still built as dom_html_element instances.
+ * Every element in an HTML document MUST be one: the JS binding layer
+ * calls html-element vtable methods (get_tag_type) on any element it
+ * wraps, and a core dom_element's shorter vtable turns that call into a
+ * jump through garbage. */
 static dom_exception
 _dom_html_document_create_element_internal(
 		dom_html_document *html,
 		dom_string *in_tag_name,
 		dom_string *namespace,
 		dom_string *prefix,
+		bool preserve_case,
 		dom_html_element **result)
 {
 	dom_exception exc;
@@ -540,11 +585,17 @@ _dom_html_document_create_element_internal(
 	if (dom_string_length(in_tag_name) == 0)
 		return DOM_INVALID_CHARACTER_ERR;
 
-	exc = dom_string_toupper(in_tag_name, true, &params.name);
-	if (exc != DOM_NO_ERR)
-		return exc;
+	if (preserve_case) {
+		params.name = dom_string_ref(in_tag_name);
+		params.type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	} else {
+		exc = dom_string_toupper(in_tag_name, true, &params.name);
+		if (exc != DOM_NO_ERR)
+			return exc;
 
-	params.type = _dom_html_document_get_element_type(html, params.name);
+		params.type = _dom_html_document_get_element_type(html,
+				params.name);
+	}
 	params.doc = html;
 	params.namespace = namespace;
 	params.prefix = prefix;
@@ -858,7 +909,7 @@ dom_exception _dom_html_document_create_element(dom_document *doc,
 	dom_html_document *html = (dom_html_document *) doc;
 
 	return _dom_html_document_create_element_internal(html,
-			tag_name, NULL, NULL,
+			tag_name, NULL, NULL, false,
 			(dom_html_element **)result);
 }
 
@@ -870,6 +921,26 @@ dom_exception _dom_html_document_create_element_ns(dom_document *doc,
 	dom_string *prefix, *localname;
 	dom_exception err;
 
+	/* Elements in the HTML namespace (and legacy null-namespace
+	 * creations) keep the historical name uppercasing and element type
+	 * detection; foreign-namespace elements preserve the author's case
+	 * and stay generic. Both remain dom_html_element underneath -- see
+	 * the note on _dom_html_document_create_element_internal().
+	 *
+	 * The comparison is against the literal URI: dom_namespaces[] is
+	 * initialised lazily and the parser reaches this point before
+	 * anything has initialised it. */
+	bool foreign_ns;
+	{
+		static const char html_ns[] = "http://www.w3.org/1999/xhtml";
+
+		foreign_ns = (namespace != NULL &&
+			      (dom_string_byte_length(namespace) !=
+					sizeof(html_ns) - 1 ||
+			       memcmp(dom_string_data(namespace), html_ns,
+				      sizeof(html_ns) - 1) != 0));
+	}
+
 	/* Divide QName into prefix/localname pair */
 	err = _dom_namespace_split_qname(qname, &prefix, &localname);
 	if (err != DOM_NO_ERR) {
@@ -878,7 +949,8 @@ dom_exception _dom_html_document_create_element_ns(dom_document *doc,
 
 	/* Attempt to create element */
 	err = _dom_html_document_create_element_internal(html, localname,
-			namespace, prefix, (dom_html_element **)result);
+			namespace, prefix, foreign_ns,
+			(dom_html_element **)result);
 
 	/* Tidy up */
 	dom_string_unref(localname);
@@ -1106,52 +1178,44 @@ dom_exception _dom_html_document_get_body(dom_html_document *doc,
 {
 	dom_exception exc = DOM_NO_ERR;
 
+	/* A document with neither <body> nor <frameset> used to return
+	 * DOM_NO_ERR without touching *body, and both in-tree callers read
+	 * it: js_fire_event() went on to dispatch load at whatever the stack
+	 * held -- notebookcheck's body-less anti-adblock iframe put a stale
+	 * return address there and crashed on its "vtable". */
+	*body = NULL;
+
 	if (doc->body != NULL) {
 		*body = doc->body;
 	} else {
-		dom_element *node;
-		dom_nodelist *nodes;
-		uint32_t len;
+		/* HTML: "the first of the html element's children that is
+		 * either a body element or a frameset element". This was a
+		 * getElementsByTagName("body") and, failing that, one for
+		 * "frameset": two walks of the whole tree, the length of each
+		 * list counted out in full, for every document.body a page
+		 * read -- and the browser's own style code reads it too. */
+		dom_element *root = NULL;
+		dom_node_internal *n;
 
-		exc = dom_document_get_elements_by_tag_name(doc,
-				doc->elements[DOM_HTML_ELEMENT_TYPE_BODY],
-				&nodes);
-		if (exc != DOM_NO_ERR) {
+		exc = dom_document_get_document_element(doc, &root);
+		if (exc != DOM_NO_ERR || root == NULL) {
 			return exc;
 		}
 
-		exc = dom_nodelist_get_length(nodes, &len);
-		if (exc != DOM_NO_ERR) {
-			dom_nodelist_unref(nodes);
-			return exc;
-		}
-
-		if (len == 0) {
-			dom_nodelist_unref(nodes);
-			exc = dom_document_get_elements_by_tag_name(doc,
-					doc->elements[DOM_HTML_ELEMENT_TYPE_FRAMESET],
-					&nodes);
-			if (exc != DOM_NO_ERR) {
-				return exc;
-			}
-			exc = dom_nodelist_get_length(nodes, &len);
-			if (exc != DOM_NO_ERR) {
-				dom_nodelist_unref(nodes);
-				return exc;
-			}
-			if(len == 0) {
-				dom_nodelist_unref(nodes);
-				return DOM_NO_ERR;
+		for (n = ((dom_node_internal *)root)->first_child; n != NULL;
+				n = n->next) {
+			if (n->type == DOM_ELEMENT_NODE &&
+			    (dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_BODY]) ||
+			     dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_FRAMESET]))) {
+				/* referenced, as dom_nodelist_item() did */
+				dom_node_ref(n);
+				*body = (dom_html_element *)n;
+				break;
 			}
 		}
-
-		exc = dom_nodelist_item(nodes, 0, (void *) &node);
-		dom_nodelist_unref(nodes);
-		if (exc != DOM_NO_ERR) {
-			return exc;
-		}
-
-		*body = (dom_html_element *)node;
+		dom_node_unref(root);
 	}
 
 	return exc;
@@ -1291,6 +1355,97 @@ dom_exception _dom_html_document_get_links(dom_html_document *doc,
 			links_callback, doc, col);
 	dom_node_unref(root);
 	return err;
+}
+
+/* Document-rooted collections for the embedder's document.forms & co.
+ * Rooted at the document node rather than at documentElement: the
+ * collection then survives the root element being replaced, and can be
+ * made before there is one (a script in <head> reading document.forms). */
+static bool _dom_html_doc_coll_tag(dom_node_internal *node,
+		dom_html_document *doc, dom_html_element_type t)
+{
+	return dom_string_caseless_isequal(node->name, doc->elements[t]);
+}
+
+static bool _dom_html_doc_coll_forms(dom_node_internal *node, void *ctx)
+{
+	return _dom_html_doc_coll_tag(node, ctx, DOM_HTML_ELEMENT_TYPE_FORM);
+}
+
+static bool _dom_html_doc_coll_images(dom_node_internal *node, void *ctx)
+{
+	return _dom_html_doc_coll_tag(node, ctx, DOM_HTML_ELEMENT_TYPE_IMG);
+}
+
+static bool _dom_html_doc_coll_scripts(dom_node_internal *node, void *ctx)
+{
+	return _dom_html_doc_coll_tag(node, ctx, DOM_HTML_ELEMENT_TYPE_SCRIPT);
+}
+
+static bool _dom_html_doc_coll_embeds(dom_node_internal *node, void *ctx)
+{
+	return _dom_html_doc_coll_tag(node, ctx, DOM_HTML_ELEMENT_TYPE_EMBED);
+}
+
+static bool _dom_html_doc_coll_has(dom_node_internal *node,
+		dom_html_document *doc, dom_string *attr)
+{
+	bool has = false;
+
+	return dom_element_has_attribute(node, attr, &has) == DOM_NO_ERR &&
+			has;
+}
+
+static bool _dom_html_doc_coll_links(dom_node_internal *node, void *ctx)
+{
+	dom_html_document *doc = ctx;
+
+	return (_dom_html_doc_coll_tag(node, doc, DOM_HTML_ELEMENT_TYPE_A) ||
+		_dom_html_doc_coll_tag(node, doc,
+				DOM_HTML_ELEMENT_TYPE_AREA)) &&
+		_dom_html_doc_coll_has(node, doc, doc->memoised[hds_href]);
+}
+
+static bool _dom_html_doc_coll_anchors(dom_node_internal *node, void *ctx)
+{
+	dom_html_document *doc = ctx;
+
+	return _dom_html_doc_coll_tag(node, doc, DOM_HTML_ELEMENT_TYPE_A) &&
+		_dom_html_doc_coll_has(node, doc, doc->memoised[hds_name]);
+}
+
+static bool _dom_html_doc_coll_all(dom_node_internal *node, void *ctx)
+{
+	(void) node;
+	(void) ctx;
+	return true;
+}
+
+static bool _dom_html_doc_coll_none(dom_node_internal *node, void *ctx)
+{
+	(void) node;
+	(void) ctx;
+	return false;
+}
+
+dom_exception dom_html_document_get_collection(dom_html_document *doc,
+		dom_html_document_collection which,
+		struct dom_html_collection **col)
+{
+	dom_callback_is_in_collection cb;
+
+	switch (which) {
+	case DOM_HTML_DOCUMENT_FORMS:	cb = _dom_html_doc_coll_forms; break;
+	case DOM_HTML_DOCUMENT_IMAGES:	cb = _dom_html_doc_coll_images; break;
+	case DOM_HTML_DOCUMENT_LINKS:	cb = _dom_html_doc_coll_links; break;
+	case DOM_HTML_DOCUMENT_ANCHORS:	cb = _dom_html_doc_coll_anchors; break;
+	case DOM_HTML_DOCUMENT_SCRIPTS:	cb = _dom_html_doc_coll_scripts; break;
+	case DOM_HTML_DOCUMENT_EMBEDS:	cb = _dom_html_doc_coll_embeds; break;
+	case DOM_HTML_DOCUMENT_ALL:	cb = _dom_html_doc_coll_all; break;
+	default:			cb = _dom_html_doc_coll_none; break;
+	}
+	return _dom_html_collection_create(doc, (dom_node_internal *) doc,
+			cb, doc, col);
 }
 
 static bool __dom_html_document_node_is_form(dom_node_internal *node,

@@ -52,4 +52,20 @@ css_error node_presentational_hint(
  */
 bool nscss_parse_colour(const char *data, css_color *result);
 
+/**
+ * Parser for an SVG `fill`/`stroke` presentation attribute.
+ *
+ * Reads the paint values the cascade can carry -- `none`, `currentColor`,
+ * `transparent`, a hex triple, a named colour and rgb()/rgba(). A paint
+ * server (`url(#grad)`), a custom-property reference or any syntax not
+ * listed leaves the attribute where it is: those have no computed-value
+ * spelling here, so they must stay in the markup for libsvgtiny to read.
+ *
+ * \param data    Attribute value to parse (NUL-terminated)
+ * \param type    Receives a css_fill_e / css_stroke_e value
+ * \param result  Receives the colour, when  type is CSS_FILL_COLOR
+ * @return true if the value was one the cascade can carry
+ */
+bool nscss_parse_svg_paint(const char *data, uint8_t *type, css_color *result);
+
 #endif

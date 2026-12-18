@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>grad alpha repro</title>
+<meta name="ns-sweep" content="visual">
+<style>
+.card { position: relative; width: 360px; height: 220px; margin: 12px; }
+.card img { width: 360px; height: 220px; }
+.ov { position: absolute; left:0; right:0; bottom:0; height: 120px;
+      background: linear-gradient(transparent, black); }
+.plain { width: 300px; height: 90px;
+      background: linear-gradient(to right, rgba(255,0,0,0.6), rgba(0,0,255,0.3)); }
+</style></head>
+<body>
+<h1>alpha gradient over scaled image</h1>
+<div class="card"><img src="netsurf.png" alt="ns"><div class="ov"></div></div>
+<div class="plain">plain translucent gradient</div>
+<div class="card"><img src="favicon.png" alt="fav"><div class="ov"></div></div>
+</body></html>

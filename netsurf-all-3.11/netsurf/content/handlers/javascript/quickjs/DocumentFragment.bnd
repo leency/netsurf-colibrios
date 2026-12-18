@@ -1,0 +1,237 @@
+/* DocumentFragment binding using duktape and libdom
+ *
+ * Copyright 2026 The NetSurf Browser Project
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * DocumentFragment implements ParentNode and NonElementParentNode, and none
+ * of it was implemented here -- so `frag.querySelector(...)` returned
+ * undefined on the one object templating code spends all its time in:
+ * build a fragment, fill it, find the placeholder inside it, then insert.
+ * That whole shape failed at step three.
+ *
+ * prepend() is worse than merely missing.  The polyfill installs its own
+ * append/prepend/replaceChildren only where the prototype does not already
+ * have a function of that name, and the generated no-op stub IS a function
+ * -- so the stub won the check and the polyfill stood aside.  Implementing
+ * it here is the fix; leaving it out would have needed the polyfill's guard
+ * relaxed instead.
+ */
+
+class DocumentFragment {
+	private JSValue children;
+};
+
+prologue DocumentFragment()
+%{
+#include <string.h>
+
+#include "utils/corestrings.h"
+
+/**
+ * Depth-first search for an element with the given id.
+ *
+ * \return a new reference to the element, or NULL
+ */
+static dom_node *nsk_frag_by_id(dom_node *parent, const char *want,
+		size_t want_len)
+{
+	dom_node *child = NULL;
+
+	if (dom_node_get_first_child(parent, &child) != DOM_NO_ERR) {
+		return NULL;
+	}
+
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+		dom_string *id = NULL;
+		bool hit = false;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			dom_node *found;
+
+			if (dom_element_get_attribute((dom_element *)child,
+					corestring_dom_id, &id) == DOM_NO_ERR &&
+			    id != NULL) {
+				hit = dom_string_byte_length(id) == want_len &&
+					memcmp(dom_string_data(id), want,
+					       want_len) == 0;
+				dom_string_unref(id);
+			}
+			if (hit) {
+				return child;	/* reference passed on */
+			}
+
+			found = nsk_frag_by_id(child, want, want_len);
+			if (found != NULL) {
+				dom_node_unref(child);
+				return found;
+			}
+		}
+
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+
+	return NULL;
+}
+%}
+
+/* Element children, as a plain array -- the same shape and the same
+ * not-live caveat as Element::children (see Element.bnd). */
+getter DocumentFragment::children()
+%{
+	struct dom_html_collection *coll = NULL;
+	JSValue list;
+
+	if (JS_IsObject(priv->children)) {
+		return JS_DupValue(ctx, priv->children);
+	}
+	if (dom_html_collection_create_children(priv->parent.node, &coll) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	list = nsk_collection(ctx, coll);
+	if (!JS_IsException(list)) {
+		priv->children = JS_DupValue(ctx, list);
+	}
+	return list;
+%}
+
+getter DocumentFragment::childElementCount()
+%{
+	dom_node *child = NULL;
+	uint32_t count = 0;
+
+	if (dom_node_get_first_child(((node_private_t *)priv)->node, &child) != DOM_NO_ERR) {
+		child = NULL;
+	}
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			count++;
+		}
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+	return JS_NewUint32(ctx, count);
+%}
+
+getter DocumentFragment::firstElementChild()
+%{
+	dom_node *child = NULL;
+
+	if (dom_node_get_first_child(((node_private_t *)priv)->node, &child) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			return nsq_node_take(ctx, child);
+		}
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+	return JS_NULL;
+%}
+
+getter DocumentFragment::lastElementChild()
+%{
+	dom_node *child = NULL;
+
+	if (dom_node_get_last_child(((node_private_t *)priv)->node, &child) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			return nsq_node_take(ctx, child);
+		}
+		if (dom_node_get_previous_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+	return JS_NULL;
+%}
+
+method DocumentFragment::querySelector()
+%{
+	size_t len;
+	const char *sel = JS_ToCStringLen(ctx, &len, argv[0]);
+	JSValue ret;
+
+	if (sel == NULL) {
+		return JS_EXCEPTION;
+	}
+	ret = nsk_query_selector(ctx, ((node_private_t *)priv)->node, sel, len, true);
+	JS_FreeCString(ctx, sel);
+	return ret;
+%}
+
+method DocumentFragment::querySelectorAll()
+%{
+	size_t len;
+	const char *sel = JS_ToCStringLen(ctx, &len, argv[0]);
+	JSValue ret;
+
+	if (sel == NULL) {
+		return JS_EXCEPTION;
+	}
+	ret = nsk_query_selector(ctx, ((node_private_t *)priv)->node, sel, len, false);
+	JS_FreeCString(ctx, sel);
+	return ret;
+%}
+
+method DocumentFragment::append()
+%{
+	return nsk_parent_node_insert(ctx, ((node_private_t *)priv)->node,
+				      false, argc, argv);
+%}
+
+method DocumentFragment::prepend()
+%{
+	return nsk_parent_node_insert(ctx, ((node_private_t *)priv)->node,
+				      true, argc, argv);
+%}
+
+/* getElementById() on a fragment cannot go through libdom's document-wide id
+ * lookup, which only knows about nodes in the document tree -- and a
+ * fragment's contents are by definition not in it.  A walk is what is left,
+ * and it is what the fragment is small enough to afford. */
+method DocumentFragment::getElementById()
+%{
+	size_t want_len;
+	const char *want = JS_ToCStringLen(ctx, &want_len, argv[0]);
+	dom_node *found;
+
+	if (want == NULL) {
+		return JS_EXCEPTION;
+	}
+	found = nsk_frag_by_id(((node_private_t *)priv)->node, want, want_len);
+	JS_FreeCString(ctx, want);
+	return nsq_node_take(ctx, found);
+%}

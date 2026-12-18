@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>structural pseudo-classes in querySelectorAll</title>
+<style>
+body { font: 14px monospace; }
+#box > .it { display:inline-block; width:24px; height:24px; background:#ccc;
+             margin:1px; text-align:center; }
+#box > .it:nth-child(n+5) { background:#f88; }
+.pass { color:#070; } .fail { color:#c00; font-weight:bold; }
+</style>
+</head><body>
+<h1>:nth-child &amp; friends via querySelectorAll</h1>
+<!-- 8 .it divs, then a <p> and a <span> so :nth-of-type has something to say -->
+<div id="box"><div class="it">1</div><div class="it">2</div><div class="it">3</div><div class="it">4</div><div class="it">5</div><div class="it">6</div><div class="it">7</div><div class="it">8</div></div>
+<div id="mix"><p class="m">p1</p><span class="m">s1</span><p class="m">p2</p><span class="m">s2</span><p class="m">p3</p></div>
+<div id="hollow"><div id="e1"></div><div id="e2"> </div><div id="e3"><!--c--></div></div>
+<pre id="out">running...</pre>
+<script>
+(function () {
+  var box = document.getElementById('box');
+  var mix = document.getElementById('mix');
+  var hollow = document.getElementById('hollow');
+  var lines = [], fails = 0;
+
+  function texts(list) {
+    return Array.prototype.map.call(list, function (e) {
+      return e.textContent.trim() || e.id || e.tagName;
+    }).join(',');
+  }
+  function check(name, sel, root, want) {
+    var got;
+    try { got = texts(root.querySelectorAll(sel)); }
+    catch (e) { got = 'THREW ' + e; }
+    var ok = got === want;
+    if (!ok) fails++;
+    lines.push((ok ? 'PASS ' : 'FAIL ') + name + '  [' + sel + '] -> "' +
+               got + '"' + (ok ? '' : '  want "' + want + '"'));
+  }
+  function checkv(name, got, want) {
+    var ok = String(got) === String(want);
+    if (!ok) fails++;
+    lines.push((ok ? 'PASS ' : 'FAIL ') + name + ' -> ' + got +
+               (ok ? '' : '  want ' + want));
+  }
+
+  check('nth-child n+5',   '.it:nth-child(n+5)',   box, '5,6,7,8');
+  check('nth-child 1n+5',  '.it:nth-child(1n+5)',  box, '5,6,7,8');
+  check('nth-child 3',     '.it:nth-child(3)',     box, '3');
+  check('nth-child 2n',    '.it:nth-child(2n)',    box, '2,4,6,8');
+  check('nth-child 2n+1',  '.it:nth-child(2n+1)',  box, '1,3,5,7');
+  check('nth-child odd',   '.it:nth-child(odd)',   box, '1,3,5,7');
+  check('nth-child even',  '.it:nth-child(even)',  box, '2,4,6,8');
+  check('nth-child -n+3',  '.it:nth-child(-n+3)',  box, '1,2,3');
+  check('nth-child spaced','.it:nth-child( 2n + 1 )', box, '1,3,5,7');
+  check('nth-last-child 2','.it:nth-last-child(2)', box, '7');
+  check('nth-last-child n+6', '.it:nth-last-child(n+6)', box, '1,2,3');
+  check('first-child',     '.it:first-child',      box, '1');
+  check('last-child',      '.it:last-child',       box, '8');
+  check('only-child',      '.it:only-child',       box, '');
+  check('compound',        'div.it:nth-child(2n):not(.gone)', box,
+        '2,4,6,8');
+
+  check('nth-of-type 2',   'p:nth-of-type(2)',     mix, 'p2');
+  check('nth-of-type n+2', 'span:nth-of-type(n+2)', mix, 's2');
+  check('first-of-type',   'span:first-of-type',   mix, 's1');
+  check('last-of-type',    'p:last-of-type',       mix, 'p3');
+  check('nth-last-of-type 1', 'p:nth-last-of-type(1)', mix, 'p3');
+
+  check('empty',           'div:empty',            hollow, 'e1,e3');
+
+  checkv('matches(it5, :nth-child(n+5))',
+         box.children[4].matches('.it:nth-child(n+5)'), true);
+  checkv('matches(it4, :nth-child(n+5))',
+         box.children[3].matches('.it:nth-child(n+5)'), false);
+  checkv('closest',
+         box.children[5].closest('div:nth-child(n+5)') === box.children[5],
+         true);
+  checkv('document.qsa scoped',
+         document.querySelectorAll('#box > .it:nth-child(n+7)').length, 2);
+  checkv(':root', document.querySelectorAll(':root').length, 1);
+
+  /* An unparsable An+B must match nothing rather than everything. */
+  checkv('garbage matches nothing',
+         box.querySelectorAll('.it:nth-child(bogus)').length, 0);
+
+  /* The cnn.com header-fit shape: hide the tail, remeasure, repeat. */
+  (function () {
+    var n = box.childElementCount, hidden = 0, m = 1;
+    while (m <= n) {
+      var got = box.querySelectorAll('.it:nth-child(n+' + (n - m) + ')');
+      hidden = got.length;
+      if (hidden > 0) break;
+      m++;
+    }
+    checkv('cnn header idiom hides something', hidden > 0, true);
+  })();
+
+  lines.unshift(fails === 0 ? 'ALL PASS' : (fails + ' FAILURES'));
+  document.getElementById('out').textContent = lines.join('\n');
+  document.getElementById('out').className = fails === 0 ? 'pass' : 'fail';
+  for (var i = 0; i < lines.length; i++) console.log('NTHSEL ' + lines[i]);
+})();
+</script>
+</body></html>

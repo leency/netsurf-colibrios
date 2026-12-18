@@ -1,0 +1,220 @@
+/* CharacterData binding for browser using duktape and libdom
+ *
+ * Copyright 2026 KolibriOS port
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Text, Comment and ProcessingInstruction all inherit from here, so this is
+ * where a text node's contents live. Every accessor below was an empty stub:
+ * node.data read as undefined, and the whole editing API (appendData and
+ * friends) silently did nothing. Node.nodeValue and .textContent cover some of
+ * the same ground and were implemented, which is why the gap was easy to miss
+ * -- until a script walked a tree and touched .data, which is the name the DOM
+ * puts on it.
+ *
+ * Offsets here are libdom's, which counts characters rather than UTF-16 code
+ * units. The two agree for everything outside the astral planes.
+ */
+
+getter CharacterData::data()
+%{
+	dom_string *str = NULL;
+
+	if (dom_characterdata_get_data(((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+setter CharacterData::data()
+%{
+	dom_string *str = NULL;
+
+	/* [LegacyNullToEmptyString] */
+	if (nsq_to_dom_string_null_empty(ctx, val, &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_characterdata_set_data(((node_private_t *)priv)->node, str);
+	dom_string_unref(str);
+	return JS_UNDEFINED;
+%}
+
+getter CharacterData::length()
+%{
+	uint32_t len = 0;
+
+	if (dom_characterdata_get_length(((node_private_t *)priv)->node, &len) != DOM_NO_ERR) {
+		len = 0;
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+method CharacterData::substringData()
+%{
+	dom_string *str = NULL;
+	dom_exception exc;
+	uint32_t offset, count;
+
+	if (JS_ToUint32(ctx, &offset, argv[0]) < 0 ||
+	    JS_ToUint32(ctx, &count, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_characterdata_substring_data(((node_private_t *)priv)->node, offset, count, &str);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "substringData");
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+method CharacterData::appendData()
+%{
+	dom_string *str = NULL;
+
+	if (nsq_to_dom_string(ctx, argv[0], &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_characterdata_append_data(((node_private_t *)priv)->node, str);
+	dom_string_unref(str);
+	return JS_UNDEFINED;
+%}
+
+method CharacterData::insertData()
+%{
+	dom_string *str = NULL;
+	dom_exception exc;
+	uint32_t offset;
+
+	if (JS_ToUint32(ctx, &offset, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsq_to_dom_string(ctx, argv[1], &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_characterdata_insert_data(((node_private_t *)priv)->node, offset, str);
+	dom_string_unref(str);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "insertData");
+	}
+	return JS_UNDEFINED;
+%}
+
+method CharacterData::deleteData()
+%{
+	dom_exception exc;
+	uint32_t offset, count;
+
+	if (JS_ToUint32(ctx, &offset, argv[0]) < 0 ||
+	    JS_ToUint32(ctx, &count, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_characterdata_delete_data(((node_private_t *)priv)->node, offset, count);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "deleteData");
+	}
+	return JS_UNDEFINED;
+%}
+
+method CharacterData::replaceData()
+%{
+	dom_string *str = NULL;
+	dom_exception exc;
+	uint32_t offset, count;
+
+	if (JS_ToUint32(ctx, &offset, argv[0]) < 0 ||
+	    JS_ToUint32(ctx, &count, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsq_to_dom_string(ctx, argv[2], &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_characterdata_replace_data(((node_private_t *)priv)->node, offset, count, str);
+	dom_string_unref(str);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "replaceData");
+	}
+	return JS_UNDEFINED;
+%}
+
+/* ChildNode (DOM 4.2.8); see the note in Element.bnd.
+ *
+ * A text node is a child like any other, and textNode.remove() is how a
+ * script strips a stray label out of markup it does not control. */
+method CharacterData::remove()
+%{
+	return nsk_child_node_remove(ctx, ((node_private_t *)priv)->node);
+%}
+
+method CharacterData::before()
+%{
+	return nsk_child_node_insert(ctx, ((node_private_t *)priv)->node,
+				     false, false, argc, argv);
+%}
+
+method CharacterData::after()
+%{
+	return nsk_child_node_insert(ctx, ((node_private_t *)priv)->node,
+				     true, false, argc, argv);
+%}
+
+method CharacterData::replaceWith()
+%{
+	return nsk_child_node_insert(ctx, ((node_private_t *)priv)->node,
+				     false, true, argc, argv);
+%}
+
+/* NonDocumentTypeChildNode: the element-only siblings of a text node, which
+ * is how a walk skips back and forth over the whitespace between tags. */
+getter CharacterData::previousElementSibling()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_node *sib = NULL;
+
+	if (dom_node_get_previous_sibling(node, &sib) != DOM_NO_ERR)
+		return JS_UNDEFINED;
+
+	while (sib != NULL) {
+		dom_node_type type;
+		dom_node *prev = NULL;
+
+		if (dom_node_get_node_type(sib, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			return nsq_node_take(ctx, sib);
+		}
+
+		if (dom_node_get_previous_sibling(sib, &prev) != DOM_NO_ERR)
+			prev = NULL;
+		dom_node_unref(sib);
+		sib = prev;
+	}
+
+	return JS_NULL;
+%}
+
+getter CharacterData::nextElementSibling()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_node *sib = NULL;
+
+	if (dom_node_get_next_sibling(node, &sib) != DOM_NO_ERR)
+		return JS_UNDEFINED;
+
+	while (sib != NULL) {
+		dom_node_type type;
+		dom_node *next = NULL;
+
+		if (dom_node_get_node_type(sib, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			return nsq_node_take(ctx, sib);
+		}
+
+		if (dom_node_get_next_sibling(sib, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(sib);
+		sib = next;
+	}
+
+	return JS_NULL;
+%}

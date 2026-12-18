@@ -61,6 +61,38 @@ typedef struct dom_attr_list {
 
 
 /**
+ * (Re)build the element's class bloom filter from its class list.
+ *
+ * See the field comment in element.h for why it exists and why the hash is
+ * the caseless one.
+ *
+ * \param ele  The element
+ */
+static void _dom_element_class_bloom_build(struct dom_element *ele)
+{
+	uint32_t i;
+
+	ele->class_bloom[0] = 0;
+	ele->class_bloom[1] = 0;
+
+	for (i = 0; i < ele->n_classes; i++) {
+		lwc_hash hash;
+
+		if (lwc_string_caseless_hash_value(ele->classes[i], &hash) !=
+				lwc_error_ok) {
+			/* Cannot filter what will not hash: saturate, so
+			 * every probe falls through to the exact scan. */
+			ele->class_bloom[0] = ~0u;
+			ele->class_bloom[1] = ~0u;
+			return;
+		}
+
+		ele->class_bloom[(hash >> 5) & 1] |= 1u << (hash & 31);
+	}
+}
+
+
+/**
  * Destroy element's class cache
  *
  * \param ele  The element
@@ -78,6 +110,8 @@ static void _dom_element_destroy_classes(struct dom_element *ele)
 
 	ele->n_classes = 0;
 	ele->classes = NULL;
+	ele->class_bloom[0] = 0;
+	ele->class_bloom[1] = 0;
 }
 
 
@@ -99,14 +133,22 @@ static dom_exception _dom_element_create_classes(struct dom_element *ele,
 	/* Any existing cached classes are replaced; destroy them */
 	_dom_element_destroy_classes(ele);
 
-	/* Count number of classes */
+	/* Count number of classes. Classes are separated by ASCII whitespace
+	 * (HTML: "set of space-separated tokens"), NOT just the space
+	 * character: a class attribute wrapped across source lines separates
+	 * its tokens with newlines, and treating those as token characters
+	 * glued neighbouring class names together. brave.com writes its
+	 * accordion's class lists that way, and the elements matched none of
+	 * the affected utility classes. */
+#define CLASS_WS(c) ((c) == ' ' || (c) == '\t' || (c) == '\n' || \
+		(c) == '\r' || (c) == '\f')
 	for (pos = value; *pos != '\0'; ) {
-		if (*pos != ' ') {
-			while (*pos != ' ' && *pos != '\0')
+		if (!CLASS_WS(*pos)) {
+			while (!CLASS_WS(*pos) && *pos != '\0')
 				pos++;
 			n_classes++;
 		} else {
-			while (*pos == ' ')
+			while (CLASS_WS(*pos))
 				pos++;
 		}
 	}
@@ -119,23 +161,25 @@ static dom_exception _dom_element_create_classes(struct dom_element *ele,
 
 		for (pos = value, n_classes = 0;
 				*pos != '\0'; ) {
-			if (*pos != ' ') {
+			if (!CLASS_WS(*pos)) {
 				const char *s = pos;
-				while (*pos != ' ' && *pos != '\0')
+				while (!CLASS_WS(*pos) && *pos != '\0')
 					pos++;
-				if (lwc_intern_string(s, pos - s, 
+				if (lwc_intern_string(s, pos - s,
 						&classes[n_classes++]) !=
 						lwc_error_ok)
 					goto error;
 			} else {
-				while (*pos == ' ')
+				while (CLASS_WS(*pos))
 					pos++;
 			}
 		}
 	}
+#undef CLASS_WS
 
 	ele->n_classes = n_classes;
 	ele->classes = classes;
+	_dom_element_class_bloom_build(ele);
 
 	return DOM_NO_ERR;
 error:
@@ -148,6 +192,104 @@ error:
 }
 
 /* Attribute linked list releated functions */
+
+static dom_attr_list *_dom_element_attr_list_next(const dom_attr_list *n);
+
+/**
+ * Fold one attribute's name into the element's attribute-name bloom.
+ *
+ * Caseless hash for the same reason as the class bloom: a caseless miss also
+ * rules out the caseless lookup an HTML document performs. Only the LOCAL
+ * name is folded in; a QUALIFIED-name lookup ("xlink:href") hashes
+ * differently, so the probe side skips the filter for any queried name
+ * containing ':' rather than trying to keep qualified names in here --
+ * that also sidesteps the setAttributeNS ordering (the prefix lands on the
+ * attr only after it is linked) and scripts assigning attr.prefix later.
+ * A name that will not intern saturates. Saturation only ever admits more
+ * probes to the exact scan.
+ */
+static void _dom_element_attr_bloom_addname(struct dom_element *ele,
+		dom_attr_list *n)
+{
+	lwc_string *lname = NULL;
+	lwc_hash hash;
+
+	if (n->name == NULL ||
+	    dom_string_intern(n->name, &lname) != DOM_NO_ERR)
+		goto saturate;
+
+	if (lwc_string_caseless_hash_value(lname, &hash) != lwc_error_ok) {
+		lwc_string_unref(lname);
+		goto saturate;
+	}
+	lwc_string_unref(lname);
+
+	ele->attr_bloom[(hash >> 5) & 1] |= 1u << (hash & 31);
+	return;
+
+saturate:
+	ele->attr_bloom[0] = ~0u;
+	ele->attr_bloom[1] = ~0u;
+}
+
+/**
+ * Rebuild the attribute-name bloom from the whole attribute list.
+ *
+ * Blooms cannot subtract, so removal rebuilds; the list is a handful of
+ * entries. Also the one call a fresh COPY of an element needs, since the
+ * clone path builds its list without going through the add helper.
+ */
+static void _dom_element_attr_bloom_build(struct dom_element *ele)
+{
+	dom_attr_list *attr = ele->attributes;
+
+	ele->attr_bloom[0] = 0;
+	ele->attr_bloom[1] = 0;
+
+	if (attr == NULL)
+		return;
+
+	do {
+		_dom_element_attr_bloom_addname(ele, attr);
+		attr = _dom_element_attr_list_next(attr);
+	} while (attr != ele->attributes);
+}
+
+/**
+ * May this element have an attribute with the given (local or qualified)
+ * name? False is definitive; true means "scan the list".
+ */
+static bool _dom_element_attr_bloom_may_have(struct dom_element *ele,
+		dom_string *name)
+{
+	lwc_string *lname = NULL;
+	lwc_hash hash;
+	bool may;
+
+	if (ele->attributes == NULL)
+		return false;
+
+	if (name == NULL)
+		return true;
+
+	/* A qualified-name lookup hashes differently from the local names
+	 * the filter holds; scan for those. */
+	if (memchr(dom_string_data(name), ':',
+		   dom_string_byte_length(name)) != NULL)
+		return true;
+
+	if (dom_string_intern(name, &lname) != DOM_NO_ERR)
+		return true;
+
+	if (lwc_string_caseless_hash_value(lname, &hash) != lwc_error_ok) {
+		lwc_string_unref(lname);
+		return true;
+	}
+	lwc_string_unref(lname);
+
+	may = (ele->attr_bloom[(hash >> 5) & 1] & (1u << (hash & 31))) != 0;
+	return may;
+}
 
 /**
  * Get the next attribute in the list
@@ -195,6 +337,62 @@ static void _dom_element_attr_list_insert(dom_attr_list *list,
  * \param name  The namespace of the attribute to search for (may be NULL)
  * \return the matching attribute, or NULL if none found
  */
+/**
+ * Find an attribute by its QUALIFIED name, ignoring namespace.
+ *
+ * getAttribute(qualifiedName) is defined to match on the qualified name --
+ * "xlink:href", prefix included -- and to take no interest in the namespace.
+ * The by-name search above cannot answer that: it compares against the
+ * attribute's LOCAL name and additionally insists the namespace match, so a
+ * namespaced attribute was unreachable from the plain API under either
+ * spelling.  Building an SVG <use> from script and then reading its
+ * xlink:href back gave null.
+ *
+ * This is only reached when the plain lookup missed AND the name contains a
+ * colon, so the common case -- getAttribute("id") on an element without one
+ * -- pays a strchr and nothing else.  That matters: this is the hottest call
+ * in selector matching.
+ */
+static dom_attr_list *_dom_element_attr_list_find_by_qname(
+		dom_attr_list *list, dom_string *qname)
+{
+	dom_attr_list *attr = list;
+
+	if (list == NULL || qname == NULL)
+		return NULL;
+
+	do {
+		dom_string *prefix = NULL;
+		bool hit = false;
+
+		if (attr->attr != NULL &&
+		    dom_node_get_prefix(attr->attr, &prefix) == DOM_NO_ERR &&
+		    prefix != NULL) {
+			size_t plen = dom_string_byte_length(prefix);
+			size_t nlen = dom_string_byte_length(attr->name);
+			const char *q = (const char *) dom_string_data(qname);
+
+			/* "prefix" ":" localname, compared in place rather
+			 * than built, so a miss allocates nothing. */
+			hit = dom_string_byte_length(qname) ==
+					plen + 1 + nlen &&
+			      memcmp(q, dom_string_data(prefix), plen) == 0 &&
+			      q[plen] == ':' &&
+			      memcmp(q + plen + 1,
+				     dom_string_data(attr->name), nlen) == 0;
+			dom_string_unref(prefix);
+		}
+
+		if (hit)
+			return attr;
+
+		attr = _dom_element_attr_list_next(attr);
+		assert(attr != NULL);
+	} while (attr != list);
+
+	return NULL;
+}
+
 static dom_attr_list * _dom_element_attr_list_find_by_name(
 		dom_attr_list *list, dom_string *name, dom_string *namespace)
 {
@@ -219,29 +417,6 @@ static dom_attr_list * _dom_element_attr_list_find_by_name(
 	} while (attr != list);
 
 	return NULL;
-}
-
-/**
- * Get the number of elements in this attribute list
- *
- * \param list  The attribute list
- * \return the number attribute list node elements
- */
-static unsigned int _dom_element_attr_list_length(dom_attr_list *list)
-{
-	dom_attr_list *attr = list;
-	unsigned int count = 0;
-
-	if (list == NULL)
-		return count;
-
-	do {
-		count++;
-
-		attr = _dom_element_attr_list_next(attr);
-	} while (attr != list);
-
-	return count;
 }
 
 /**
@@ -465,6 +640,53 @@ static dom_attr_list *_dom_element_attr_list_clone(dom_attr_list *list,
 	return new_list;
 }
 
+/**
+ * Link an attribute list node into an element, keeping the count straight.
+ *
+ * The head-pointer fixup and the count belong together: they were open-coded
+ * at each of the four call sites, and a count maintained the same way is a
+ * bug waiting for the fifth site. These two functions are now the only places
+ * element->attributes gains or loses a node.
+ *
+ * \param element  The element to add to
+ * \param node     The list node to link in; ownership passes to the element
+ */
+static void _dom_element_attr_list_add(dom_element *element,
+		dom_attr_list *node)
+{
+	if (element->attributes == NULL)
+		element->attributes = node;
+	else
+		_dom_element_attr_list_insert(element->attributes, node);
+
+	element->n_attributes++;
+	_dom_element_attr_bloom_addname(element, node);
+}
+
+/**
+ * Unlink and destroy an attribute list node, keeping the count straight.
+ *
+ * \param element  The element to remove from
+ * \param match    The list node to remove; it must belong to \a element
+ */
+static void _dom_element_attr_list_remove(dom_element *element,
+		dom_attr_list *match)
+{
+	if (element->attributes == match) {
+		element->attributes = _dom_element_attr_list_next(match);
+	}
+	if (element->attributes == match) {
+		/* match must be sole attribute */
+		element->attributes = NULL;
+	}
+
+	_dom_element_attr_list_node_unlink(match);
+	_dom_element_attr_list_node_destroy(match);
+
+	element->n_attributes--;
+	_dom_element_attr_bloom_build(element);
+}
+
 static dom_exception _dom_element_get_attr(struct dom_element *element,
 		dom_string *namespace, dom_string *name, dom_string **value);
 static dom_exception _dom_element_set_attr(struct dom_element *element,
@@ -589,6 +811,7 @@ dom_exception _dom_element_initialise(struct dom_document *doc,
 	assert(doc != NULL);
 
 	el->attributes = NULL;
+	el->n_attributes = 0;
 
 	/* Initialise the base class */
 	err = _dom_node_initialise(&el->base, doc, DOM_ELEMENT_NODE,
@@ -605,6 +828,10 @@ dom_exception _dom_element_initialise(struct dom_document *doc,
 
 	el->n_classes = 0;
 	el->classes = NULL;
+	el->class_bloom[0] = 0;
+	el->class_bloom[1] = 0;
+	el->attr_bloom[0] = 0;
+	el->attr_bloom[1] = 0;
 
 	return DOM_NO_ERR;
 }
@@ -621,6 +848,7 @@ void _dom_element_finalise(struct dom_element *ele)
 		_dom_element_attr_list_destroy(ele->attributes);
 		ele->attributes = NULL;
 	}
+	ele->n_attributes = 0;
 
 	if (ele->schema_type_info != NULL) {
 		/** \todo destroy schema type info */
@@ -891,6 +1119,27 @@ dom_exception _dom_element_set_attribute_ns(struct dom_element *element,
 
 	err = _dom_element_set_attr(element, namespace, localname, value);
 
+	/* Record the prefix on the attribute node.
+	 *
+	 * _dom_element_set_attr() only ever sees the LOCAL name -- the split
+	 * above threw the prefix away -- so the attribute libdom stored had no
+	 * prefix at all, and nothing downstream could reconstruct the
+	 * qualified name it was written with.  getAttribute("xlink:href")
+	 * therefore could not find an attribute set as
+	 * setAttributeNS(XLINK, "xlink:href", ...) under EITHER spelling: the
+	 * local-name search wants the namespace to match and the qualified-name
+	 * search (added for exactly this) found no prefix to compare against.
+	 * Building an SVG <use> from script and reading its xlink:href back
+	 * gave null. */
+	if (err == DOM_NO_ERR && prefix != NULL) {
+		dom_attr_list *match = _dom_element_attr_list_find_by_name(
+				element->attributes, localname, namespace);
+
+		if (match != NULL && match->attr != NULL) {
+			dom_node_set_prefix((dom_node *) match->attr, prefix);
+		}
+	}
+
 	dom_string_unref(prefix);
 	dom_string_unref(localname);
 
@@ -1090,6 +1339,7 @@ dom_exception _dom_element_get_schema_type_info(struct dom_element *element,
 dom_exception _dom_element_set_id_attribute(struct dom_element *element,
 		dom_string *name, bool is_id)
 {
+	_dom_document_id_index_dirty(dom_node_get_owner(element));
 	return _dom_element_set_id_attr(element, NULL, name, is_id);
 }
 
@@ -1202,6 +1452,22 @@ dom_exception _dom_element_has_class(struct dom_element *element,
 	if (element->n_classes == 0) {
 		*match = false;
 		return DOM_NO_ERR;
+	}
+
+	/* Then the bloom filter, which answers the overwhelmingly common
+	 * "no" without reading the document's quirks mode and without
+	 * touching the class list at all. Both of those used to be paid 6.4
+	 * million times a load on airbnb. */
+	{
+		lwc_hash hash;
+
+		if (lwc_string_caseless_hash_value(name, &hash) ==
+				lwc_error_ok &&
+		    (element->class_bloom[(hash >> 5) & 1] &
+				(1u << (hash & 31))) == 0) {
+			*match = false;
+			return DOM_NO_ERR;
+		}
 	}
 
 	err = dom_document_get_quirks_mode(node->owner, &quirks_mode);
@@ -1345,8 +1611,12 @@ dom_exception _dom_element_get_attributes(dom_node_internal *node,
 /* Overload function of Node, please refer src/core/node.c for detail */
 dom_exception _dom_element_has_attributes(dom_node_internal *node, bool *result)
 {
-	UNUSED(node);
-	*result = true;
+	dom_element *ele = (dom_element *) node;
+
+	/* This used to answer an unconditional true, which made
+	 * element.hasAttributes() useless: as true for a bare <div> as for
+	 * one carrying a class. */
+	*result = (ele != NULL) && (ele->n_attributes > 0);
 
 	return DOM_NO_ERR;
 }
@@ -1553,11 +1823,19 @@ dom_exception _dom_element_copy_internal(dom_element *old, dom_element *new)
 	uint32_t classnr;
 
 	if (old->attributes != NULL) {
-		/* Copy the attribute list */
+		/* Copy the attribute list. The clone is all-or-nothing, so
+		 * the count carries across with it -- except when it fails,
+		 * which leaves the new element with no attributes at all. */
 		new->attributes = _dom_element_attr_list_clone(
 				old->attributes, new);
+		new->n_attributes = (new->attributes != NULL) ?
+				old->n_attributes : 0;
+		_dom_element_attr_bloom_build(new);
 	} else {
 		new->attributes = NULL;
+		new->n_attributes = 0;
+		new->attr_bloom[0] = 0;
+		new->attr_bloom[1] = 0;
 	}
 
 	if (old->n_classes > 0) {
@@ -1570,9 +1848,13 @@ dom_exception _dom_element_copy_internal(dom_element *old, dom_element *new)
 		for (classnr = 0; classnr < new->n_classes; ++classnr)
 			new->classes[classnr] =
 				lwc_string_ref(old->classes[classnr]);
+		new->class_bloom[0] = old->class_bloom[0];
+		new->class_bloom[1] = old->class_bloom[1];
 	} else {
 		new->n_classes = 0;
 		new->classes = NULL;
+		new->class_bloom[0] = 0;
+		new->class_bloom[1] = 0;
 	}
 
 	err = dom_node_copy_internal(old, new);
@@ -1613,8 +1895,27 @@ dom_exception _dom_element_get_attr(struct dom_element *element,
 	dom_attr_list *match;
 	dom_exception err = DOM_NO_ERR;
 
+	/* One AND against the name bloom answers the common miss --
+	 * getAttribute("id") on an element without one -- before any list
+	 * walk. A prefixed attribute saturates the filter, so the qualified-
+	 * name fallback below cannot be cut off by a false miss. */
+	if (!_dom_element_attr_bloom_may_have(element, name)) {
+		*value = NULL;
+		return DOM_NO_ERR;
+	}
+
 	match = _dom_element_attr_list_find_by_name(element->attributes,
 			name, namespace);
+
+	/* getAttribute() -- no namespace given -- also matches a namespaced
+	 * attribute by its qualified name.  Only worth looking when the name
+	 * has a prefix in it. */
+	if (match == NULL && namespace == NULL && name != NULL &&
+	    memchr(dom_string_data(name), ':',
+		   dom_string_byte_length(name)) != NULL) {
+		match = _dom_element_attr_list_find_by_qname(
+				element->attributes, name);
+	}
 
 	/* Fill in value */
 	if (match == NULL) {
@@ -1638,12 +1939,49 @@ dom_exception _dom_element_get_attr(struct dom_element *element,
 dom_exception _dom_element_set_attr(struct dom_element *element,
 		dom_string *namespace, dom_string *name, dom_string *value)
 {
+	if (_dom_validate_name(name) == false)
+		return DOM_INVALID_CHARACTER_ERR;
+
+	return _dom_element_set_attr_unchecked(element, namespace, name, value);
+}
+
+/**
+ * Set an attribute without validating its name.
+ *
+ * setAttribute() throws InvalidCharacterError on a name the XML Name
+ * production rejects, and that is right for script. The HTML parser is the
+ * exception: it is *defined* to produce attributes whose names contain
+ * characters like `<` and `"`, because that is what the tokeniser does with
+ * `<div foo<bar="">`. Validating them there did not report an error, it
+ * silently dropped the attribute.
+ */
+dom_exception _dom_element_set_attr_unchecked(struct dom_element *element,
+		dom_string *namespace, dom_string *name, dom_string *value)
+{
 	dom_attr_list *match;
 	dom_node_internal *e = (dom_node_internal *) element;
 	dom_exception err;
 
-	if (_dom_validate_name(name) == false)
-		return DOM_INVALID_CHARACTER_ERR;
+	/* getElementById's index is keyed on the id attribute; a write of it
+	 * (whichever attribute this element or document calls its id) can
+	 * move an answer, so retire the index. See
+	 * _dom_document_get_element_by_id() for the rebuild. */
+	{
+		struct dom_document *idoc = dom_node_get_owner(element);
+
+		if (idoc != NULL && name != NULL &&
+		    ((element->id_name != NULL &&
+		      dom_string_isequal(name, element->id_name)) ||
+		     (idoc->id_name != NULL &&
+		      dom_string_isequal(name, idoc->id_name))))
+			_dom_document_id_index_dirty(idoc);
+		else
+			/* A live list can be selecting on any attribute --
+			 * getElementsByClassName, document.forms, an
+			 * HTMLCollection over [name] -- so every write
+			 * retires their caches, id or not. */
+			_dom_document_lists_dirty(idoc);
+	}
 
 	/* Ensure element can be written */
 	if (_dom_node_readonly(e))
@@ -1655,7 +1993,6 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 	if (match != NULL) {
 		/* Found an existing attribute, so replace its value */
 
-		/* Dispatch a DOMAttrModified event */
 		dom_string *old = NULL;
 		struct dom_document *doc = dom_node_get_owner(element);
 		bool success = true;
@@ -1665,14 +2002,41 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 		 * make sure the event model work as excepted. */
 		if (err != DOM_NO_ERR && err != DOM_NOT_SUPPORTED_ERR)
 			return err;
+
+		err = dom_attr_set_value(match->attr, value);
+		if (err != DOM_NO_ERR) {
+			dom_string_unref(old);
+			return err;
+		}
+
+		/* ColibriOS dynamic-DOM: the pre-parsed class cache is only
+		 * built when the class attribute list node is first created,
+		 * so a later JS className/setAttribute update left stale
+		 * classes behind and CSS matching never saw the change.
+		 * Rebuild the cache from the new value. */
+		if (namespace == NULL && doc != NULL &&
+		    dom_string_isequal(name, doc->class_string)) {
+			err = _dom_element_create_classes(element,
+					dom_string_data(value));
+			if (err != DOM_NO_ERR) {
+				dom_string_unref(old);
+				return err;
+			}
+		}
+
+		/* Dispatch a DOMAttrModified event.
+		 *
+		 * This follows the change rather than preceding it, which is
+		 * both what DOM 3 Events says ("occurs after the value has
+		 * been modified") and what a listener needs: a custom
+		 * element's attributeChangedCallback commonly reads the
+		 * attribute back off the element rather than trusting the
+		 * value it was handed. The addition and removal cases below
+		 * already dispatch after the fact. */
 		err = _dom_dispatch_attr_modified_event(doc, e, old, value,
 				match->attr, name, DOM_MUTATION_MODIFICATION,
 				&success);
 		dom_string_unref(old);
-		if (err != DOM_NO_ERR)
-			return err;
-
-		err = dom_attr_set_value(match->attr, value);
 		if (err != DOM_NO_ERR)
 			return err;
 
@@ -1704,24 +2068,7 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 			return err;
 		}
 
-		/* Dispatch a DOMAttrModified event */
 		doc = dom_node_get_owner(element);
-		err = _dom_dispatch_attr_modified_event(doc, e, NULL, value,
-				(dom_event_target *) attr, name, 
-				DOM_MUTATION_ADDITION, &success);
-		if (err != DOM_NO_ERR) {
-			dom_node_set_parent(attr, NULL);
-			dom_node_unref(attr);
-			return err;
-		}
-
-		err = dom_node_dispatch_node_change_event(doc,
-				attr, element, DOM_MUTATION_ADDITION, &success);
-		if (err != DOM_NO_ERR) {
-			dom_node_set_parent(attr, NULL);
-			dom_node_unref(attr);
-			return err;
-		}
 
 		/* Create attribute list node */
 		list_node = _dom_element_attr_list_node_create(attr, element,
@@ -1736,11 +2083,29 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 		dom_string_ref(namespace);
 
 		/* Link into element's attribute list */
-		if (element->attributes == NULL)
-			element->attributes = list_node;
-		else
-			_dom_element_attr_list_insert(element->attributes,
-					list_node);
+		_dom_element_attr_list_add(element, list_node);
+
+		/* Only now, with the attribute reachable from the element,
+		 * dispatch. A listener -- a custom element's
+		 * attributeChangedCallback above all -- reads the attribute
+		 * back off the element, and until the list node is linked
+		 * getAttribute() still answers "absent". The local reference
+		 * taken at creation keeps the attr alive across the dispatch,
+		 * whatever a listener does to the element. */
+		err = _dom_dispatch_attr_modified_event(doc, e, NULL, value,
+				(dom_event_target *) attr, name,
+				DOM_MUTATION_ADDITION, &success);
+		if (err != DOM_NO_ERR) {
+			dom_node_unref(attr);
+			return err;
+		}
+
+		err = dom_node_dispatch_node_change_event(doc,
+				attr, element, DOM_MUTATION_ADDITION, &success);
+		if (err != DOM_NO_ERR) {
+			dom_node_unref(attr);
+			return err;
+		}
 
 		dom_node_unref(attr);
 		dom_node_remove_pending(attr);
@@ -1774,6 +2139,11 @@ dom_exception _dom_element_remove_attr(struct dom_element *element,
 	if (_dom_node_readonly(e))
 		return DOM_NO_MODIFICATION_ALLOWED_ERR;
 
+	/* Attribute removal and Attr-node replacement are rare, so the
+	 * getElementById index is retired for any name here rather than
+	 * repeating the id test (see _dom_element_set_attr_unchecked). */
+	_dom_document_id_index_dirty(dom_node_get_owner(element));
+
 	match = _dom_element_attr_list_find_by_name(element->attributes,
 			name, namespace);
 
@@ -1795,16 +2165,7 @@ dom_exception _dom_element_remove_attr(struct dom_element *element,
 
 
 		/* Delete the attribute node */
-		if (element->attributes == match) {
-			element->attributes =
-					_dom_element_attr_list_next(match);
-		}
-		if (element->attributes == match) {
-			/* match must be sole attribute */
-			element->attributes = NULL;
-		}
-		_dom_element_attr_list_node_unlink(match);
-		_dom_element_attr_list_node_destroy(match);
+		_dom_element_attr_list_remove(element, match);
 
 		/* Dispatch a DOMAttrModified event */
 		success = true;
@@ -1907,6 +2268,11 @@ dom_exception _dom_element_set_attr_node(struct dom_element *element,
 	if (_dom_node_readonly(e))
 		return DOM_NO_MODIFICATION_ALLOWED_ERR;
 
+	/* Attribute removal and Attr-node replacement are rare, so the
+	 * getElementById index is retired for any name here rather than
+	 * repeating the id test (see _dom_element_set_attr_unchecked). */
+	_dom_document_id_index_dirty(dom_node_get_owner(element));
+
 	/* Ensure attribute isn't attached to another element */
 	if (attr_node->parent != NULL && attr_node->parent != e)
 		return DOM_INUSE_ATTRIBUTE_ERR;
@@ -1992,37 +2358,33 @@ dom_exception _dom_element_set_attr_node(struct dom_element *element,
 		_dom_element_attr_list_node_destroy(match);
 		return err;
 	}
+	/* Link into element's attribute list before anything is dispatched:
+	 * a listener reads the attribute back off the element, and an
+	 * unlinked list node is invisible to getAttribute(). Past this point
+	 * the attribute is set, so a failing dispatch -- which can only be
+	 * an allocation failure -- leaves it in place rather than unpicking
+	 * a list the listeners have already seen. */
+	_dom_element_attr_list_add(element, match);
+
 	err = _dom_dispatch_attr_modified_event(doc, e, NULL, new,
-			(dom_event_target *) attr, name, 
+			(dom_event_target *) attr, name,
 			DOM_MUTATION_ADDITION, &success);
 	/* Cleanup */
 	dom_string_unref(new);
 	dom_string_unref(name);
-	if (err != DOM_NO_ERR) {
-		_dom_element_attr_list_node_destroy(match);
+	if (err != DOM_NO_ERR)
 		return err;
-	}
 
-	err = dom_node_dispatch_node_change_event(doc, attr, element, 
+	err = dom_node_dispatch_node_change_event(doc, attr, element,
 			DOM_MUTATION_ADDITION, &success);
-	if (err != DOM_NO_ERR) {
-		_dom_element_attr_list_node_destroy(match);
+	if (err != DOM_NO_ERR)
 		return err;
-	}
 
 	success = true;
 	err = _dom_dispatch_subtree_modified_event(doc,
 			(dom_event_target *) element, &success);
-	if (err != DOM_NO_ERR) {
-		_dom_element_attr_list_node_destroy(match);
+	if (err != DOM_NO_ERR)
 		return err;
-	}
-
-	/* Link into element's attribute list */
-	if (element->attributes == NULL)
-		element->attributes = match;
-	else
-		_dom_element_attr_list_insert(element->attributes, match);
 
 	return DOM_NO_ERR;
 }
@@ -2058,6 +2420,11 @@ dom_exception _dom_element_remove_attr_node(struct dom_element *element,
 	/* Ensure element can be written to */
 	if (_dom_node_readonly(e))
 		return DOM_NO_MODIFICATION_ALLOWED_ERR;
+
+	/* Attribute removal and Attr-node replacement are rare, so the
+	 * getElementById index is retired for any name here rather than
+	 * repeating the id test (see _dom_element_set_attr_unchecked). */
+	_dom_document_id_index_dirty(dom_node_get_owner(element));
 	
 	err = dom_node_get_node_name(attr, &name);
 	if (err != DOM_NO_ERR)
@@ -2087,15 +2454,7 @@ dom_exception _dom_element_remove_attr_node(struct dom_element *element,
 	dom_node_ref(a);
 
 	/* Delete the attribute node */
-	if (element->attributes == match) {
-		element->attributes = _dom_element_attr_list_next(match);
-	}
-	if (element->attributes == match) {
-		/* match must be sole attribute */
-		element->attributes = NULL;
-	}
-	_dom_element_attr_list_node_unlink(match);
-	_dom_element_attr_list_node_destroy(match);
+	_dom_element_attr_list_remove(element, match);
 
 	/* Now, cleaup the dom_string */
 	dom_string_unref(name);
@@ -2147,8 +2506,26 @@ dom_exception _dom_element_has_attr(struct dom_element *element,
 {
 	dom_attr_list *match;
 
+	/* CSS selection asks this about every attribute any sheet's [attr]
+	 * selectors mention, per element; nearly every answer is no. One AND
+	 * against the name bloom answers those without walking the list. */
+	if (!_dom_element_attr_bloom_may_have(element, name)) {
+		*result = false;
+		return DOM_NO_ERR;
+	}
+
 	match = _dom_element_attr_list_find_by_name(element->attributes,
 			name, namespace);
+
+	/* hasAttribute() matches by qualified name the same way
+	 * getAttribute() does; without this, an SVG <use>'s xlink:href
+	 * reads back fine but hasAttribute("xlink:href") said false. */
+	if (match == NULL && namespace == NULL && name != NULL &&
+	    memchr(dom_string_data(name), ':',
+		   dom_string_byte_length(name)) != NULL) {
+		match = _dom_element_attr_list_find_by_qname(
+				element->attributes, name);
+	}
 
 	/* Fill in result */
 	if (match == NULL) {
@@ -2267,7 +2644,7 @@ dom_exception attributes_get_length(void *priv, uint32_t *length)
 {
 	dom_element *e = (dom_element *) priv;
 
-	*length = _dom_element_attr_list_length(e->attributes);
+	*length = e->n_attributes;
 
 	return DOM_NO_ERR;
 }
@@ -2317,7 +2694,22 @@ dom_exception attributes_remove_named_item(
 	return _dom_element_remove_attribute(e, name);
 }
 
-/* Implementation function for NamedNodeMap, see core/namednodemap.h for 
+/* Hand out an attribute node by index; see core/element.h for why. */
+dom_exception _dom_element_get_attr_node_at(struct dom_element *element,
+		uint32_t index, struct dom_attr **result)
+{
+	dom_attr_list *match = _dom_element_attr_list_get_by_index(
+			element->attributes, index + 1);
+
+	*result = (match != NULL) ? match->attr : NULL;
+
+	if (*result != NULL)
+		dom_node_ref(*result);
+
+	return DOM_NO_ERR;
+}
+
+/* Implementation function for NamedNodeMap, see core/namednodemap.h for
  * details */
 dom_exception attributes_item(void *priv,
 		uint32_t index, struct dom_node **node)

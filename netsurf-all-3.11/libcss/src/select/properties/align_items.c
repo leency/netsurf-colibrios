@@ -14,36 +14,22 @@
 #include "select/properties/properties.h"
 #include "select/properties/helpers.h"
 
-css_error css__cascade_align_items(uint32_t opv, css_style *style, 
+css_error css__cascade_align_items(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
+	/* CSS Box Alignment values are numbered the same in the bytecode
+	 * and in the computed style (see opcodes.h), the `safe` bit
+	 * included, so there is nothing here to translate. */
 	uint16_t value = CSS_ALIGN_ITEMS_INHERIT;
 
 	UNUSED(style);
 
-	if (hasFlagValue(opv) == false) {
-		switch (getValue(opv)) {
-		case ALIGN_ITEMS_STRETCH:
-			value = CSS_ALIGN_ITEMS_STRETCH;
-			break;
-		case ALIGN_ITEMS_FLEX_START:
-			value = CSS_ALIGN_ITEMS_FLEX_START;
-			break;
-		case ALIGN_ITEMS_FLEX_END:
-			value = CSS_ALIGN_ITEMS_FLEX_END;
-			break;
-		case ALIGN_ITEMS_CENTER:
-			value = CSS_ALIGN_ITEMS_CENTER;
-			break;
-		case ALIGN_ITEMS_BASELINE:
-			value = CSS_ALIGN_ITEMS_BASELINE;
-			break;
-		}
-	}
+	if (hasFlagValue(opv) == false)
+		value = getValue(opv);
 
-	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
-			getFlagValue(opv))) {
-		return set_align_items(state->computed, value);
+	if (css__outranks_existing(getOpcode(opv), isImportant(opv),
+			state, getFlagValue(opv))) {
+		return set_align_items(state->computed, (uint8_t) value);
 	}
 
 	return CSS_OK;

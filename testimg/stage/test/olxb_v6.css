@@ -1,0 +1,2 @@
+:host,:root{--a:#02282c}
+.bg-background-inverse{background-color:var(--a)}.fixed{position:fixed}

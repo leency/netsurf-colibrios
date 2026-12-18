@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>DPU answer: a real chatgpt answer replayed through its runtime</title>
+<!--
+  2026-09-11: chatgpt's answer stopped mid-sentence ("...so I'm neither").
+  The conversation/updates body arrived whole; its last answer frame is a
+  `data-web-mobile-dpu-terminal` one that appends the finished paragraph to
+  the `-committed-tail` marker and empties the `-pending` range. That frame
+  never landed.
+
+  This replays the REAL body (dpu/answer-frames.js, verbatim) through the
+  runtime the page runs today (dpu/declarative-partial-updates-2609.js) into
+  the skeleton octane-early-shared-runtime builds for a new assistant turn:
+
+	<?start X-reasoning><?end>
+	<?start X-committed><?marker X-committed-tail><?end>
+	<?start X-pending><?marker X-pending-tail><?end>
+
+  Twice: in 37-byte pieces, the way a browser streams it, and in ONE piece,
+  the way this port's XHR hands it over. Open it in Chrome first.
+-->
+<style>
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 62em; }
+.ok { color: #0a7d28; } .bad { color: #c62828; }
+#summary { font-weight: 600; font-size: 1.1em; margin: 8px 0; }
+.turn { border: 1px solid #8884; padding: 6px 10px; margin: 8px 0; }
+#log { font-family: ui-monospace, monospace; font-size: 12px;
+	white-space: pre-wrap; word-break: break-all; }
+</style>
+
+<h1>DPU answer</h1>
+<div id="summary">running&hellip;</div>
+<div hidden><?start name="conversation-partial-control"><?marker name="conversation-partial-control"><?end></div>
+<div id="turns"></div>
+<div id="log"></div>
+
+<script src="dpu/answer-frames.js"></script>
+<script src="dpu/declarative-partial-updates-2609.js"
+	data-html-setters-polyfill-src="dpu/html-setters-polyfill-2609.js"></script>
+<script>
+(function () {
+	var ID = 'aa527bb7-283c-439c-89f7-1769643d2318';
+	var WANT = 'I don’t have a sexual orientation—I’m an AI, ' +
+		'so I’m not gay, straight, bi, or anything else. 😄';
+	var pass = 0, fail = 0;
+
+	function log(s) {
+		try { console.log('DPUANSWER ' + s); } catch (e) {}
+		document.getElementById('log').textContent += s + '\n';
+	}
+	function check(name, got, want) {
+		var ok = String(got) === String(want);
+		if (ok) { pass++; } else { fail++; }
+		log((ok ? 'ok   ' : 'FAIL ') + name + ' got=[' + got + ']' +
+			(ok ? '' : ' want=[' + want + ']'));
+	}
+
+	/* The skeleton, as octane-early-shared-runtime's Se()/we() build it. */
+	function skeleton(tag) {
+		var t = 'assistant-pending-' + tag;
+		function rng(n, inner) {
+			return '<?start name="' + n + '">' + inner + '<?end>';
+		}
+		function mk(n) { return '<?marker name="' + n + '">'; }
+		return rng(t + '-reasoning', '') +
+			rng(t + '-committed', mk(t + '-committed-tail')) +
+			rng(t + '-pending', mk(t + '-pending-tail'));
+	}
+
+	function addTurn(tag) {
+		var d = document.createElement('div');
+		d.className = 'turn';
+		d.innerHTML = '<div data-message-role="assistant" ' +
+			'data-message-streaming=""><div data-assistant-markdown="" ' +
+			'id="host-' + tag + '">' + skeleton(tag) + '</div></div>';
+		document.getElementById('turns').appendChild(d);
+		return document.getElementById('host-' + tag);
+	}
+
+	/* ---- client-shared's xc(), as in dpulive.html --------------------- */
+	var FRAME_RE = /^<template data-web-mobile-dpu-frame="(\d+)">/;
+	var FRAME_PRE = '<template data-web-mobile-dpu-frame="';
+	var FRAME_END = '</template>';
+
+	function makeFrameSink(report) {
+		var buf = '', sink = null;
+		function get() {
+			var R = window.__webMobileDeclarativePartialUpdates;
+			if (!R) { throw new Error('runtime_unavailable'); }
+			if (!sink) { sink = R.createPayloadSink(); }
+			return sink;
+		}
+		return new WritableStream({
+			close: function () {
+				if (buf) { throw new Error('frame_truncated'); }
+				return sink ? sink.close() : undefined;
+			},
+			write: function (chunk) {
+				buf += chunk;
+				var chain = Promise.resolve();
+				while (buf) {
+					if (buf.indexOf('>') < 0) {
+						if (FRAME_PRE.indexOf(buf) === 0 ||
+						    buf.indexOf(FRAME_PRE) === 0) {
+							return chain;
+						}
+						throw new Error('frame_invalid');
+					}
+					var m = FRAME_RE.exec(buf);
+					if (!m) { throw new Error('frame_invalid'); }
+					var len = Number(m[1]), hl = m[0].length;
+					var tot = hl + len + FRAME_END.length;
+					if (buf.length < tot) { return chain; }
+					if (buf.slice(hl + len, tot) !== FRAME_END) {
+						throw new Error('frame_malformed');
+					}
+					var payload = buf.slice(hl, hl + len);
+					buf = buf.slice(tot);
+					report(payload);
+					chain = chain.then(function (p) {
+						return function () { return get().write(p); };
+					}(payload));
+				}
+				return chain;
+			}
+		});
+	}
+
+	function pushFrames(text, piece, report) {
+		var bytes = new TextEncoder().encode(text);
+		var at = 0;
+		var rs = new ReadableStream({
+			pull: function (c) {
+				if (at >= bytes.length) { c.close(); return; }
+				var end = Math.min(bytes.length, at + piece);
+				c.enqueue(bytes.slice(at, end));
+				at = end;
+			}
+		});
+		var dec = new TextDecoder();
+		var ts = new TransformStream({
+			flush: function (c) {
+				var t = dec.decode();
+				if (t) { c.enqueue(t); }
+			},
+			transform: function (chunk, c) {
+				var t = dec.decode(chunk, { stream: true });
+				if (t) { c.enqueue(t); }
+			}
+		});
+		return rs.pipeThrough(ts).pipeTo(makeFrameSink(report));
+	}
+
+	/* Rename the turn in every payload and redo LEN to match: LEN is the
+	 * payload length, so a plain string replace breaks the framing. */
+	function reframe(text, tag) {
+		var out = '', m;
+		while (text) {
+			m = FRAME_RE.exec(text);
+			if (!m) { throw new Error('reframe: bad frame'); }
+			var len = Number(m[1]), hl = m[0].length;
+			var p = text.slice(hl, hl + len).split(ID).join(tag);
+			out += FRAME_PRE + p.length + '">' + p + FRAME_END;
+			text = text.slice(hl + len + FRAME_END.length);
+		}
+		return out;
+	}
+
+	function norm(s) {
+		return s.replace(/\s+/g, ' ').replace(/^ | $/g, '');
+	}
+
+	function runCase(tag, piece) {
+		var host = addTurn(tag);
+		var body = reframe(window.DPU_ANSWER, tag);
+		var seen = 0, err = '(no)';
+		return pushFrames(body, piece, function () { seen++; })
+			.then(function () {}, function (e) {
+				err = String(e && e.message || e);
+			})
+			.then(function () {
+				check(tag + ': stream rejected', err, '(no)');
+				check(tag + ': frames parsed', seen, 12);
+				try { window.__webMobilePresentationRuntime.flush(); }
+				catch (e2) {
+					log(tag + ': flush threw ' + e2 + ' stack=' +
+						String(e2 && e2.stack).replace(/\n/g, ' | '));
+				}
+				return new Promise(function (r) { setTimeout(r, 1500); });
+			})
+			.then(function () {
+				log(tag + ': innerHTML=[' +
+					norm(host.innerHTML).slice(0, 600) + ']');
+				check(tag + ': answer text', norm(host.textContent), WANT);
+			});
+	}
+
+	/* The reconcile path spreads these without feature tests; one that is
+	 * not iterable is "value is not iterable" deep in the flush. */
+	function spreads() {
+		var el = document.createElement('span');
+		el.setAttribute('data-streaming-word', '');
+		el.setAttribute('style', '--stream-word-delay: 0ms; color: red');
+		el.className = 'a b';
+		el.innerHTML = '<b>x</b>y';
+		var probes = {
+			'style': function () { return el.style; },
+			'attributes': function () { return el.attributes; },
+			'childNodes': function () { return el.childNodes; },
+			'children': function () { return el.children; },
+			'classList': function () { return el.classList; },
+			'querySelectorAll': function () {
+				return el.querySelectorAll('b');
+			},
+			'getAnimations': function () { return el.getAnimations(); },
+			'document.getAnimations': function () {
+				return document.getAnimations();
+			}
+		};
+		Object.keys(probes).forEach(function (k) {
+			var r = 'ok', n = 0;
+			try {
+				for (var v of probes[k]()) { n++; }
+			} catch (e) { r = String(e && e.message || e); }
+			log('iterable ' + k + ' n=' + n);
+			check('iterable ' + k, r, 'ok');
+		});
+	}
+
+	function runAll() {
+		check('runtime installed',
+			!!window.__webMobileDeclarativePartialUpdates, true);
+		spreads();
+		runCase('streamed', 37)
+			.then(function () { return runCase('whole', 1 << 20); })
+			.then(function () {
+				var R = window.__webMobileDeclarativePartialUpdates;
+				log('counters ' + JSON.stringify(
+					R ? R.getPerformanceSnapshot() : null));
+			}, function (e) { check('run threw', String(e), '(no)'); })
+			.then(function () {
+				var s = document.getElementById('summary');
+				s.textContent = pass + ' / ' + (pass + fail) + ' pass';
+				s.className = fail ? 'bad' : 'ok';
+				log('total ' + pass + '/' + (pass + fail) +
+					' fail=' + fail);
+			});
+	}
+
+	var waited = 0;
+	(function wait() {
+		if (window.__webMobileDeclarativePartialUpdates) { runAll(); return; }
+		if ((waited += 50) > 5000) {
+			check('runtime installed', false, true);
+			return;
+		}
+		setTimeout(wait, 50);
+	})();
+	window.addEventListener('error', function (e) {
+		log('window.onerror ' + (e && e.message));
+	});
+})();
+</script>

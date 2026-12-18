@@ -1,0 +1,32 @@
+/* HTML base element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLBaseElement(struct dom_html_element *html_base_element::html_element);
+
+/* base.href is the ABSOLUTE url, not the attribute.
+ *
+ * The generated libdom accessor reflects the attribute verbatim, so
+ * <base href="/"> read back as "/" -- and the one thing scripts do with this
+ * element is read .href expecting a URL they can compare origins on or hand
+ * to new URL(). Resolve it the way every other href element here does.
+ *
+ * Per the spec the base element's own href is resolved against the document's
+ * address, NOT against itself, which is exactly what nsk_attr_url() does now
+ * that the document URI is set (see html_create_html_data). */
+getter HTMLBaseElement::href()
+%{
+	return nsk_hrefel_get(ctx, ((node_private_t *)priv)->node,
+			      NSK_URL_HREF);
+%}
+
+setter HTMLBaseElement::href();
+
+getter HTMLBaseElement::target();
+setter HTMLBaseElement::target();

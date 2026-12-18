@@ -680,8 +680,12 @@ static void fetch_file_process_dir(struct fetch_file_context *ctx,
 	if (fetch_file_send_header(ctx, "Cache-Control: no-cache"))
 		goto fetch_file_process_dir_aborted;
 
-	/* content type */
-	if (fetch_file_send_header(ctx, "Content-Type: text/html"))
+	/* content type -- the leaf names are raw filesystem bytes, and
+	 * readdir() asks the kernel for UTF-8; without saying so they are
+	 * decoded with the default encoding and every non-ASCII name is
+	 * mojibake */
+	if (fetch_file_send_header(ctx,
+				   "Content-Type: text/html; charset=utf-8"))
 		goto fetch_file_process_dir_aborted;
 
 	msg.type = FETCH_DATA;

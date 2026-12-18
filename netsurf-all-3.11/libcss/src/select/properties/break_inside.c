@@ -35,6 +35,9 @@ css_error css__cascade_break_inside(uint32_t opv, css_style *style,
 		case BREAK_INSIDE_AVOID_COLUMN:
 			value = CSS_BREAK_INSIDE_AVOID_COLUMN;
 			break;
+		case BREAK_INSIDE_AVOID_REGION:
+			value = CSS_BREAK_INSIDE_AVOID_REGION;
+			break;
 		}
 	}
 

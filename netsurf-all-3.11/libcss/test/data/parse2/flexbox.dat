@@ -947,6 +947,7 @@
 #errors
 #expected
 | *
+|  justify-content: stretch
 #reset
 
 #data
@@ -1010,6 +1011,7 @@
 #errors
 #expected
 | *
+|  justify-content: stretch !important
 #reset
 
 #data
@@ -1238,7 +1240,7 @@
 #errors
 #expected
 | *
-|  flex-grow: 0
+|  flex-grow: 1
 |  flex-shrink: 1
 |  flex-basis: 3em
 #reset
@@ -1349,7 +1351,7 @@
 #errors
 #expected
 | *
-|  flex-grow: 0 !important
+|  flex-grow: 1 !important
 |  flex-shrink: 1 !important
 |  flex-basis: 3em !important
 #reset

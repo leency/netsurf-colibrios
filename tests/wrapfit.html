@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>overflow-wrap / break-all: nothing past the edge</title>
+<meta name="ns-sweep" content="visual">
+<style>
+  /* A word broken because it cannot fit must be cut at the last character
+   * that FITS. The font layer's position() returns the NEAREST boundary, so
+   * a glyph crossing the edge by under half its width used to stay on the
+   * line and hang past it. One width hides that by luck; twenty widths 3px
+   * apart cannot all be lucky.
+   *
+   * Each box is a magenta 1px frame with no padding, so the content edge is
+   * the inside of the frame and a text pixel on or past the right frame
+   * column is an overflow. Column 1 is overflow-wrap: anywhere, column 2
+   * word-break: break-all, both with more words after the long one (the case
+   * that used to go in whole). Checked by pixel from a `netsurf S` shot.
+   * Static on purpose: no JS, so the check never depends on it. */
+  body { font: 13px sans-serif; margin: 8px; background: #fff; }
+  .grid { display: flex; gap: 40px; align-items: flex-start; }
+  .b { border: 1px solid #f0f; padding: 0; margin: 0 0 6px; color: #000;
+       line-height: 16px; }
+  .ow { overflow-wrap: anywhere; }
+  .ba { word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="grid">
+<div id="ow">
+<div class="b ow" style="width:90px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:93px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:96px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:99px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:102px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:105px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:108px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:111px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:114px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:117px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:120px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:123px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:126px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:129px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:132px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:135px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:138px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:141px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:144px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ow" style="width:147px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+</div>
+<div id="ba">
+<div class="b ba" style="width:90px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:93px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:96px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:99px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:102px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:105px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:108px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:111px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:114px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:117px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:120px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:123px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:126px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:129px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:132px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:135px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:138px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:141px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:144px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+<div class="b ba" style="width:147px">Pneumonoultramicroscopicsilicovolcanoconiosis word2 word3</div>
+</div>
+</div>
+</body>
+</html>

@@ -42,6 +42,20 @@ typedef enum {
 } save_text_whitespace;
 
 void save_as_text(struct hlcache_handle *c, char *path);
+
+/**
+ * Extract the rendered text of a box subtree.
+ *
+ * The same walk save_as_text() does, over one box instead of the whole
+ * document: block boundaries become newlines, table cells tabs, and collapsed
+ * whitespace stays collapsed -- which is what innerText reports.
+ *
+ * \param  box         Box to extract from, or NULL.
+ * \param  length_out  Updated with the length in bytes, or NULL.
+ * \return Malloced UTF-8 text for the caller to free, or NULL when the subtree
+ *         contains no text at all.
+ */
+char *save_text_from_box(struct box *box, size_t *length_out);
 void save_text_solve_whitespace(struct box *box, bool *first,
 		save_text_whitespace *before, const char **whitespace_text,
 		size_t *whitespace_length);

@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>history base</title>
+<meta name="ns-sweep" content="manual">
+<base href="/x/">
+<!--
+pushState/replaceState resolve a relative URL against the document's BASE URL
+(<base href> included), not its address. music.youtube.com serves
+<base href="/"> and writes its routes relative, and resolving them against the
+address nested them: /channel/channel/UC..., /channel/channel/watch?v=...
+(2026-09-21). Serve over http (file: has no path to disagree about).
+
+PASS: all four lines say PASS. The link line is the <base href> itself:
+a relative href was dropped, so the base stayed the address.
+-->
+<a id="l" href="z">link</a>
+<pre id="o">running...</pre>
+<script>
+var out = [];
+function check(name, got, want) {
+	out.push((got === want ? 'PASS ' : 'FAIL ') + name + ': ' + got +
+		 (got === want ? '' : '  (want ' + want + ')'));
+}
+check('a[href="z"].href', document.getElementById('l').href,
+      location.origin + '/x/z');
+check('base.href', document.querySelector('base').href,
+      location.origin + '/x/');
+history.replaceState(null, '', 'y');
+check('replaceState("y") under <base href="/x/">', location.pathname, '/x/y');
+history.pushState(null, '', 'watch?v=1');
+check('pushState("watch?v=1")', location.pathname + location.search, '/x/watch?v=1');
+document.getElementById('o').textContent = out.join('\n');
+console.log('HISTBASE ' + out.join(' | '));
+</script>

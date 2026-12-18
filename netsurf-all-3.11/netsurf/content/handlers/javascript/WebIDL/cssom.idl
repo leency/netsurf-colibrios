@@ -24,8 +24,33 @@ interface StyleSheet  {
 interface CSSStyleSheet  : StyleSheet {
   readonly attribute CSSRule? ownerRule;
   [SameObject] readonly attribute CSSRuleList cssRules;
-  unsigned long insertRule(DOMString rule , unsigned long index );
+  unsigned long insertRule(DOMString rule , optional unsigned long index  = 0);
   void deleteRule(unsigned long index );
+};
+
+// Restated here, on the interface that is actually instantiated.
+//
+// nsgenbind attaches a .bnd body to the interface that DECLARES the attribute,
+// and only StyleSheet is ever bound with a private -- so the implementations
+// in CSSStyleSheet.bnd were silently dropped and every sheet answered
+// `undefined` for all three. Acid3's test 72 reaches for
+// `styleSheets[0].ownerNode` to edit a sheet's text; `type` and `href` were
+// just as absent, which is what a script sniffing `sheet.type == "text/css"`
+// asks for before touching cssRules.
+/* Re-declared here, not inherited, because this port implements them on
+ * CSSStyleSheet -- that is the class holding the <style>/<link> node they are
+ * all answered from, and nsgenbind matches a .bnd implementation to the
+ * interface the IDL declares the attribute on.  Implementing
+ * CSSStyleSheet::disabled against a StyleSheet-only declaration produced no
+ * code at all and no diagnostic; see stubscan.py --orphans. */
+partial interface CSSStyleSheet {
+  readonly attribute DOMString type;
+  readonly attribute DOMString? href;
+  readonly attribute (Element or ProcessingInstruction)? ownerNode;
+           attribute boolean disabled;
+  readonly attribute DOMString? title;
+  readonly attribute MediaList media;
+  readonly attribute StyleSheet? parentStyleSheet;
 };
 
 [ArrayClass]interface StyleSheetList  {
@@ -33,13 +58,16 @@ interface CSSStyleSheet  : StyleSheet {
   readonly attribute unsigned long length;
 };
 
+// CSSOM-view hit testing. Coordinates are viewport-relative, matching
+// getBoundingClientRect(); a point outside the viewport is null/empty.
+partial interface Document {
+  Element? elementFromPoint(double x, double y);
+  sequence<Element> elementsFromPoint(double x, double y);
+  any ___nsCaretAt(double x, double y);
+};
+
 partial interface Document {
   [SameObject] readonly attribute StyleSheetList styleSheets;
-  attribute DOMString? selectedStyleSheetSet;
-  readonly attribute DOMString? lastStyleSheetSet;
-  readonly attribute DOMString? preferredStyleSheetSet;
-  readonly attribute DOMString[] styleSheetSets;
-  void enableStyleSheetsForSet(DOMString? name );
 };
 
 [NoInterfaceObject]interface LinkStyle  {
@@ -60,15 +88,20 @@ interface CSSRule  {
   const unsigned short MEDIA_RULE = 4;
   const unsigned short FONT_FACE_RULE = 5;
   const unsigned short PAGE_RULE = 6;
+  const unsigned short KEYFRAMES_RULE = 7;
+  const unsigned short KEYFRAME_RULE = 8;
   const unsigned short MARGIN_RULE = 9;
   const unsigned short NAMESPACE_RULE = 10;
+  const unsigned short COUNTER_STYLE_RULE = 11;
+  const unsigned short SUPPORTS_RULE = 12;
+  const unsigned short FONT_FEATURE_VALUES_RULE = 14;
   readonly attribute unsigned short type;
   attribute DOMString cssText;
   readonly attribute CSSRule? parentRule;
   readonly attribute CSSStyleSheet? parentStyleSheet;
 };
 
-interface CSSStyleRule  : CSSRule {
+interface CSSStyleRule  : CSSGroupingRule {
   attribute DOMString selectorText;
   [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
 };
@@ -81,12 +114,55 @@ interface CSSImportRule  : CSSRule {
 
 interface CSSGroupingRule  : CSSRule {
   [SameObject] readonly attribute CSSRuleList cssRules;
-  unsigned long insertRule(DOMString rule , unsigned long index );
+  unsigned long insertRule(DOMString rule , optional unsigned long index  = 0);
   void deleteRule(unsigned long index );
 };
 
-interface CSSMediaRule  : CSSGroupingRule {
+interface CSSConditionRule  : CSSGroupingRule {
+  readonly attribute DOMString conditionText;
+};
+
+interface CSSMediaRule  : CSSConditionRule {
   [SameObject, PutForwards=mediaText] readonly attribute MediaList media ;
+};
+
+interface CSSSupportsRule  : CSSConditionRule {
+  readonly attribute boolean matches;
+};
+
+interface CSSFontFaceRule  : CSSRule {
+  [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
+};
+
+interface CSSCounterStyleRule  : CSSRule {
+  attribute DOMString name;
+  attribute DOMString system;
+  attribute DOMString symbols;
+  attribute DOMString additiveSymbols;
+  attribute DOMString negative;
+  attribute DOMString prefix;
+  attribute DOMString suffix;
+  attribute DOMString range;
+  attribute DOMString pad;
+  attribute DOMString speakAs;
+  attribute DOMString fallback;
+};
+
+interface CSSFontFeatureValuesRule  : CSSRule {
+  attribute DOMString fontFamily;
+  readonly attribute any annotation;
+  readonly attribute any ornaments;
+  readonly attribute any stylistic;
+  readonly attribute any swash;
+  readonly attribute any characterVariant;
+  readonly attribute any styleset;
+};
+
+interface CSSFontPaletteValuesRule  : CSSRule {
+  readonly attribute DOMString name;
+  readonly attribute DOMString fontFamily;
+  readonly attribute DOMString basePalette;
+  readonly attribute DOMString overrideColors;
 };
 
 interface CSSPageRule  : CSSGroupingRule {
@@ -114,6 +190,14 @@ interface CSSStyleDeclaration  {
   void setPropertyValue(DOMString property , [TreatNullAs=EmptyString] DOMString value );
   void setPropertyPriority(DOMString property , [TreatNullAs=EmptyString] DOMString priority );
   DOMString removeProperty(DOMString property );
+  /* The IE spelling of the same three operations, in camelCase. Not in any
+   * spec, but jQuery 1.x and everything built on it reach for
+   * style.removeAttribute("filter") whenever it thinks opacity is
+   * unsupported, and a missing method is a TypeError that kills whatever
+   * callback it was running. */
+  DOMString getAttribute(DOMString property );
+  void setAttribute(DOMString property , [TreatNullAs=EmptyString] DOMString value );
+  boolean removeAttribute(DOMString property );
   readonly attribute CSSRule? parentRule;
   [TreatNullAs=EmptyString] attribute DOMString cssFloat;
 };
@@ -122,27 +206,32 @@ partial interface CSSStyleDeclaration {
   [TreatNullAs=EmptyString] attribute DOMString _dashed_attribute ;
 };
 
+/* The named properties are not listed here.
+ *
+ * There are two hundred of them, the set changes whenever a property is
+ * implemented, and each needs both its CSS spelling and the camelCase one.
+ * A hand-kept list here would be a second, worse copy of the parser's own:
+ * CSSStyleDeclaration.bnd publishes the parser's list on the prototype and
+ * polyfill.js defines the accessors from it. */
+
 [NoInterfaceObject]interface ElementCSSInlineStyle  {
   [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
 };
 
-HTMLElement implements ElementCSSInlineStyle;
-
-SVGElement implements ElementCSSInlineStyle;
+/* On Element, not HTMLElement. There is no SVGElement binding -- anything
+ * outside the HTML namespace gets the plain Element prototype (see
+ * dukky_push_node_klass), so hanging `style` off HTMLElement left every SVG
+ * node with an undefined one. Vue's setStyle does `el.style` then `key in
+ * style`, which is a TypeError on undefined, and the throw aborts the patch:
+ * Gitea's Actions run graph is drawn in SVG, so the whole job graph stayed
+ * blank and the aborted patch re-ran the entire render on every poll. */
+Element implements ElementCSSInlineStyle;
 
 partial interface Window {
   [NewObject] CSSStyleDeclaration getComputedStyle(Element elt , optional DOMString? pseudoElt );
 };
 
 [NoInterfaceObject]interface GetStyleUtils  {
-  [SameObject] readonly attribute CSSStyleDeclaration cascadedStyle;
-  [SameObject] readonly attribute CSSStyleDeclaration defaultStyle;
-  [SameObject] readonly attribute CSSStyleDeclaration rawComputedStyle;
-  [SameObject] readonly attribute CSSStyleDeclaration usedStyle;
-};
-
-partial interface Element {
-  PseudoElement? pseudo(DOMString pseudoElt );
 };
 
 Element implements GetStyleUtils;
@@ -152,6 +241,46 @@ interface PseudoElement  {
 
 PseudoElement implements GetStyleUtils;
 
+/* The CSS namespace.
+ *
+ * WebIDL calls this a namespace rather than an interface, so `window.CSS` is
+ * a plain object carrying the operations and not a constructor. The generator
+ * has no namespaces, so it is declared as an interface here and dukky.c puts
+ * a single instance of it on the global -- which is what script sees either
+ * way, and it is script that decides whether this browser has `CSS.supports`.
+ */
 interface CSS  {
   static DOMString escape(DOMString ident );
+  /* CSS.supports(conditionText), and the two-argument form
+   * CSS.supports(property, value). */
+  static boolean supports(DOMString propertyOrCondition , optional DOMString value );
+};
+
+// ---------------------------------------------------------------------------
+// CSSOM View: the Screen interface.
+// https://drafts.csswg.org/cssom-view/#the-screen-interface
+//
+// Feature detection reaches for this constantly -- analytics report
+// screen.width + "x" + screen.height, responsive scripts compare it against
+// innerWidth, and ad code sizes creatives from it. Without it those scripts
+// die on `screen is not defined` partway through, leaving whatever they had
+// already inserted in the page half-initialised.
+//
+// devicePixelRatio is on Window in the same spec.
+// ---------------------------------------------------------------------------
+
+interface Screen {
+  readonly attribute long availLeft;
+  readonly attribute long availTop;
+  readonly attribute long availWidth;
+  readonly attribute long availHeight;
+  readonly attribute long width;
+  readonly attribute long height;
+  readonly attribute unsigned long colorDepth;
+  readonly attribute unsigned long pixelDepth;
+};
+
+partial interface Window {
+  [Replaceable, SameObject] readonly attribute Screen screen;
+  readonly attribute double devicePixelRatio;
 };

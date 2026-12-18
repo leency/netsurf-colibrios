@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSSOM at-rules: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+</style>
+<style id="rules">
+@font-face { font-family: Gentium; src: url(gentium.woff2) format("woff2"), local(Gentium); font-weight: 400 700; unicode-range: U+0-7F; font-display: swap; ascent-override: 90%; }
+@counter-style foo { system: cyclic; symbols: "*" "+"; suffix: " "; range: 1 5, 10 infinite; pad: 3 "0"; speak-as: numbers; }
+@supports (display: flex) and (mask-image: none) { .x { color: red } }
+@media (min-width: 1px) { .y { color: blue } }
+@font-feature-values Foo { @stylistic { fancy: 1; } @styleset { nice: 2 3; } }
+@font-palette-values --p { font-family: Bixa; base-palette: 1; override-colors: 0 red; }
+</style>
+</head>
+<body>
+
+<h1>CSSOM: CSSFontFaceRule, CSSCounterStyleRule, CSSSupportsRule, ...</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+window.onload = function () {
+	var sheet = document.getElementById("rules").sheet;
+	var rules = sheet.cssRules;
+	var ff = rules[0], cs = rules[1], sup = rules[2], med = rules[3],
+	    ffv = rules[4], pal = rules[5];
+	var style, probe;
+
+	check("six rules", rules.length, 6);
+
+	/* CSSRule constants */
+	check("CSSRule.FONT_FACE_RULE", CSSRule.FONT_FACE_RULE, 5);
+	check("CSSRule.KEYFRAMES_RULE", CSSRule.KEYFRAMES_RULE, 7);
+	check("CSSRule.COUNTER_STYLE_RULE", CSSRule.COUNTER_STYLE_RULE, 11);
+	check("CSSRule.SUPPORTS_RULE", CSSRule.SUPPORTS_RULE, 12);
+	check("CSSRule.FONT_FEATURE_VALUES_RULE",
+		CSSRule.FONT_FEATURE_VALUES_RULE, 14);
+
+	/* @font-face */
+	check("@font-face type", ff.type, 5);
+	check("@font-face is a CSSFontFaceRule", ff instanceof CSSFontFaceRule, true);
+	style = ff.style;
+	check("style is a CSSStyleDeclaration",
+		style instanceof CSSStyleDeclaration, true);
+	check("'src' in style", "src" in style, true);
+	check("'fontDisplay' in style", "fontDisplay" in style, true);
+	/* CSSOM serialises a URL as url("..."), whatever the author wrote */
+	check("style.src", style.src.indexOf('url("gentium.woff2")') === 0, true);
+	check("style.getPropertyValue('font-family')",
+		style.getPropertyValue("font-family"), "Gentium");
+	check("style.fontWeight range", style.fontWeight, "400 700");
+	check("style.unicodeRange", style.unicodeRange, "U+0-7F");
+	check("style.fontDisplay", style.fontDisplay, "swap");
+	check("style.ascentOverride", style.ascentOverride, "90%");
+	check("unset descriptor is empty", style.getPropertyValue("font-stretch"),
+		"");
+	style.setProperty("font-stretch", "condensed");
+	check("setProperty on a descriptor", style.getPropertyValue("font-stretch"),
+		"condensed");
+	style.setProperty("font-stretch", "bogus");
+	check("invalid descriptor value ignored",
+		style.getPropertyValue("font-stretch"), "condensed");
+	style.setProperty("font-weight", "bogus");
+	check("invalid font-weight ignored", style.fontWeight, "400 700");
+
+	/* @counter-style */
+	check("@counter-style type", cs.type, 11);
+	check("CSSCounterStyleRule", cs instanceof CSSCounterStyleRule, true);
+	check("counter-style name", cs.name, "foo");
+	check("counter-style system", cs.system, "cyclic");
+	check("counter-style symbols", cs.symbols, '"*" "+"');
+	check("counter-style suffix", cs.suffix, '" "');
+	check("counter-style range", cs.range, "1 5, 10 infinite");
+	check("counter-style pad", cs.pad, '3 "0"');
+	check("counter-style speakAs", cs.speakAs, "numbers");
+	check("counter-style unset prefix", cs.prefix, "");
+	cs.prefix = '"-"';
+	check("counter-style prefix set", cs.prefix, '"-"');
+	cs.system = "nonsense";
+	check("counter-style invalid system ignored", cs.system, "cyclic");
+	/* a system that changes the algorithm is ignored (Counter Styles 3
+	 * section 8.1); only the parameter may change */
+	cs.system = "fixed 3";
+	check("counter-style system change of algorithm ignored", cs.system,
+		"cyclic");
+	cs.system = "cyclic";
+	check("counter-style same system accepted", cs.system, "cyclic");
+	cs.name = "bar";
+	check("counter-style renamed", cs.name, "bar");
+	check("...and the text followed", sheet.cssRules[1].cssText.indexOf(
+		"@counter-style bar") === 0, true);
+
+	/* @supports, @media */
+	check("@supports type", sup.type, 12);
+	check("CSSSupportsRule", sup instanceof CSSSupportsRule, true);
+	check("CSSSupportsRule extends CSSConditionRule",
+		sup instanceof CSSConditionRule, true);
+	check("CSSMediaRule extends CSSConditionRule",
+		med instanceof CSSConditionRule, true);
+	check("supports conditionText", sup.conditionText,
+		"(display: flex) and (mask-image: none)");
+	/* CSSConditionRule.matches is CSS Conditional 3; no shipping browser
+	 * has it yet, so its absence passes and a wrong answer fails */
+	check("supports matches", sup.matches === undefined ? true : sup.matches,
+		true);
+	check("media conditionText", med.conditionText, "(min-width: 1px)");
+	check("media matches", med.matches === undefined ? true : med.matches,
+		true);
+	check("@supports child rule reachable", sup.cssRules.length, 1);
+
+	/* @font-feature-values */
+	check("@font-feature-values type", ffv.type, 14);
+	check("CSSFontFeatureValuesRule", ffv instanceof CSSFontFeatureValuesRule,
+		true);
+	check("ffv fontFamily", ffv.fontFamily, "Foo");
+	/* the blocks are maplike: get / has / size */
+	check("ffv stylistic fancy", ffv.stylistic.has("fancy") ?
+		ffv.stylistic.get("fancy")[0] : -1, 1);
+	check("ffv styleset nice length", ffv.styleset.has("nice") ?
+		ffv.styleset.get("nice").length : -1, 2);
+	check("ffv stylistic size", ffv.stylistic.size, 1);
+	check("ffv empty swash", ffv.swash.size, 0);
+
+	/* @font-palette-values */
+	/* no legacy constant for this rule kind: type is 0 (CSSOM 6.4.1) */
+	check("@font-palette-values type", pal.type, 0);
+	check("CSSFontPaletteValuesRule",
+		pal instanceof CSSFontPaletteValuesRule, true);
+	check("palette name", pal.name, "--p");
+	check("palette fontFamily", pal.fontFamily, "Bixa");
+	check("palette basePalette", pal.basePalette, "1");
+	check("palette overrideColors", pal.overrideColors, "0 red");
+
+	/* insertRule of a new at-rule gets the right class too */
+	probe = document.createElement("style");
+	document.head.appendChild(probe);
+	probe.textContent = "@font-face { src: url(x.woff) }";
+	check("fresh @font-face rule", probe.sheet.cssRules[0] instanceof
+		CSSFontFaceRule, true);
+	check("fresh rule src", probe.sheet.cssRules[0].style.src,
+		'url("x.woff")');
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "CSSOM at-rules: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

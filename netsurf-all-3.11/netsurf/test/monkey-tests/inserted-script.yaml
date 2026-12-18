@@ -3,7 +3,7 @@ group: basic
 steps:
 - action: launch
   args:
-  - "--enable_javascript=1"
+  - "--enable_js=1"
 - action: window-new
   tag: win1
 - action: clear-log

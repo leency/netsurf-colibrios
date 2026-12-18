@@ -1,0 +1,190 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>gBCR on positioned boxes</title>
+<style>
+body{margin:0;font:13px monospace;background:#fff}
+#out{padding:8px}
+.pass{color:#080}
+.fail{color:#c00;font-weight:bold}
+#static{width:50px;height:50px;background:#ccc}
+</style></head><body>
+<!--
+  techpowerup.com's bot wall measures a fixed 50x50 div at (10,10) with an
+  IntersectionObserver and reads entry.boundingClientRect. We reported
+  {top:0,left:0,width:0,height:0} for it while the paint log showed the box
+  laid out correctly at 10,10 50x50 -- so layout has the box and
+  getBoundingClientRect() cannot find it.
+
+  Each row builds one box and prints what gBCR() says next to what it must
+  say. Rows 1-3 are the interesting ones: script-inserted, positioned. Row 4
+  is the control -- an ordinary in-flow box, which is known to work, so a
+  failure there means something broke much more broadly.
+
+  Measured in onload: NetSurf defers layout, so reading at parse time gives
+  zeros for every row and proves nothing.
+-->
+<div id="static"></div>
+<div id="out">running...</div>
+
+<script>
+/* Phase 0, and the one that matters: measure DURING PARSE.
+ *
+ * The bot wall's probe runs while the document is still loading -- its
+ * /verify POST goes out before the load finishes -- so this is the timing it
+ * actually uses, and neither phase below reproduces it. The port suppresses
+ * re-boxing until the content reaches CONTENT_STATUS_READY
+ * (html_kos_reconvert bails with "not-ready"), so an element a script creates
+ * here has no box at all. For an element whose geometry is explicit --
+ * absolute-unit width/height, and for position:fixed explicit top/left too --
+ * the port now synthesises the rect from a fresh style selection without any
+ * layout (nsk_parse_time_style_rect, logs SYNTHRECT), so BOTH rows below
+ * must PASS: the fixed one on all four numbers, the in-flow one on
+ * width/height (its top/left are truly 0 here; in general an in-flow offset
+ * still needs a layout, and the 2026-08-14 decision to not run one mid-parse
+ * stands).
+ *
+ * Result is stashed and printed by phase 1, since #out is not measurable
+ * from here either. */
+var parseTimeResult, parseTimeStatic;
+(function () {
+  /* The same read, but of an element that was in the markup and is already
+   * parsed. This is what decides whether a targeted fix exists at all: if
+   * this one measures correctly and only the script-created div reads zero,
+   * a box tree exists during parse and the new node merely needs re-boxing
+   * -- which is fixable here. If BOTH read zero, there is no layout yet at
+   * all, and answering a measurement would mean running the initial box
+   * conversion early and then again at end of parse: a change to how the
+   * port schedules layout, not a fix to any one function. */
+  var s = document.getElementById('static').getBoundingClientRect();
+  parseTimeStatic = { top: s.top, left: s.left,
+                      width: s.width, height: s.height };
+
+  var d = document.createElement('div');
+  d.style.cssText = 'position:fixed;top:290px;left:10px;width:50px;' +
+                    'height:50px;background:#909;';
+  document.body.appendChild(d);
+  var r = d.getBoundingClientRect();
+  parseTimeResult = { top: r.top, left: r.left,
+                      width: r.width, height: r.height };
+})();
+</script>
+
+<script>
+function mk(css) {
+  var d = document.createElement('div');
+  d.style.cssText = css;
+  document.body.appendChild(d);
+  return d;
+}
+
+function check(name, el, want) {
+  var r = el.getBoundingClientRect();
+  var got = { top: r.top, left: r.left, width: r.width, height: r.height };
+  var ok = got.top === want.top && got.left === want.left &&
+           got.width === want.width && got.height === want.height;
+  return '<div class="' + (ok ? 'pass' : 'fail') + '">' +
+         (ok ? 'PASS ' : 'FAIL ') + name +
+         ' got {top:' + got.top + ',left:' + got.left +
+         ',width:' + got.width + ',height:' + got.height + '}' +
+         (ok ? '' : ' want {top:' + want.top + ',left:' + want.left +
+                    ',width:' + want.width + ',height:' + want.height + '}') +
+         '</div>';
+}
+
+window.onload = function () {
+  var html = '';
+  var p = parseTimeResult;
+  var pok = p && p.top === 290 && p.left === 10 &&
+            p.width === 50 && p.height === 50;
+
+  html += '<div class="' + (pok ? 'pass' : 'fail') + '">' +
+          (pok ? 'PASS ' : 'FAIL ') +
+          'fixed measured DURING PARSE got {top:' + p.top +
+          ',left:' + p.left + ',width:' + p.width +
+          ',height:' + p.height + '}' +
+          (pok ? '' : ' want {top:290,left:10,width:50,height:50}') +
+          '</div>';
+
+  var s = parseTimeStatic;
+  var sok = s && s.width === 50 && s.height === 50;
+
+  html += '<div class="' + (sok ? 'pass' : 'fail') + '">' +
+          (sok ? 'PASS ' : 'FAIL ') +
+          'PRE-EXISTING div measured DURING PARSE got {top:' + s.top +
+          ',left:' + s.left + ',width:' + s.width +
+          ',height:' + s.height + '}' +
+          (sok ? '' : ' want {top:0,left:0,width:50,height:50}') +
+          '</div><hr>';
+
+  /* The exact shape the bot wall uses. */
+  html += check('fixed 50x50 @10,10',
+    mk('position:fixed;top:10px;left:10px;width:50px;height:50px;' +
+       'background:transparent;pointer-events:none;z-index:-9999;'),
+    { top: 10, left: 10, width: 50, height: 50 });
+
+  /* Same, but visible and without the negative z-index, to tell a
+     positioning problem apart from one about invisible boxes. */
+  html += check('fixed 50x50 @10,80 opaque',
+    mk('position:fixed;top:80px;left:10px;width:50px;height:50px;' +
+       'background:#08c;'),
+    { top: 80, left: 10, width: 50, height: 50 });
+
+  /* Absolute rather than fixed: both are out of flow, and NetSurf keeps
+     them off the normal child chain, so they usually stand or fall
+     together. */
+  html += check('absolute 50x50 @150,10',
+    mk('position:absolute;top:150px;left:10px;width:50px;height:50px;' +
+       'background:#0a0;'),
+    { top: 150, left: 10, width: 50, height: 50 });
+
+  /* Control: in-flow, in the markup, at the very top of the body. */
+  html += check('static 50x50 in flow',
+    document.getElementById('static'),
+    { top: 0, left: 0, width: 50, height: 50 });
+
+  /* Phase 2: WHEN the measurement happens, not what is measured.
+   *
+   * Phase 1 reads in onload, long after layout. The bot wall reads from
+   * inside an IntersectionObserver callback, which our polyfill fires from
+   * setTimeout(...,0) immediately after the element is appended -- and that
+   * is the read that came back all zeros. If layout has not run by then,
+   * every row below reports zeros while the identical row above passes,
+   * and the bug is the polyfill measuring too eagerly rather than anything
+   * about positioned boxes.
+   *
+   * A real IntersectionObserver delivers entries after layout, so matching
+   * that is the fix if this reproduces. */
+  var late = mk('position:fixed;top:220px;left:10px;width:50px;height:50px;' +
+                'background:#c60;');
+  var t0 = check('fixed appended+measured same tick', late,
+                 { top: 220, left: 10, width: 50, height: 50 });
+
+  setTimeout(function () {
+    var t1 = check('same div, setTimeout 0', late,
+                   { top: 220, left: 10, width: 50, height: 50 });
+
+    setTimeout(function () {
+      var t2 = check('same div, setTimeout 100', late,
+                     { top: 220, left: 10, width: 50, height: 50 });
+
+      /* And through the observer itself, which is the exact path the wall
+       * takes. */
+      var io = new IntersectionObserver(function (entries) {
+        var r = entries[0].boundingClientRect;
+        var ok = r && r.top === 220 && r.left === 10 &&
+                 r.width === 50 && r.height === 50;
+        var t3 = '<div class="' + (ok ? 'pass' : 'fail') + '">' +
+                 (ok ? 'PASS ' : 'FAIL ') +
+                 'via IntersectionObserver entry got {top:' +
+                 (r ? r.top : '?') + ',left:' + (r ? r.left : '?') +
+                 ',width:' + (r ? r.width : '?') +
+                 ',height:' + (r ? r.height : '?') + '}</div>';
+        document.getElementById('out').innerHTML =
+          html + '<hr>' + t0 + t1 + t2 + t3;
+      });
+      io.observe(late);
+    }, 100);
+  }, 0);
+
+  document.getElementById('out').innerHTML = html;
+};
+</script>
+</body></html>

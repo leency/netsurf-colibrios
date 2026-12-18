@@ -48,6 +48,7 @@
 #include "javascript/js.h"
 #include "html/html.h"
 #include "text/textplain.h"
+#include "font/font.h"
 
 #include "netsurf/browser_window.h"
 #include "desktop/system_colour.h"
@@ -89,7 +90,18 @@
 #define LLCACHE_STORE_MIN_LIFETIME (60 * 30)
 
 /** default minimum bandwidth for backing store writeout. (byte/s) */
+#if defined(_KOLIBRIOS)
+/* Below this measured write bandwidth llcache_persist_slowcheck() shuts
+ * the disc cache down for the rest of the session. The desktop default
+ * of 128 KiB/s assumes the disc competes with a fast network; here the
+ * network (TLS handshakes especially) is far more expensive than even a
+ * slow synchronous FAT write, and losing the cache also loses the
+ * cross-restart conditional-fetch wins. Keep the valve only for truly
+ * pathological media. */
+#define LLCACHE_STORE_MIN_BANDWIDTH (8 * 1024)
+#else
 #define LLCACHE_STORE_MIN_BANDWIDTH (128 * 1024)
+#endif
 
 /** default maximum bandwidth for backing store writeout. (byte/s) */
 #define LLCACHE_STORE_MAX_BANDWIDTH (1024 * 1024)
@@ -194,6 +206,10 @@ nserror netsurf_init(const char *store_path)
 		return ret;
 
 	ret = textplain_init();
+	if (ret != NSERROR_OK)
+		return ret;
+
+	ret = font_init();
 	if (ret != NSERROR_OK)
 		return ret;
 

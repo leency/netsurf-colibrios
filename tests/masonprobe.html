@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<title>masonry probe: reading back an inline style written a task earlier</title>
+<!--
+  linux.org's article masonry writes `grid-auto-rows: 0` on the container and
+  reads it back from a LATER task (an image-load callback) to size each card's
+  row span. The read must see the write: answering from the box, whose style
+  the debounced re-box has not touched yet, gave `auto` -> `span NaN` -> eight
+  cards in one zero-height row, on top of each other.
+-->
+<style>
+.masonry { display: grid; grid-gap: 20px 10px;
+	grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); }
+.card { border: 1px solid #888; background: #eef; }
+.inner { display: flex; flex-flow: column; height: 100%; }
+.inner img { width: 100%; height: 120px; }
+#out { font: 12px monospace; white-space: pre; padding: 6px; background: #ffd }
+</style>
+<div id="out">running...</div>
+<div class="masonry">
+	<div class="card"><div class="inner"><div style="height:120px">card 1 (no image)</div></div></div>
+	<div class="card"><div class="inner">card 2<img src="netsurf.png"></div></div>
+	<div class="card"><div class="inner">card 3<img src="favicon.png"><img src="netsurf.png"></div></div>
+	<div class="card"><div class="inner"><div style="height:260px">card 4 (no image)</div></div></div>
+</div>
+<script>
+var L = [];
+function P(s) { L.push(s); document.getElementById('out').textContent = L.join('\n'); }
+
+window.addEventListener('load', function () {
+	var m = document.querySelector('.masonry');
+
+	m.style.gridAutoRows = '0';
+
+	/* A task later, exactly as the site's image callbacks are. */
+	setTimeout(function () {
+		var cs = getComputedStyle(m);
+		var gap = parseInt(cs.getPropertyValue('grid-row-gap'));
+		var auto = parseInt(cs.getPropertyValue('grid-auto-rows'));
+
+		P('grid-row-gap  = "' + cs.getPropertyValue('grid-row-gap') +
+			'" -> ' + gap);
+		P('grid-auto-rows= "' + cs.getPropertyValue('grid-auto-rows') +
+			'" -> ' + auto);
+
+		var cards = document.querySelectorAll('.card');
+		[].forEach.call(cards, function (b, i) {
+			var e = b.querySelector('.inner');
+			e.style.height = 'auto';
+			var h = parseInt(getComputedStyle(e)
+					.getPropertyValue('height'));
+			var span = Math.ceil((h + gap) / (auto + gap));
+			b.style.gridRowEnd = 'span ' + span;
+			e.style.height = '100%';
+			P('card ' + (i + 1) + ': height ' + h + ' -> span ' +
+				span + ' (read back "' + b.style.gridRowEnd + '")');
+		});
+
+		setTimeout(function () {
+			var r = [].map.call(cards, function (b) {
+				return b.getBoundingClientRect(); });
+			var bad = 0, i, j;
+
+			P('card boxes: ' + r.map(function (b) {
+				return '(' + (b.left | 0) + ',' + (b.top | 0) +
+					' ' + (b.width | 0) + 'x' +
+					(b.height | 0) + ')';
+			}).join(' '));
+
+			for (i = 0; i < r.length; i++)
+				for (j = i + 1; j < r.length; j++)
+					if (r[i].left < r[j].right - 1 &&
+					    r[j].left < r[i].right - 1 &&
+					    r[i].top < r[j].bottom - 1 &&
+					    r[j].top < r[i].bottom - 1)
+						bad++;
+
+			P((gap === 20 && auto === 0 && bad === 0) ?
+				'PASS: write read back, cards do not overlap' :
+				'FAIL: gap=' + gap + ' auto=' + auto +
+					' overlaps=' + bad);
+		}, 500);
+	}, 0);
+});
+</script>

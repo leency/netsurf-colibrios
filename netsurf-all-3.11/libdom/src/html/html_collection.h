@@ -8,6 +8,8 @@
 #ifndef dom_internal_html_collection_h_
 #define dom_internal_html_collection_h_
 
+#include <stdbool.h>
+
 #include <dom/html/html_collection.h>
 
 struct dom_node_internal;
@@ -25,6 +27,12 @@ struct dom_html_collection {
 			 * this collection
 			 */
 	void *ctx; /**< Context for the callback */
+	void (*ctx_destroy)(void *ctx);
+			/**< Released with the collection, for the
+			 * collections that own their context rather than
+			 * borrowing the document. NULL if there is nothing
+			 * to free.
+			 */
 	struct dom_html_document *doc;	/**< The document created this
 					 * collection
 					 */
@@ -32,6 +40,20 @@ struct dom_html_collection {
 			/**< The root node of this collection */
 	uint32_t refcnt;
 			/**< Reference counting */
+	bool children_only;
+			/**< Members are root's children, not its
+			 * descendants (Element.children) */
+
+	/**
+	 * Memoised walk; see the note above
+	 * dom_html_collection_get_length(). Valid only while cache_gen
+	 * equals the owning document's list_gen. cache_node is BORROWED.
+	 */
+	uint32_t cache_gen;
+	uint32_t cache_len;
+	bool cache_len_valid;
+	uint32_t cache_idx;
+	struct dom_node_internal *cache_node;
 };
 
 dom_exception _dom_html_collection_create(struct dom_html_document *doc,
@@ -48,6 +70,8 @@ dom_exception _dom_html_collection_initialise(struct dom_html_document *doc,
 void _dom_html_collection_finalise(struct dom_html_collection *col);
 
 void _dom_html_collection_destroy(struct dom_html_collection *col);
+
+/* Both are public; see include/dom/html/html_collection.h. */
 
 #endif
 

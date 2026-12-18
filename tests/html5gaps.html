@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>xhr.upload / relList.supports / form-state selectors</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  table { border-collapse: collapse; margin-bottom: 14px; }
+  td, th { border: 1px solid #ccc; padding: 3px 8px; text-align: left; }
+  .ok { color: #060; } .bad { color: #a00; font-weight: bold; }
+  h2 { font-size: 15px; margin: 18px 0 6px; }
+  code { font-size: 12px; }
+</style>
+
+<h1>html5test gaps</h1>
+<p>The three probes html5test uses, plus the behaviour behind them.</p>
+
+<table id="t"><tr><th>check<th>result<th>detail</table>
+
+<script>
+var rows = document.getElementById('t');
+function row(name, pass, detail) {
+  var tr = document.createElement('tr');
+  tr.innerHTML = '<td>' + name +
+                 '<td class="' + (pass ? 'ok' : 'bad') + '">' +
+                 (pass ? 'PASS' : 'FAIL') +
+                 '<td><code>' + String(detail === undefined ? '' : detail)
+                     .replace(/</g, '&lt;') + '</code>';
+  rows.appendChild(tr);
+
+  /* Also into the log: console.* lands in LOGS/NSDBG.TXT as JSLOG, so one
+   * run carries its own result and no screenshot is needed to read it. */
+  console.log('GAPS ' + (pass ? 'ok  ' : 'FAIL') + ' ' + name +
+              (detail === undefined || detail === '' ? '' : ' | ' + detail));
+}
+
+/* ---- 1. xhr.upload -------------------------------------------------- */
+
+/* The html5test probe, verbatim. */
+var xhr = new XMLHttpRequest();
+row('xhr: "upload" in new XMLHttpRequest()',
+    window.XMLHttpRequest && 'upload' in xhr, typeof xhr.upload);
+
+row('xhr: upload is an event target',
+    xhr.upload && typeof xhr.upload.addEventListener === 'function',
+    xhr.upload ? Object.keys(xhr.upload).join(',') : 'none');
+
+/* SameObject: a widget stashes it and expects the same one back. */
+row('xhr: upload is the same object each read', xhr.upload === xhr.upload);
+
+/* ---- 2. link.relList.supports --------------------------------------- */
+
+var link = document.createElement('link');
+row('link.relList exists', !!link.relList,
+    link.relList ? String(link.relList) : 'undefined');
+
+var hints = ['dns-prefetch', 'prefetch', 'preconnect', 'preload'];
+for (var i = 0; i < hints.length; i++) {
+  var ok = false, detail = '';
+  try {
+    ok = link.relList && link.relList.supports &&
+         link.relList.supports(hints[i]);
+  } catch (e) { detail = 'threw: ' + e; }
+  row('relList.supports("' + hints[i] + '")', ok, detail);
+}
+
+var made_up = true;
+try { made_up = link.relList.supports('not-a-real-rel'); } catch (e) { }
+row('relList.supports() says no to an invented token', made_up === false,
+    String(made_up));
+
+/* classList has no supported-token set: the spec wants a TypeError, not a
+ * false, so a caller can tell "no" from "the question does not apply". */
+var threw = false;
+try { document.createElement('div').classList.supports('x'); }
+catch (e) { threw = true; }
+row('classList.supports() throws TypeError', threw);
+
+/* ---- 3. form-state selectors ---------------------------------------- */
+
+var f = document.createElement('input');
+f.id = 'probeInput';
+f.setAttribute('type', 'text');
+document.body.appendChild(f);
+
+row(':valid matches a clean field', !!document.querySelector('#probeInput:valid'));
+
+if ('validity' in f && 'setCustomValidity' in f) {
+  f.setCustomValidity('nope');
+  row(':invalid follows setCustomValidity()',
+      !!document.querySelector('#probeInput:invalid'));
+  f.setCustomValidity('');
+} else {
+  row(':invalid follows setCustomValidity()', false, 'no validity API');
+}
+
+row(':optional matches a field with no required',
+    !!document.querySelector('#probeInput:optional'));
+f.setAttribute('required', 'required');
+row(':required matches once required is set',
+    !!document.querySelector('#probeInput:required'));
+row(':optional stops matching then',
+    !document.querySelector('#probeInput:optional'));
+
+f.setAttribute('type', 'number');
+f.setAttribute('min', '10');
+f.setAttribute('max', '20');
+f.setAttribute('value', '15');
+row(':in-range for 15 in [10,20]',
+    !!document.querySelector('#probeInput:in-range'));
+f.setAttribute('value', '25');
+row(':out-of-range for 25 in [10,20]',
+    !!document.querySelector('#probeInput:out-of-range'));
+
+/* A field with no limits is in neither. */
+f.removeAttribute('min');
+f.removeAttribute('max');
+row('no limits: neither :in-range nor :out-of-range',
+    !document.querySelector('#probeInput:in-range') &&
+    !document.querySelector('#probeInput:out-of-range'));
+document.body.removeChild(f);
+
+var ro = document.createElement('input');
+ro.id = 'probeRO';
+ro.setAttribute('type', 'text');
+ro.setAttribute('readonly', 'readonly');
+document.body.appendChild(ro);
+row(':read-only matches a readonly field',
+    !!document.querySelector('#probeRO:read-only'));
+row(':read-write does not', !document.querySelector('#probeRO:read-write'));
+document.body.removeChild(ro);
+
+/* contenteditable, which is where the two selectors are inherited. */
+var ce = document.createElement('div');
+ce.id = 'probeCE';
+ce.contentEditable = true;
+document.body.appendChild(ce);
+var nested = document.createElement('div');
+nested.id = 'probeCENested';
+nested.contentEditable = false;
+ce.appendChild(nested);
+var deep = document.createElement('span');
+deep.id = 'probeCEDeep';
+ce.appendChild(deep);
+
+row(':read-write matches contenteditable=true',
+    document.querySelector('#probeCE:read-write') === ce);
+row(':read-only matches contenteditable=false inside it',
+    document.querySelector('#probeCENested:read-only') === nested);
+row(':read-write is inherited by a plain child',
+    document.querySelector('#probeCEDeep:read-write') === deep);
+document.body.removeChild(ce);
+
+/* element.matches() shares the matcher, so it must agree. */
+var m = document.createElement('input');
+m.setAttribute('type', 'text');
+m.setAttribute('required', 'required');
+document.body.appendChild(m);
+row('element.matches(":required") agrees', m.matches(':required'));
+document.body.removeChild(m);
+</script>

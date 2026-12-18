@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>canvas toDataURL / toBlob export</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  table { border-collapse: collapse; margin-bottom: 16px; }
+  td, th { border: 1px solid #ccc; padding: 3px 8px; text-align: left; }
+  .ok { color: #060; } .bad { color: #a00; font-weight: bold; }
+  img { border: 1px solid #ccc; vertical-align: middle; }
+  code { font-size: 12px; }
+</style>
+
+<h1>canvas export</h1>
+<p>Mirrors the html5test probes: a canvas that was never given a context must
+still export, and the data URL must carry the type that was asked for.</p>
+
+<table id="t"><tr><th>check<th>result<th>detail</table>
+
+<p>Decoded back into &lt;img&gt; (both should show the same red/blue split,
+the JPEG a little softer):<br>
+  png: <img id="ipng" alt="png"> jpeg: <img id="ijpeg" alt="jpeg"></p>
+
+<script>
+var rows = document.getElementById('t');
+
+function row(name, pass, detail) {
+  var tr = document.createElement('tr');
+  tr.innerHTML = '<td>' + name +
+                 '<td class="' + (pass ? 'ok' : 'bad') + '">' +
+                 (pass ? 'PASS' : 'FAIL') +
+                 '<td><code>' + String(detail).replace(/</g, '&lt;') + '</code>';
+  rows.appendChild(tr);
+}
+
+/* 1-2: the html5test probes, verbatim -- a bare createElement('canvas')
+ * with no context ever taken. */
+var bare = document.createElement('canvas');
+var png = '', jpeg = '';
+
+try { png = bare.toDataURL('image/png'); } catch (e) { png = 'threw: ' + e; }
+row('bare canvas -> image/png', png.substring(5, 14) == 'image/png',
+    png.substring(0, 40) + ' (' + png.length + ' chars)');
+
+try { jpeg = bare.toDataURL('image/jpeg'); } catch (e) { jpeg = 'threw: ' + e; }
+row('bare canvas -> image/jpeg', jpeg.substring(5, 15) == 'image/jpeg',
+    jpeg.substring(0, 40) + ' (' + jpeg.length + ' chars)');
+
+/* 3: an unsupported type falls back to some image rather than throwing.
+ * (In a browser that has WebP encoding this is image/webp; here it is the
+ * spec's fallback, image/png. Either way it must not throw.) */
+var webp = '';
+try { webp = bare.toDataURL('image/webp'); } catch (e) { webp = 'threw: ' + e; }
+row('unknown type does not throw', webp.substring(0, 11) == 'data:image/',
+    webp.substring(0, 40));
+
+/* 4-6: a canvas with actual pixels in it. */
+var c = document.createElement('canvas');
+c.width = 64; c.height = 32;
+var g = c.getContext('2d');
+g.fillStyle = '#f00'; g.fillRect(0, 0, 32, 32);
+g.fillStyle = '#00f'; g.fillRect(32, 0, 32, 32);
+
+var dpng = c.toDataURL();
+row('drawn canvas, no argument -> png', dpng.substring(5, 14) == 'image/png',
+    dpng.substring(0, 30) + ' (' + dpng.length + ' chars)');
+
+var djpeg = c.toDataURL('image/jpeg');
+row('drawn canvas -> jpeg', djpeg.substring(5, 15) == 'image/jpeg',
+    djpeg.substring(0, 30) + ' (' + djpeg.length + ' chars)');
+
+/* Quality has to move the size, or it is being ignored. */
+var lo = c.toDataURL('image/jpeg', 0.1).length;
+var hi = c.toDataURL('image/jpeg', 1.0).length;
+row('jpeg quality is honoured', lo < hi, 'q0.1=' + lo + ' q1.0=' + hi);
+
+/* 7: toBlob reports the type it produced. */
+var done = false;
+try {
+  c.toBlob(function (b) {
+    done = true;
+    row('toBlob(image/jpeg) type', b && b.type == 'image/jpeg',
+        b ? (b.type + ', ' + b.size + ' bytes') : 'null');
+  }, 'image/jpeg');
+} catch (e) {
+  row('toBlob(image/jpeg) type', false, 'threw: ' + e);
+  done = true;
+}
+/* The spec makes that callback a task, so a conforming browser has not run
+ * it yet -- and nothing orders it against load. Complain only after the page
+ * has had time to settle. */
+window.addEventListener('load', function () {
+  setTimeout(function () {
+    if (!done) { row('toBlob(image/jpeg) type', false, 'callback never ran'); }
+  }, 300);
+});
+
+/* The bytes have to survive a round trip through the image decoder. */
+document.getElementById('ipng').src = dpng;
+document.getElementById('ijpeg').src = djpeg;
+</script>

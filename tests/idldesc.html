@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<title>IDL descriptors read off interface prototypes</title>
+<meta name="ns-sweep" content="measure">
+<body style="font:12px monospace">
+<pre id="out">running...</pre>
+<script>
+/* Every (interface, property) pair that transcend-cdn's airgap.js -- the
+ * consent bundle on vimeo.com -- reads with
+ *
+ *     Object.getOwnPropertyDescriptor(Interface.prototype, name)
+ *
+ * at load time, extracted from the bundle itself. The third column is what it
+ * does with the result: 'get'/'set' means it dereferences immediately, so a
+ * missing descriptor is a TypeError that takes the whole module down; '' means
+ * it keeps the descriptor and null-checks later.
+ *
+ * This is a wrapping/interception idiom, not something peculiar to one site:
+ * a library that has to see every DOM write reaches for the interface's own
+ * accessor rather than the element's. So the pairs below are worth holding to
+ * even though only some of them have bitten.
+ */
+var PAIRS = [
+  ['RegExp', 'source', 'get'],
+  ['RegExp', 'flags', 'get'],
+  ['URLSearchParams', 'size', ''],
+  ['Node', 'nodeType', 'get'],
+  ['Node', 'childNodes', 'get'],
+  ['Node', 'parentNode', 'get'],
+  ['Node', 'parentElement', 'get'],
+  ['Node', 'firstChild', 'get'],
+  ['Document', 'cookie', ''],
+  ['Document', 'implementation', 'get'],
+  ['Node', 'ownerDocument', 'get'],
+  ['Document', 'defaultView', 'get'],
+  ['Document', 'currentScript', 'get'],
+  ['Document', 'readyState', 'get'],
+  ['Element', 'tagName', 'get'],
+  ['Element', 'namespaceURI', 'get'],
+  ['Element', 'firstElementChild', 'get'],
+  ['Navigator', 'languages', 'get'],
+  ['Range', 'commonAncestorContainer', 'get'],
+  ['Set', 'size', 'get'],
+  ['Map', 'size', 'get'],
+  ['HTMLInputElement', 'value', 'set'],
+  ['ValidityState', 'valid', 'get'],
+  ['HTMLCollection', 'length', 'get'],
+  ['HTMLElement', 'dataset', 'get'],
+  ['SVGElement', 'dataset', 'get'],
+  ['Document', 'documentElement', 'get'],
+  ['Document', 'body', 'get'],
+  ['Document', 'head', 'get'],
+  ['Document', 'xmlVersion', ''],
+  ['HTMLFormElement', 'action', ''],
+  ['HTMLFormElement', 'enctype', ''],
+  ['HTMLFormElement', 'method', ''],
+  ['Node', 'isConnected', ''],
+  ['Element', 'innerHTML', ''],
+  ['Element', 'outerHTML', ''],
+  ['ShadowRoot', 'innerHTML', ''],
+  ['HTMLScriptElement', 'src', ''],
+  ['HTMLImageElement', 'src', ''],
+  ['HTMLImageElement', 'currentSrc', ''],
+  ['HTMLImageElement', 'srcset', ''],
+  ['HTMLSourceElement', 'src', ''],
+  ['HTMLSourceElement', 'srcset', ''],
+  ['HTMLMediaElement', 'src', ''],
+  ['HTMLMediaElement', 'currentSrc', ''],
+  ['HTMLIFrameElement', 'src', ''],
+  ['HTMLIFrameElement', 'credentialless', ''],
+  ['HTMLEmbedElement', 'src', ''],
+  ['HTMLFrameElement', 'src', ''],
+  ['HTMLIFrameElement', 'srcdoc', ''],
+  ['HTMLAnchorElement', 'ping', ''],
+  ['HTMLAnchorElement', 'download', ''],
+  ['HTMLObjectElement', 'data', ''],
+  ['HTMLAnchorElement', 'href', ''],
+  ['Attr', 'name', ''],
+  ['Attr', 'value', ''],
+  ['Request', 'url', 'get'],
+  ['XMLHttpRequest', 'withCredentials', ''],
+  ['XMLHttpRequest', 'readyState', 'get'],
+  ['CookieChangeEvent', 'changed', 'get'],
+  ['CookieChangeEvent', 'deleted', 'get']
+];
+
+var out = [], missing = 0, absent = 0;
+
+function log(t) {
+  /* The <pre> is for a human; the console is what a scripted run
+   * reads, since it lands in LOGS/NSDBG.TXT as JSLOG. */
+  try { console.log(t); } catch (e) { }
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+for (var i = 0; i < PAIRS.length; i++) {
+  var name = PAIRS[i][0], prop = PAIRS[i][1], want = PAIRS[i][2];
+  var C = window[name];
+
+  if (typeof C !== 'function' || !C.prototype) {
+    absent++;
+    log('NOINTERFACE ' + name + ' (wanted .' + prop + ')');
+    continue;
+  }
+
+  var d = Object.getOwnPropertyDescriptor(C.prototype, prop);
+  if (!d) {
+    missing++;
+    log((want ? 'THROWS      ' : 'missing     ') + name + '.' + prop);
+    continue;
+  }
+  if (want && typeof d[want] !== 'function') {
+    missing++;
+    log('NOT-' + want.toUpperCase() + '     ' + name + '.' + prop +
+        ' is a data property');
+  }
+}
+
+log('\n' + PAIRS.length + ' pairs, ' + missing + ' missing, ' +
+    absent + ' interfaces absent');
+document.title = (missing + absent) ? ((missing + absent) + ' gaps')
+                                    : 'all present';
+</script>
+</body>

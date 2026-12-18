@@ -1,0 +1,99 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>phshown</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- `:placeholder-shown` said no for a <textarea placeholder> that had never
+     been typed into (tests/redditbits.html), which is what takes reddit's
+     search hint off the screen: the component hides the native placeholder
+     and un-hides its own centred one with
+     `.label-container:not(:has(textarea:placeholder-shown)) .cp{display:none}`.
+     Both halves then say "hidden". This narrows it: which control, built
+     which way, and what does the DOM say its value is. -->
+
+<div id="light">
+  <textarea id="t_parser" placeholder="hint"></textarea>
+  <input id="i_parser" placeholder="hint">
+  <textarea id="t_empty"></textarea>
+  <textarea id="t_typed" placeholder="hint">typed</textarea>
+</div>
+<div id="made"></div>
+<div id="ihtml"></div>
+<div id="shadow"></div>
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('PH ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+function m(el, sel) {
+  try { return el.matches(sel); } catch (e) { return 'threw:' + e; }
+}
+
+/* created by script */
+var made = document.createElement('textarea');
+made.setAttribute('placeholder', 'hint');
+document.getElementById('made').appendChild(made);
+
+/* created by innerHTML, light DOM */
+document.getElementById('ihtml').innerHTML =
+  '<textarea id="t_ihtml" placeholder="hint"></textarea>';
+var ih = document.getElementById('t_ihtml');
+
+/* created by innerHTML inside a shadow root */
+var sh = document.createElement('x-sh');
+document.getElementById('shadow').appendChild(sh);
+var sr = sh.attachShadow({ mode: 'open' });
+sr.innerHTML = '<div class="lc"><textarea placeholder="hint"></textarea></div>';
+var st = sr.querySelector('textarea');
+
+setTimeout(function () {
+  var tp = document.getElementById('t_parser');
+  var ip = document.getElementById('i_parser');
+  var te = document.getElementById('t_empty');
+  var tt = document.getElementById('t_typed');
+
+  say('--- what the DOM says about the parser textarea ---');
+  chk('nodeName', tp.nodeName, 'TEXTAREA');
+  chk('getAttribute(placeholder)', tp.getAttribute('placeholder'), 'hint');
+  chk('.placeholder', tp.placeholder, 'hint');
+  chk('.value', JSON.stringify(tp.value), '""');
+  chk('.defaultValue', JSON.stringify(tp.defaultValue), '""');
+  chk('.textContent', JSON.stringify(tp.textContent), '""');
+  chk('childNodes.length', tp.childNodes.length, 0);
+
+  say('--- :placeholder-shown, control by control ---');
+  chk('textarea from the parser', m(tp, ':placeholder-shown'), 'true');
+  chk('input from the parser', m(ip, ':placeholder-shown'), 'true');
+  chk('textarea with no placeholder', m(te, ':placeholder-shown'), 'false');
+  chk('textarea with text typed in', m(tt, ':placeholder-shown'), 'false');
+  chk('textarea from createElement', m(made, ':placeholder-shown'), 'true');
+  chk('textarea from innerHTML', m(ih, ':placeholder-shown'), 'true');
+  chk('textarea inside a shadow root', m(st, ':placeholder-shown'), 'true');
+
+  say('--- and what the typed one reports ---');
+  chk('typed .value', JSON.stringify(tt.value), '"typed"');
+
+  say('--- the same through a sheet, not matches() ---');
+  var s = document.createElement('style');
+  s.textContent = 'textarea:placeholder-shown{width:123px}' +
+                  '.lc:has(textarea:placeholder-shown) textarea{height:77px}';
+  document.head.appendChild(s);
+  setTimeout(function () {
+    chk('sheet width on parser textarea',
+        getComputedStyle(tp).width, '123px');
+    /* NOT 77px: the rule above is in a DOCUMENT sheet and `.lc` is inside a
+     * shadow root, which document rules do not reach -- so "no match" is the
+     * right answer and the UA height stands. The shadow root's OWN sheet is
+     * the case that matters, and tests/phshown2.html covers it. */
+    chk('document sheet does not reach into a shadow root',
+        getComputedStyle(st).height === '77px', 'false');
+    say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+    document.getElementById('out').textContent = lines.join('\n');
+  }, 200);
+}, 250);
+</script>

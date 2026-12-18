@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>flex 1/2: container properties</title>
+<link rel="stylesheet" href="fgcheck.css">
+<style>
+/* Every container is 240px wide so the arithmetic in the checks is fixed.
+   Item defaults (40x20) come from fgcheck.css. */
+.box { width: 240px; }
+.w100 .i { width: 100px; }
+
+/* --- display / direction / flow ------------------------------------- */
+.df   { display: flex; }
+.dif  { display: inline-flex; }
+.rr   { display: flex; flex-direction: row-reverse; }
+.col  { display: flex; flex-direction: column; }
+.colr { display: flex; flex-direction: column-reverse; height: 60px; }
+.flow { display: flex; flex-flow: column wrap; height: 60px; }
+
+/* --- wrapping -------------------------------------------------------- */
+.nowrap { display: flex; flex-wrap: nowrap; }
+.wrap   { display: flex; flex-wrap: wrap; }
+.wrapr  { display: flex; flex-wrap: wrap-reverse; align-content: flex-start;
+	  height: 60px; }
+
+/* --- justify-content -------------------------------------------------- */
+.jc { display: flex; }
+.jc-s  { justify-content: flex-start; }
+.jc-e  { justify-content: flex-end; }
+.jc-c  { justify-content: center; }
+.jc-sb { justify-content: space-between; }
+.jc-sa { justify-content: space-around; }
+.jc-se { justify-content: space-evenly; }
+
+/* --- align-items ------------------------------------------------------ */
+.ai { display: flex; height: 60px; }
+.ai-s  { align-items: flex-start; }
+.ai-e  { align-items: flex-end; }
+.ai-c  { align-items: center; }
+.ai-st { align-items: stretch; }
+.ai-st .i { height: auto; }
+.ai-bl { align-items: baseline; }
+.ai-bl #bl-b { padding-top: 10px; }
+
+/* --- align-content (multi-line) --------------------------------------- */
+.ac { display: flex; flex-wrap: wrap; height: 120px; }
+.ac .i { width: 100px; }
+.ac-s  { align-content: flex-start; }
+.ac-e  { align-content: flex-end; }
+.ac-c  { align-content: center; }
+.ac-sb { align-content: space-between; }
+.ac-sa { align-content: space-around; }
+.ac-se { align-content: space-evenly; }
+.ac-st { align-content: stretch; }
+
+/* --- gaps -------------------------------------------------------------- */
+.gc { display: flex; column-gap: 20px; }
+.gr { display: flex; flex-wrap: wrap; row-gap: 12px; }
+.gr .i { width: 100px; }
+.gs { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.gs .i { width: 100px; }
+.gp { display: flex; column-gap: 10%; }
+</style>
+</head>
+<body>
+<h1>flex, part 1 &mdash; container properties
+	<span class="sub">(flex2.html = item properties)</span></h1>
+<nav>flex1.html | <a href="flex2.html">flex2.html</a> |
+	<a href="grid1.html">grid1.html</a> | <a href="grid2.html">grid2.html</a> |
+	<a href="fgindex.html">index</a></nav>
+<div id="banner">running... (JS off? the demos above are still readable by eye)</div>
+
+<h2 class="sec">display / flex-direction / flex-flow</h2>
+
+<div class="case" id="c-df">
+<h3>display: flex</h3><div class="desc">3 x 40px, in a row</div>
+<div class="box df" id="df"><div class="i" id="df-a">a</div
+	><div class="i b" id="df-b">b</div><div class="i c" id="df-c">c</div></div>
+</div>
+
+<div class="case" id="c-dif">
+<h3>display: inline-flex</h3><div class="desc">shrink-to-fit = 120px</div>
+<div><span class="dif" id="dif"><span class="i" id="dif-a">a</span
+	><span class="i b" id="dif-b">b</span
+	><span class="i c" id="dif-c">c</span></span><span id="dif-after">after</span></div>
+</div>
+
+<div class="case" id="c-rr">
+<h3>flex-direction: row-reverse</h3><div class="desc">a at the right edge</div>
+<div class="box rr" id="rr"><div class="i" id="rr-a">a</div
+	><div class="i b" id="rr-b">b</div><div class="i c" id="rr-c">c</div></div>
+</div>
+
+<div class="case" id="c-col">
+<h3>flex-direction: column</h3><div class="desc">auto height = 60px</div>
+<div class="box col" id="col"><div class="i" id="col-a">a</div
+	><div class="i b" id="col-b">b</div><div class="i c" id="col-c">c</div></div>
+</div>
+
+<div class="case" id="c-colr">
+<h3>flex-direction: column-reverse</h3><div class="desc">h=60, a at bottom</div>
+<div class="box colr" id="colr"><div class="i" id="colr-a">a</div
+	><div class="i b" id="colr-b">b</div><div class="i c" id="colr-c">c</div></div>
+</div>
+
+<div class="case" id="c-flow">
+<h3>flex-flow: column wrap</h3><div class="desc">h=60; 2 columns stretch to 120</div>
+<div class="box flow" id="flow"><div class="i" id="flow-a">a</div
+	><div class="i b" id="flow-b">b</div><div class="i c" id="flow-c">c</div
+	><div class="i d" id="flow-d">d</div></div>
+</div>
+
+<h2 class="sec">flex-wrap</h2>
+
+<div class="case" id="c-nowrap">
+<h3>flex-wrap: nowrap</h3><div class="desc">3 x 100 shrink to 80</div>
+<div class="box nowrap w100" id="nw"><div class="i" id="nw-a">a</div
+	><div class="i b" id="nw-b">b</div><div class="i c" id="nw-c">c</div></div>
+</div>
+
+<div class="case" id="c-wrap">
+<h3>flex-wrap: wrap</h3><div class="desc">c drops to line 2</div>
+<div class="box wrap w100" id="wr"><div class="i" id="wr-a">a</div
+	><div class="i b" id="wr-b">b</div><div class="i c" id="wr-c">c</div></div>
+</div>
+
+<div class="case" id="c-wrapr">
+<h3>flex-wrap: wrap-reverse</h3><div class="desc">line 1 at the bottom</div>
+<div class="box wrapr w100" id="wv"><div class="i" id="wv-a">a</div
+	><div class="i b" id="wv-b">b</div><div class="i c" id="wv-c">c</div></div>
+</div>
+
+<h2 class="sec">justify-content (main axis, 240 - 3x40 = 120 free)</h2>
+
+<div class="case" id="c-jcs">
+<h3>justify-content: flex-start</h3><div class="desc">0 / 40 / 80</div>
+<div class="box jc jc-s" id="jcs"><div class="i" id="jcs-a">a</div
+	><div class="i b" id="jcs-b">b</div><div class="i c" id="jcs-c">c</div></div>
+</div>
+
+<div class="case" id="c-jce">
+<h3>justify-content: flex-end</h3><div class="desc">120 / 160 / 200</div>
+<div class="box jc jc-e" id="jce"><div class="i" id="jce-a">a</div
+	><div class="i b" id="jce-b">b</div><div class="i c" id="jce-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcc">
+<h3>justify-content: center</h3><div class="desc">60 / 100 / 140</div>
+<div class="box jc jc-c" id="jcc"><div class="i" id="jcc-a">a</div
+	><div class="i b" id="jcc-b">b</div><div class="i c" id="jcc-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcsb">
+<h3>justify-content: space-between</h3><div class="desc">0 / 100 / 200</div>
+<div class="box jc jc-sb" id="jcsb"><div class="i" id="jcsb-a">a</div
+	><div class="i b" id="jcsb-b">b</div><div class="i c" id="jcsb-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcsa">
+<h3>justify-content: space-around</h3><div class="desc">20 / 100 / 180</div>
+<div class="box jc jc-sa" id="jcsa"><div class="i" id="jcsa-a">a</div
+	><div class="i b" id="jcsa-b">b</div><div class="i c" id="jcsa-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcse">
+<h3>justify-content: space-evenly</h3><div class="desc">30 / 100 / 170</div>
+<div class="box jc jc-se" id="jcse"><div class="i" id="jcse-a">a</div
+	><div class="i b" id="jcse-b">b</div><div class="i c" id="jcse-c">c</div></div>
+</div>
+
+<h2 class="sec">align-items (cross axis, container h=60)</h2>
+
+<div class="case" id="c-ais">
+<h3>align-items: flex-start</h3><div class="desc">y = 0</div>
+<div class="box ai ai-s" id="ais"><div class="i" id="ais-a">a</div
+	><div class="i b" id="ais-b">b</div></div>
+</div>
+
+<div class="case" id="c-aie">
+<h3>align-items: flex-end</h3><div class="desc">y = 40</div>
+<div class="box ai ai-e" id="aie"><div class="i" id="aie-a">a</div
+	><div class="i b" id="aie-b">b</div></div>
+</div>
+
+<div class="case" id="c-aic">
+<h3>align-items: center</h3><div class="desc">y = 20</div>
+<div class="box ai ai-c" id="aic"><div class="i" id="aic-a">a</div
+	><div class="i b" id="aic-b">b</div></div>
+</div>
+
+<div class="case" id="c-aist">
+<h3>align-items: stretch</h3><div class="desc">auto height -&gt; 60</div>
+<div class="box ai ai-st" id="aist"><div class="i" id="aist-a">a</div
+	><div class="i b" id="aist-b">b</div></div>
+</div>
+
+<div class="case" id="c-aibl">
+<h3>align-items: baseline</h3><div class="desc">b has padding-top:10</div>
+<div class="box ai ai-bl" id="aibl"><div class="i" id="bl-a">a</div
+	><div class="i b" id="bl-b">b</div></div>
+</div>
+
+<h2 class="sec">align-content (2 lines of 20 in h=120, 80 free)</h2>
+
+<div class="case" id="c-acs">
+<h3>align-content: flex-start</h3><div class="desc">0 / 20</div>
+<div class="box ac ac-s" id="acs"><div class="i" id="acs-a">a</div
+	><div class="i b" id="acs-b">b</div><div class="i c" id="acs-c">c</div
+	><div class="i d" id="acs-d">d</div></div>
+</div>
+
+<div class="case" id="c-ace">
+<h3>align-content: flex-end</h3><div class="desc">80 / 100</div>
+<div class="box ac ac-e" id="ace"><div class="i" id="ace-a">a</div
+	><div class="i b" id="ace-b">b</div><div class="i c" id="ace-c">c</div
+	><div class="i d" id="ace-d">d</div></div>
+</div>
+
+<div class="case" id="c-acc">
+<h3>align-content: center</h3><div class="desc">40 / 60</div>
+<div class="box ac ac-c" id="acc"><div class="i" id="acc-a">a</div
+	><div class="i b" id="acc-b">b</div><div class="i c" id="acc-c">c</div
+	><div class="i d" id="acc-d">d</div></div>
+</div>
+
+<div class="case" id="c-acsb">
+<h3>align-content: space-between</h3><div class="desc">0 / 100</div>
+<div class="box ac ac-sb" id="acsb"><div class="i" id="acsb-a">a</div
+	><div class="i b" id="acsb-b">b</div><div class="i c" id="acsb-c">c</div
+	><div class="i d" id="acsb-d">d</div></div>
+</div>
+
+<div class="case" id="c-acsa">
+<h3>align-content: space-around</h3><div class="desc">20 / 80</div>
+<div class="box ac ac-sa" id="acsa"><div class="i" id="acsa-a">a</div
+	><div class="i b" id="acsa-b">b</div><div class="i c" id="acsa-c">c</div
+	><div class="i d" id="acsa-d">d</div></div>
+</div>
+
+<div class="case" id="c-acse">
+<h3>align-content: space-evenly</h3><div class="desc">26.7 / 73.3</div>
+<div class="box ac ac-se" id="acse"><div class="i" id="acse-a">a</div
+	><div class="i b" id="acse-b">b</div><div class="i c" id="acse-c">c</div
+	><div class="i d" id="acse-d">d</div></div>
+</div>
+
+<div class="case" id="c-acst">
+<h3>align-content: stretch</h3><div class="desc">lines 60 tall: 0 / 60</div>
+<div class="box ac ac-st" id="acst"><div class="i" id="acst-a">a</div
+	><div class="i b" id="acst-b">b</div><div class="i c" id="acst-c">c</div
+	><div class="i d" id="acst-d">d</div></div>
+</div>
+
+<h2 class="sec">gap / row-gap / column-gap</h2>
+
+<div class="case" id="c-gc">
+<h3>column-gap: 20px</h3><div class="desc">0 / 60 / 120</div>
+<div class="box gc" id="gc"><div class="i" id="gc-a">a</div
+	><div class="i b" id="gc-b">b</div><div class="i c" id="gc-c">c</div></div>
+</div>
+
+<div class="case" id="c-gr">
+<h3>row-gap: 12px</h3><div class="desc">line 2 at y = 32</div>
+<div class="box gr" id="gr"><div class="i" id="gr-a">a</div
+	><div class="i b" id="gr-b">b</div><div class="i c" id="gr-c">c</div></div>
+</div>
+
+<div class="case" id="c-gs">
+<h3>gap: 8px 16px</h3><div class="desc">row 8, column 16</div>
+<div class="box gs" id="gs"><div class="i" id="gs-a">a</div
+	><div class="i b" id="gs-b">b</div><div class="i c" id="gs-c">c</div></div>
+</div>
+
+<div class="case" id="c-gp">
+<h3>column-gap: 10%</h3><div class="desc">10% of 240 = 24</div>
+<div class="box gp" id="gp"><div class="i" id="gp-a">a</div
+	><div class="i b" id="gp-b">b</div><div class="i c" id="gp-c">c</div></div>
+</div>
+
+<div id="log">running...</div>
+
+<script src="fgcheck.js"></script>
+<script>
+(function () {
+	var dx = FG.dx, dy = FG.dy, w = FG.w, h = FG.h, test = FG.test;
+
+	test("c-df", function (t) {
+		t.eq("a.x", dx("df-a", "df"), 0);
+		t.eq("b.x", dx("df-b", "df"), 40);
+		t.eq("c.x", dx("df-c", "df"), 80);
+		t.eq("a.y", dy("df-a", "df"), 0);
+		t.eq("box.h", h("df"), 20);
+	});
+
+	test("c-dif", function (t) {
+		t.eq("box.w", w("dif"), 120);
+		t.eq("c.x", dx("dif-c", "dif"), 80);
+		/* inline-flex stays on the line: the text after it is to its right,
+		   not below. */
+		t.gt("after.x", dx("dif-after", "dif"), 100);
+		t.eq("after.y", dy("dif-after", "dif"), 0, 6);
+	});
+
+	test("c-rr", function (t) {
+		t.eq("a.x", dx("rr-a", "rr"), 200);
+		t.eq("b.x", dx("rr-b", "rr"), 160);
+		t.eq("c.x", dx("rr-c", "rr"), 120);
+	});
+
+	test("c-col", function (t) {
+		t.eq("a.y", dy("col-a", "col"), 0);
+		t.eq("b.y", dy("col-b", "col"), 20);
+		t.eq("c.y", dy("col-c", "col"), 40);
+		t.eq("b.x", dx("col-b", "col"), 0);
+		t.eq("box.h", h("col"), 60);
+	});
+
+	test("c-colr", function (t) {
+		t.eq("a.y", dy("colr-a", "colr"), 40);
+		t.eq("b.y", dy("colr-b", "colr"), 20);
+		t.eq("c.y", dy("colr-c", "colr"), 0);
+	});
+
+	test("c-flow", function (t) {
+		t.eq("c.y", dy("flow-c", "flow"), 40);
+		t.eq("d.y", dy("flow-d", "flow"), 0);
+		/* align-content defaults to stretch, so the two columns share
+		   the 240px cross size: 120 each. */
+		t.eq("d.x", dx("flow-d", "flow"), 120);
+	});
+
+	test("c-nowrap", function (t) {
+		t.eq("a.w", w("nw-a"), 80);
+		t.eq("c.w", w("nw-c"), 80);
+		t.eq("c.x", dx("nw-c", "nw"), 160);
+		t.eq("box.h", h("nw"), 20);
+	});
+
+	test("c-wrap", function (t) {
+		t.eq("b.x", dx("wr-b", "wr"), 100);
+		t.eq("c.x", dx("wr-c", "wr"), 0);
+		t.eq("c.y", dy("wr-c", "wr"), 20);
+		t.eq("a.w", w("wr-a"), 100);
+		t.eq("box.h", h("wr"), 40);
+	});
+
+	test("c-wrapr", function (t) {
+		t.eq("a.y", dy("wv-a", "wv"), 40);
+		t.eq("c.y", dy("wv-c", "wv"), 20);
+		t.eq("c.x", dx("wv-c", "wv"), 0);
+	});
+
+	test("c-jcs", function (t) {
+		t.eq("a.x", dx("jcs-a", "jcs"), 0);
+		t.eq("b.x", dx("jcs-b", "jcs"), 40);
+		t.eq("c.x", dx("jcs-c", "jcs"), 80);
+	});
+	test("c-jce", function (t) {
+		t.eq("a.x", dx("jce-a", "jce"), 120);
+		t.eq("b.x", dx("jce-b", "jce"), 160);
+		t.eq("c.x", dx("jce-c", "jce"), 200);
+	});
+	test("c-jcc", function (t) {
+		t.eq("a.x", dx("jcc-a", "jcc"), 60);
+		t.eq("b.x", dx("jcc-b", "jcc"), 100);
+		t.eq("c.x", dx("jcc-c", "jcc"), 140);
+	});
+	test("c-jcsb", function (t) {
+		t.eq("a.x", dx("jcsb-a", "jcsb"), 0);
+		t.eq("b.x", dx("jcsb-b", "jcsb"), 100);
+		t.eq("c.x", dx("jcsb-c", "jcsb"), 200);
+	});
+	test("c-jcsa", function (t) {
+		t.eq("a.x", dx("jcsa-a", "jcsa"), 20);
+		t.eq("b.x", dx("jcsa-b", "jcsa"), 100);
+		t.eq("c.x", dx("jcsa-c", "jcsa"), 180);
+	});
+	test("c-jcse", function (t) {
+		t.eq("a.x", dx("jcse-a", "jcse"), 30);
+		t.eq("b.x", dx("jcse-b", "jcse"), 100);
+		t.eq("c.x", dx("jcse-c", "jcse"), 170);
+	});
+
+	test("c-ais", function (t) {
+		t.eq("a.y", dy("ais-a", "ais"), 0);
+		t.eq("a.h", h("ais-a"), 20);
+	});
+	test("c-aie", function (t) {
+		t.eq("a.y", dy("aie-a", "aie"), 40);
+	});
+	test("c-aic", function (t) {
+		t.eq("a.y", dy("aic-a", "aic"), 20);
+	});
+	test("c-aist", function (t) {
+		t.eq("a.h", h("aist-a"), 60);
+		t.eq("a.y", dy("aist-a", "aist"), 0);
+	});
+	test("c-aibl", function (t) {
+		/* b's content box starts 10px lower, so a slides down 10px to put the
+		   two first baselines on one line. */
+		t.eq("a.y", dy("bl-a", "aibl"), 10);
+		t.eq("b.y", dy("bl-b", "aibl"), 0);
+		t.eq("b.h", h("bl-b"), 30);
+	});
+
+	test("c-acs", function (t) {
+		t.eq("line1.y", dy("acs-a", "acs"), 0);
+		t.eq("line2.y", dy("acs-c", "acs"), 20);
+	});
+	test("c-ace", function (t) {
+		t.eq("line1.y", dy("ace-a", "ace"), 80);
+		t.eq("line2.y", dy("ace-c", "ace"), 100);
+	});
+	test("c-acc", function (t) {
+		t.eq("line1.y", dy("acc-a", "acc"), 40);
+		t.eq("line2.y", dy("acc-c", "acc"), 60);
+	});
+	test("c-acsb", function (t) {
+		t.eq("line1.y", dy("acsb-a", "acsb"), 0);
+		t.eq("line2.y", dy("acsb-c", "acsb"), 100);
+	});
+	test("c-acsa", function (t) {
+		t.eq("line1.y", dy("acsa-a", "acsa"), 20);
+		t.eq("line2.y", dy("acsa-c", "acsa"), 80);
+	});
+	test("c-acse", function (t) {
+		t.eq("line1.y", dy("acse-a", "acse"), 26.67, 1.5);
+		t.eq("line2.y", dy("acse-c", "acse"), 73.33, 1.5);
+	});
+	test("c-acst", function (t) {
+		t.eq("line1.y", dy("acst-a", "acst"), 0);
+		t.eq("line2.y", dy("acst-c", "acst"), 60);
+	});
+
+	test("c-gc", function (t) {
+		t.eq("b.x", dx("gc-b", "gc"), 60);
+		t.eq("c.x", dx("gc-c", "gc"), 120);
+	});
+	test("c-gr", function (t) {
+		t.eq("b.x", dx("gr-b", "gr"), 100);
+		t.eq("c.y", dy("gr-c", "gr"), 32);
+		t.eq("box.h", h("gr"), 52);
+	});
+	test("c-gs", function (t) {
+		/* 2 x 100 + 16 = 216 fits in 240, so c wraps to row 2. */
+		t.eq("b.x", dx("gs-b", "gs"), 116);
+		t.eq("c.y", dy("gs-c", "gs"), 28);
+		t.eq("c.x", dx("gs-c", "gs"), 0);
+	});
+
+	test("c-gp", function (t) {
+		/* A percentage gap resolves against the container's own
+		   content box, so this is 24px, not 10px. */
+		t.eq("b.x", dx("gp-b", "gp"), 64);
+		t.eq("c.x", dx("gp-c", "gp"), 128);
+	});
+
+	FG.go();
+})();
+</script>
+</body>
+</html>

@@ -150,6 +150,36 @@ static css_error parseMediaQuery(css_parser *parser);
 static void discard_tokens(css_parser *parser);
 
 /**
+ * Is the parser at a point inside a block where a statement may begin?
+ *
+ * The token vector is emptied at every `;`, `{` and `}`, so anything in it
+ * means the current statement is already under way -- which is the difference
+ * between `@layer u { @media .. }` (a nested at-rule) and
+ * `@layer u { .x { g: a @b c } }` (an at-keyword that is merely part of a
+ * declaration value, and must not start one).
+ *
+ * The at-keyword just read is already on the vector -- getToken() appends
+ * every token it hands out -- so it is the one entry that has to be skipped.
+ *
+ * \param parser  Parser instance
+ * \return true if only whitespace has been read since the last boundary
+ */
+static bool at_statement_boundary(css_parser *parser)
+{
+	int32_t ctx = 0;
+	const css_token *tok, *prev = NULL;
+
+	while ((tok = parserutils_vector_iterate(parser->tokens,
+			&ctx)) != NULL) {
+		if (prev != NULL && prev->type != CSS_TOKEN_S)
+			return false;
+		prev = tok;
+	}
+
+	return true;
+}
+
+/**
  * Dispatch table for parsing, indexed by major state number
  */
 static css_error (*parseFuncs[])(css_parser *parser) = {
@@ -1316,8 +1346,48 @@ css_error parseBlockContent(css_parser *parser)
 			if (error != CSS_OK)
 				return error;
 
-			if (token->type == CSS_TOKEN_ATKEYWORD) {
-				state->substate = WS;
+			if (token->type == CSS_TOKEN_ATKEYWORD &&
+					at_statement_boundary(parser)) {
+				/* A nested at-rule: @media inside @supports,
+				 * @supports inside @media, and so on.  CSS
+				 * 2.1 had no such thing and simply swallowed
+				 * the keyword here, taking the block that
+				 * followed with it.
+				 *
+				 * Only where a statement may start, though.
+				 * An at-keyword can also turn up part way
+				 * through a declaration VALUE -- xe.com ships
+				 * `.\[g\:..\]{g:<junk> @<junk> ..}`, a rule
+				 * built from mojibake -- and parsing that as
+				 * a nested at-rule consumes the rest of the
+				 * enclosing block. The whole second half of
+				 * that sheet lives in the `@layer utilities`
+				 * this appears in: 1591 of its 3152 rules
+				 * survived, and the missing ones were every
+				 * `@media (min-width:48rem)` utility, so the
+				 * page rendered at its mobile layout on a
+				 * 1253px viewport. */
+				parser_state to = { sAtRule, Initial };
+				parser_state subsequent =
+					{ sBlockContent, Initial };
+
+				error = pushBack(parser, token);
+				if (error != CSS_OK)
+					return error;
+
+#if !defined(NDEBUG) && defined(DEBUG_EVENTS)
+				parserutils_vector_dump(parser->tokens,
+						__func__, tprinter);
+#endif
+				if (parser->event != NULL) {
+					parser->event(CSS_PARSER_BLOCK_CONTENT,
+							parser->tokens,
+							parser->event_pw);
+				}
+
+				discard_tokens(parser);
+
+				return transition(parser, to, subsequent);
 			} else if (token->type == CSS_TOKEN_CHAR) {
 				if (lwc_string_length(token->idata) == 1 &&
 						lwc_string_data(
@@ -1729,9 +1799,14 @@ css_error parseValue1(css_parser *parser)
 				lwc_string_length(token->idata) == 1 &&
 				(lwc_string_data(token->idata)[0] == ';' ||
 				lwc_string_data(token->idata)[0] == '}')) {
-			/* Parse error */
-			parser->parseError = true;
-
+			/* An empty value is not a parse error: custom
+			 * properties may legitimately be empty (CSS Variables
+			 * 1 section 2's `--foo: ;`, the nytimes light/dark
+			 * space-toggle), and substituting one must yield
+			 * nothing rather than the fallback. Emit the
+			 * declaration; properties with a real grammar reject
+			 * an empty value in their handlers and are dropped
+			 * exactly as before. */
 			return done(parser);
 		}
 

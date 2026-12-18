@@ -1,0 +1,78 @@
+#!/usr/bin/perl
+# Minimal but real pkg-config for the NetSurf 3.11 ColibriOS build.
+# Reads .pc files from $PKG_CONFIG_PATH (: or ; separated), expands ${vars},
+# resolves Requires recursively. Enough for netsurf-buildsystem's
+# pkg_config_find_and_add macro and the netsurf top Makefile.
+use strict; use warnings;
+
+# GNU make (native win32) rewrites PKG_CONFIG_PATH from msys /c/ form to
+# C:/ drive form, which this msys2/cygwin perl cannot stat. Normalise the
+# SEARCH dirs back to /c/ so -f works. (The .pc file CONTENTS keep C:/ paths,
+# which is what the native kos32-gcc wants in --cflags/--libs output.)
+# Normalise the WHOLE string BEFORE splitting: convert every "<drive>:/" to
+# "/<drive>/" first, otherwise split on ':' would tear "C:/..." into "C" and
+# "/...". After conversion there are no drive-colons left, so ':' only ever
+# separates entries.
+my $pcp = $ENV{PKG_CONFIG_PATH} // '';
+$pcp =~ s|\\|/|g;
+$pcp =~ s|([A-Za-z]):/|'/'.lc($1).'/'|ge;
+my @path = split /[:;]+/, $pcp;
+push @path, '/usr/lib/pkgconfig', '/usr/local/lib/pkgconfig';
+
+sub find_pc { my ($m)=@_; for my $d (@path){ my $f="$d/$m.pc"; return $f if -f $f; } return undef; }
+
+sub load {
+  my ($m)=@_; my $f=find_pc($m); return undef unless $f;
+  my %v; my %field; open my $fh,'<',$f or return undef;
+  while(<$fh>){ chomp; s/\r$//;
+    if(/^([A-Za-z0-9_.]+)\s*=\s*(.*)$/){ $v{$1}=$2; }
+    elsif(/^([A-Za-z0-9_.]+):\s*(.*)$/){ $field{lc $1}=$2; }
+  }
+  close $fh;
+  # expand ${var} references (few passes for nested)
+  my $exp=sub{ my ($s)=@_; for(1..5){ $s =~ s/\$\{([A-Za-z0-9_.]+)\}/defined $v{$1}?$v{$1}:''/ge; } return $s; };
+  $field{$_}=$exp->($field{$_}//'') for keys %field;
+  $field{_version}=$v{Version}//$field{version}//'0';
+  return \%field;
+}
+
+# recursive collect
+my (%seen);
+sub collect {
+  my ($m,$what,$out)=@_; return if $seen{"$m/$what"}; $seen{"$m/$what"}=1;
+  my $p=load($m); return unless $p;
+  my $req=$p->{requires}//''; $req.=' '.($p->{'requires.private'}//'');
+  for my $r (split /[\s,]+/,$req){ next unless $r=~/^[A-Za-z]/; collect($r,$what,$out); }
+  push @$out, $p->{$what} if defined $p->{$what} && length $p->{$what};
+}
+
+my @mods; my $mode='';
+for my $a (@ARGV){
+  if($a=~/^--/){ $mode=$a; next; }
+  push @mods,$a unless $a=~/^-/;
+}
+# handle version-ish flags that take the version as next arg loosely - ignore
+@mods = grep { $_ !~ /^\d/ } @mods;
+
+if($mode eq '--exists' || $mode eq '--atleast-version' || $mode eq '--exact-version' || $mode eq '--max-version'){
+  for my $m (@mods){ exit 1 unless find_pc($m); } exit 0;
+}
+if($mode eq '--modversion'){
+  for my $m (@mods){ my $p=load($m); print(($p?$p->{_version}:'0'),"\n"); } exit 0;
+}
+if($mode=~/^--variable=(.*)$/){
+  my $var=$1; for my $m (@mods){ my $f=find_pc($m); next unless $f; open my $fh,'<',$f; while(<$fh>){ if(/^\Q$var\E\s*=\s*(.*)/){ print "$1\n"; last; } } close $fh; } exit 0;
+}
+
+my @out;
+if($mode eq '--cflags' || $mode eq '--cflags-only-I' || $mode eq '--cflags-only-other'){
+  %seen=(); collect($_,'cflags',\@out) for @mods;
+} elsif($mode eq '--libs' || $mode eq '--libs-only-l' || $mode eq '--libs-only-L' || $mode eq '--libs-only-other'){
+  %seen=(); collect($_,'libs',\@out) for @mods;
+} else { exit 0; }
+
+# dedupe tokens, keep order
+my %s; my @toks;
+for my $chunk (@out){ for my $t (split /\s+/,$chunk){ next unless length $t; next if $s{$t}++; push @toks,$t; } }
+print join(' ',@toks),"\n" if @toks;
+exit 0;

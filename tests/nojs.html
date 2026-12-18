@@ -1,0 +1,38 @@
+<!DOCTYPE html><html lang="en" class="no-js"><head><meta charset="utf-8">
+<title>html.no-js ancestor selector</title>
+<style>
+/* bbc.com's sign-in icon, reduced. The page ships <html class="no-js"> and a
+   one-line script that removes the class; everything the icon needs to be
+   visible without JS hangs off `html.no-js` as an ANCESTOR selector on the
+   ROOT element. With JS off those rules must win. */
+body{margin:0;font:13px sans-serif;padding:8px}
+.row{padding:6px;border-bottom:1px solid #ccc}
+.lbl{display:inline-block;width:290px;vertical-align:middle}
+.box{display:inline-block;width:28px;height:28px;background:#0071F1;
+     border-radius:50%;vertical-align:middle}
+
+/* V1: element+class ancestor on the root -- exactly bbc's form */
+.v1{opacity:0}
+html.no-js .v1{opacity:1}
+
+/* V2: class-only ancestor on the root */
+.v2{opacity:0}
+.no-js .v2{opacity:1}
+
+/* V3: display:none lifted by the same ancestor (bbc's skeleton) */
+.v3{display:inline-block}
+html.no-js .v3{display:none}
+
+/* V4: the root element itself, no descendant part */
+html.no-js .v4{opacity:1}
+.v4{opacity:0}
+
+/* V5: control -- plain class, no ancestor */
+.v5{opacity:1}
+</style></head><body>
+<div class="row"><span class="lbl">V1 html.no-js .x {opacity:1}</span><span class="box v1"></span> PASS = circle visible</div>
+<div class="row"><span class="lbl">V2 .no-js .x {opacity:1}</span><span class="box v2"></span> PASS = circle visible</div>
+<div class="row"><span class="lbl">V3 html.no-js .x {display:none}</span><span class="box v3"></span> PASS = NO circle</div>
+<div class="row"><span class="lbl">V4 same as V1, rule order swapped</span><span class="box v4"></span> PASS = circle visible</div>
+<div class="row"><span class="lbl">V5 control, plain .x {opacity:1}</span><span class="box v5"></span> PASS = circle visible</div>
+</body></html>

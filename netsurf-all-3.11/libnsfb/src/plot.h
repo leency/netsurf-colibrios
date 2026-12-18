@@ -146,6 +146,16 @@ typedef bool (nsfb_plotfn_glyph8_t)(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_
  */
 typedef bool (nsfb_plotfn_glyph1_t)(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int pitch, nsfb_colour_t c);
 
+/** Plot a subpixel (LCD) glyph.
+ *
+ * Three coverage bytes per destination pixel -- red, green then blue -- as
+ * produced by FreeType's FT_RENDER_MODE_LCD. Each channel is blended
+ * independently, which is what makes the glyph edge land on subpixel boundaries
+ * rather than whole pixels. The box is in whole pixels, so the source row is
+ * three times as wide as the box; pitch is in bytes.
+ */
+typedef bool (nsfb_plotfn_glyph_lcd_t)(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int pitch, nsfb_colour_t c);
+
 /** Read rectangle of screen into buffer
  */
 typedef	bool (nsfb_plotfn_readrect_t)(nsfb_t *nsfb, nsfb_bbox_t *rect, nsfb_colour_t *buffer);
@@ -181,6 +191,7 @@ typedef struct nsfb_plotter_fns_s {
     nsfb_plotfn_copy_t *copy;
     nsfb_plotfn_glyph8_t *glyph8;
     nsfb_plotfn_glyph1_t *glyph1;
+    nsfb_plotfn_glyph_lcd_t *glyph_lcd;      /* may be NULL */
     nsfb_plotfn_readrect_t *readrect;
     nsfb_plotfn_quadratic_bezier_t *quadratic;
     nsfb_plotfn_cubic_bezier_t *cubic;

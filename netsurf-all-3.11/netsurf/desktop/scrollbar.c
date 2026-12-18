@@ -67,6 +67,11 @@ struct scrollbar {
 
 	/** Flag indicating drag at progess */
 	bool dragging;
+
+	/** scrollbar-color: draw in thumb_colour / track_colour */
+	bool custom_colours;
+	colour thumb_colour;
+	colour track_colour;
 	/** Coordinate value at drag start */
 	int drag_start_coord;
 	/** Scrollbar offset or bar_pos at drag start */
@@ -262,6 +267,19 @@ scrollbar_redraw(struct scrollbar *s,
 		.fill_colour = nscolours[NSCOLOUR_BUTTON_FG],
 	};
 
+	if (s->custom_colours) {
+		/* scrollbar-color: <thumb> <track>. The buttons are part of
+		 * the thumb's colour, as they are in Chromium; the arrow
+		 * takes whichever of black and white reads on it. */
+		colour t = s->thumb_colour;
+		unsigned lum = ((t & 0xff) * 114 + ((t >> 8) & 0xff) * 587 +
+				((t >> 16) & 0xff) * 299) / 1000;
+
+		bg_fill_style.fill_colour = s->track_colour;
+		fg_fill_style.fill_colour = t;
+		arrow_fill_style.fill_colour = lum > 140 ? 0x000000 : 0xffffff;
+	}
+
 	area.x0 = x;
 	area.y0 = y;
 	area.x1 = x + (s->horizontal ? s->length : SCROLLBAR_WIDTH) - 1;
@@ -385,12 +403,12 @@ scrollbar_redraw(struct scrollbar *s,
 		}
 
 		/* right arrow */
-		v[0] = rect.x1 - w / 4 + 1;
-		v[1] = rect.y0 + w / 2;
-		v[2] = rect.x1 - w * 3 / 4 + 1;
-		v[3] = rect.y0 + w / 4;
-		v[4] = rect.x1 - w * 3 / 4 + 1;
-		v[5] = rect.y0 + w * 3 / 4;
+		v[0] = area.x1 - w / 4;
+		v[1] = area.y0 + w / 2;
+		v[2] = area.x1 - w * 3 / 4;
+		v[3] = area.y0 + w / 4;
+		v[4] = area.x1 - w * 3 / 4;
+		v[5] = area.y0 + w * 3 / 4;
 		res = ctx->plot->polygon(ctx, &arrow_fill_style, v, 3);
 		if (res != NSERROR_OK) {
 			return res;
@@ -624,6 +642,22 @@ bool scrollbar_scroll(struct scrollbar *s, int change)
 /*
  * Exported interface.  Documented in scrollbar.h
  */
+int scrollbar_get_offset(struct scrollbar *s);
+
+/* exported interface, documented in desktop/scrollbar.h */
+void scrollbar_set_colours(struct scrollbar *s, bool custom, colour thumb,
+		colour track)
+{
+	if (s == NULL)
+		return;
+	s->custom_colours = custom;
+	s->thumb_colour = thumb;
+	s->track_colour = track;
+}
+
+/*
+ * Exported interface.  Documented in scrollbar.h
+ */
 int scrollbar_get_offset(struct scrollbar *s)
 {
 	if (s == NULL) {
@@ -639,7 +673,7 @@ int scrollbar_get_offset(struct scrollbar *s)
 void scrollbar_set_extents(struct scrollbar *s, int length,
 			   int visible_size, int full_size)
 {
-	int cur_excess = s->full_size - s->visible_size;
+	int old_offset = s->offset;
 	int well_length;
 	struct scrollbar_msg_data msg;
 
@@ -664,11 +698,18 @@ void scrollbar_set_extents(struct scrollbar *s, int length,
 		s->full_size = s->visible_size;
 	}
 
-	/* Update scroll offset (scaled in proportion with change in excess) */
-	if (cur_excess <= 0) {
+	/* ColibriOS: keep the offset in pixels and only pull it back when the
+	 * new range no longer reaches it -- what a browser does to scrollTop
+	 * when content changes size. Scaling it in proportion to the change
+	 * in excess moved a chat thread every time the content below changed
+	 * height (chatgpt.com: up while the pending answer was shorter than
+	 * its placeholder, down again as it grew), and once the excess reached
+	 * 0 the position was lost for good. */
+	if (s->offset > s->full_size - s->visible_size) {
+		s->offset = s->full_size - s->visible_size;
+	}
+	if (s->offset < 0) {
 		s->offset = 0;
-	} else {
-		s->offset = (full_size - visible_size) * s->offset / cur_excess;
 	}
 
 	well_length = s->length - 2 * SCROLLBAR_WIDTH;
@@ -681,10 +722,17 @@ void scrollbar_set_extents(struct scrollbar *s, int length,
 		s->bar_pos = (well_length * s->offset) / s->full_size;
 	}
 
-	msg.scrollbar = s;
-	msg.msg = SCROLLBAR_MSG_MOVED;
-	msg.scroll_offset = s->offset;
-	s->client_callback(s->client_data, &msg);
+	/* ColibriOS: MOVED only when it did. An overflow box's MOVED is a
+	 * `scroll` event at its element, and one per reflow told chatgpt's
+	 * thread that the user had scrolled it: the page dropped out of its
+	 * follow mode and scrolled itself back 250ms later. Whoever changed
+	 * the extents redraws the box anyway. */
+	if (s->offset != old_offset) {
+		msg.scrollbar = s;
+		msg.msg = SCROLLBAR_MSG_MOVED;
+		msg.scroll_offset = s->offset;
+		s->client_callback(s->client_data, &msg);
+	}
 }
 
 

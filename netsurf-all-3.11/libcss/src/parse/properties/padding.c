@@ -32,6 +32,19 @@ css_error css__parse_padding(css_language *c,
 		css_style *result)
 {
 	int32_t orig_ctx = *ctx;
+	/* CSS Logical Properties 1 section 4.1: a leading `logical` keyword
+	 * assigns the values to the flow-relative sides -- block-start,
+	 * inline-start, block-end, inline-end in the four-value form; the
+	 * shorter forms pair up as the physical ones do. */
+	static const enum css_properties_e physical_ops[4] = {
+		CSS_PROP_PADDING_TOP, CSS_PROP_PADDING_RIGHT,
+		CSS_PROP_PADDING_BOTTOM, CSS_PROP_PADDING_LEFT };
+	static const enum css_properties_e logical_ops[4] = {
+		CSS_PROP_PADDING_BLOCK_START, CSS_PROP_PADDING_INLINE_END,
+		CSS_PROP_PADDING_BLOCK_END, CSS_PROP_PADDING_INLINE_START };
+	const enum css_properties_e *ops = physical_ops;
+	bool logical = false;
+	bool match;
 	int prev_ctx;
 	const css_token *token;
 	css_fixed side_length[4];
@@ -69,6 +82,20 @@ css_error css__parse_padding(css_language *c,
 			parserutils_vector_iterate(vector, ctx);
 
 		return error;
+	}
+
+	if (token != NULL && token->type == CSS_TOKEN_IDENT &&
+			lwc_string_caseless_isequal(token->idata,
+			c->strings[LOGICAL], &match) == lwc_error_ok && match) {
+		logical = true;
+		ops = logical_ops;
+		parserutils_vector_iterate(vector, ctx);
+		consumeWhitespace(vector, ctx);
+		token = parserutils_vector_peek(vector, *ctx);
+		if (token == NULL) {
+			*ctx = orig_ctx;
+			return CSS_INVALID;
+		}
 	}
 
 	/* Attempt to parse up to 4 widths */
@@ -118,28 +145,28 @@ css_error css__parse_padding(css_language *c,
 
 	switch (side_count) {
 	case 1:
-		SIDE_APPEND(CSS_PROP_PADDING_TOP, 0);
-		SIDE_APPEND(CSS_PROP_PADDING_RIGHT, 0);
-		SIDE_APPEND(CSS_PROP_PADDING_BOTTOM, 0);
-		SIDE_APPEND(CSS_PROP_PADDING_LEFT, 0);
+		SIDE_APPEND(ops[0], 0);
+		SIDE_APPEND(ops[1], 0);
+		SIDE_APPEND(ops[2], 0);
+		SIDE_APPEND(ops[3], 0);
 		break;
 	case 2:
-		SIDE_APPEND(CSS_PROP_PADDING_TOP, 0);
-		SIDE_APPEND(CSS_PROP_PADDING_RIGHT, 1);
-		SIDE_APPEND(CSS_PROP_PADDING_BOTTOM, 0);
-		SIDE_APPEND(CSS_PROP_PADDING_LEFT, 1);
+		SIDE_APPEND(ops[0], 0);
+		SIDE_APPEND(ops[1], 1);
+		SIDE_APPEND(ops[2], 0);
+		SIDE_APPEND(ops[3], 1);
 		break;
 	case 3:
-		SIDE_APPEND(CSS_PROP_PADDING_TOP, 0);
-		SIDE_APPEND(CSS_PROP_PADDING_RIGHT, 1);
-		SIDE_APPEND(CSS_PROP_PADDING_BOTTOM, 2);
-		SIDE_APPEND(CSS_PROP_PADDING_LEFT, 1);
+		SIDE_APPEND(ops[0], 0);
+		SIDE_APPEND(ops[1], 1);
+		SIDE_APPEND(ops[2], 2);
+		SIDE_APPEND(ops[3], 1);
 		break;
 	case 4:
-		SIDE_APPEND(CSS_PROP_PADDING_TOP, 0);
-		SIDE_APPEND(CSS_PROP_PADDING_RIGHT, 1);
-		SIDE_APPEND(CSS_PROP_PADDING_BOTTOM, 2);
-		SIDE_APPEND(CSS_PROP_PADDING_LEFT, 3);
+		SIDE_APPEND(ops[0], 0);
+		SIDE_APPEND(ops[1], logical ? 3 : 1);
+		SIDE_APPEND(ops[2], 2);
+		SIDE_APPEND(ops[3], logical ? 1 : 3);
 		break;
 	default:
 		error = CSS_INVALID;

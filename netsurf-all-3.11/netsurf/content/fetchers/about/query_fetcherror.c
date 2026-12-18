@@ -110,7 +110,27 @@ bool fetch_about_query_fetcherror_handler(struct fetch_about_context *ctx)
 			goto fetch_about_query_fetcherror_handler_aborted;
 		}
 	}
-	res = fetch_about_ssenddataf(ctx, "<div><p>%s</p></div>", reason);
+	/* The reason is plain text but may quote raw server output (the
+	 * ColibriOS fetchers append the body of a stub error response, e.g.
+	 * Akamai's "<html>...Access Denied..."). Escape it, or that markup
+	 * renders as part of this page instead of being shown as text. */
+	{
+		char esc[1024];
+		size_t o = 0;
+		const char *p;
+
+		for (p = reason; *p != '\0' && o < sizeof(esc) - 7; p++) {
+			switch (*p) {
+			case '<': memcpy(esc + o, "&lt;", 4);  o += 4; break;
+			case '>': memcpy(esc + o, "&gt;", 4);  o += 4; break;
+			case '&': memcpy(esc + o, "&amp;", 5); o += 5; break;
+			default:  esc[o++] = *p; break;
+			}
+		}
+		esc[o] = '\0';
+
+		res = fetch_about_ssenddataf(ctx, "<div><p>%s</p></div>", esc);
+	}
 	if (res != NSERROR_OK) {
 		goto fetch_about_query_fetcherror_handler_aborted;
 	}

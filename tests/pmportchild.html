@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<title>MessagePort child</title>
+<!-- A helper pmport.html loads, not a fixture: alone it reports no verdict. -->
+<meta name="ns-sweep" content="helper">
+<body style="font:12px sans-serif;margin:4px;background:#eef">
+<div id="log">child loaded</div>
+<script>
+/* The far end of tests/pmport.html.
+ *
+ * Everything this document does after the first window message goes through
+ * the port it was handed, which is the whole point: a frame RPC built this
+ * way never touches window.postMessage again. */
+function say(t) {
+  document.getElementById('log').textContent = t;
+}
+
+window.addEventListener('message', function (e) {
+  var port = e.ports && e.ports[0];
+
+  if (!e.data || !e.data.hello) {
+    return;
+  }
+
+  say('setup message: ' + (port ? 'got a port' : 'NO PORT'));
+
+  /* Report over the window, so the parent hears about a missing port even
+   * when there is no port to report it on. */
+  window.parent.postMessage({
+    leg: 'sawport',
+    gotPort: !!port,
+    isPort: !!(port && typeof port.postMessage === 'function' &&
+               typeof port.start === 'function')
+  }, '*');
+
+  if (!port) {
+    return;
+  }
+
+  port.onmessage = function (ev) {
+    say('port message: ' + JSON.stringify(ev.data));
+    port.postMessage({ pong: ev.data && ev.data.ping,
+                       echo: ev.data && ev.data.echo });
+  };
+  port.start();
+});
+</script>
+</body>

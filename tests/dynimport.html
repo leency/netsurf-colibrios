@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>dynamic import()</title>
+<style>
+ body { font: 16px/1.4 sans-serif; margin: 2em; }
+ pre { padding: .6em; border: 1px solid #999; }
+ .ok { background: #dfd; }
+ .fail { background: #fdd; }
+</style>
+<h1>dynamic import()</h1>
+
+<p>Three things at once, all of which used to fail:</p>
+<ol>
+ <li>the specifier is <em>computed</em>, so the static scan that prefetches the
+     module graph cannot see it;</li>
+ <li>the module it names has a static import of its own, which must be fetched
+     before the import can resolve;</li>
+ <li>the same chunk is imported twice, and must be instantiated once.</li>
+</ol>
+
+<pre id="out">running...</pre>
+
+<script type="module">
+ const out = document.getElementById('out');
+
+ /* Built at runtime so that it appears nowhere in the source as a literal --
+  * this is what a router does when it maps a route to a hashed chunk. */
+ const chunk = './dyn' + (0 + 1) + '.js';
+
+ Promise.all([import(chunk), import(chunk)]).then(function ([a, b]) {
+   const lines = [];
+
+   lines.push('hello(): ' + a.hello());
+   lines.push('static import inside it: ' + a.viaStatic);
+   lines.push('same module twice: ' + (a === b ? 'one instance' : 'TWO INSTANCES'));
+   lines.push('import.meta.url: ' + a.selfUrl);
+
+   const ok = a.hello() === 'hello' &&
+              a.viaStatic === 'static-import-inside-dynamic' &&
+              a === b;
+
+   out.className = ok ? 'ok' : 'fail';
+   out.textContent = (ok ? 'PASS\n\n' : 'FAIL\n\n') + lines.join('\n');
+ }).catch(function (e) {
+   out.className = 'fail';
+   out.textContent = 'FAIL: ' + e;
+ });
+</script>

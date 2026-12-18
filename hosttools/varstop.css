@@ -1,0 +1,8 @@
+:root{--Violet-violet-600:#5c32bf}
+.theme{--Red-red-500:#e50914}
+@media (min-width:9999px){.wide{--Red-red-500:#000000}}
+.banner{background:linear-gradient(90deg,var(--Violet-violet-600,#111111) 0%,var(--Red-red-500) 100%)}
+.late{background:linear-gradient(to right,var(--Defined-later) 0%,#fff 100%)}
+.host:host{--Defined-later:#00ff00}
+@container (min-width:1px){.c{--InContainer:#123456}}
+.usec{background:linear-gradient(90deg,var(--InContainer) 0%,#fff 100%)}

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>grid row sizing</title>
+<style>
+body{font-family:sans-serif;margin:8px}
+.g{display:grid;grid-template-columns:repeat(24, 1fr);gap:32px 16px;width:960px}
+.g > div{background:#eef;outline:1px solid #99c}
+.tall{height:200px}
+.short{height:100px}
+
+/* bbc.com's "MORE NEWS" block: a min-content row over an fr row, with a
+ * right-hand column spanning both. The grid height is indefinite, so the
+ * fr row has no free space to divide and must size to its content
+ * (CSS Grid 1 11.7.1) -- and the min-content row's growth limit must rise
+ * with its content instead of clamping the row back to zero. */
+#a{grid-template-rows:min-content minmax(0px, 1fr)}
+#a .lead{grid-column:1 / span 18}
+#a .side{grid-area:1 / 19 / span 2 / span 6}
+#a .second{grid-column:1 / span 18}
+
+/* Same shape with explicit max-content / auto rows. */
+#b{grid-template-rows:max-content auto}
+#b .lead{grid-column:1 / span 12}
+#b .second{grid-column:1 / span 12}
+
+/* An fr row against a definite height still divides the free space. */
+#c{grid-template-rows:100px 1fr;height:400px}
+#c > div{grid-column:1 / span 24}
+</style>
+</head>
+<body>
+<div class="g" id="a">
+	<div class="lead tall">lead</div>
+	<div class="side">side (spans both rows)</div>
+	<div class="second short">second</div>
+</div>
+<p></p>
+<div class="g" id="b">
+	<div class="lead tall">lead</div>
+	<div class="second short">second</div>
+</div>
+<p></p>
+<div class="g" id="c">
+	<div class="short">fixed 100px row</div>
+	<div>1fr row</div>
+</div>
+
+<h3>results</h3>
+<div id="out">running...</div>
+<script>
+/* Measured from window.onload, never from an end-of-body script: NetSurf
+ * defers layout, so every offset* read at parse time answers 0 (which is what
+ * this fixture reported while the rendering beside it was already correct).
+ * Each check also asserts a non-zero size, so if the measurement ever runs too
+ * early again it fails loudly instead of satisfying a "small enough" bound. */
+window.onload = function () {
+	var lines = [], fails = 0;
+	function near(a, b) { return Math.abs(a - b) <= 2; }
+	function check(name, got, want) {
+		var ok = near(got, want) && got > 0;
+		if (!ok) fails++;
+		lines.push((ok ? "PASS " : "FAIL ") + name +
+			": " + got + " (want " + want + ")");
+	}
+
+	var a = document.getElementById("a");
+	var ak = a.children;
+	check("a lead height", ak[0].offsetHeight, 200);
+	/* Row 1 is min-content over a 200px item, row 2 is 1fr over a 100px
+	 * item, with a 32px row gap between them. */
+	check("a second row top",
+		ak[2].offsetTop - ak[0].offsetTop, 232);
+	check("a second height", ak[2].offsetHeight, 100);
+	/* The spanning column covers both rows plus the gap. */
+	check("a side height", ak[1].offsetHeight, 332);
+	check("a grid height", a.offsetHeight, 332);
+
+	var b = document.getElementById("b");
+	var bk = b.children;
+	check("b second row top", bk[1].offsetTop - bk[0].offsetTop, 232);
+	check("b grid height", b.offsetHeight, 332);
+
+	var c = document.getElementById("c");
+	var ck = c.children;
+	check("c fixed row", ck[0].offsetHeight, 100);
+	/* 400 - 100 - 32 gap */
+	check("c fr row fills", ck[1].offsetHeight, 268);
+
+	lines.push(fails === 0 ? "ALL PASS" : fails + " FAILED");
+	document.getElementById("out").textContent = lines.join("\n");
+};
+</script>
+</body>
+</html>

@@ -20,9 +20,35 @@
  * \param ident	 IDENT to consider
  * \return True if IDENT is reserved, false otherwise
  */
+/* CSS Fonts 4 section 2.1.1: the generic families beyond CSS 2.1's five.
+ * Each maps onto one of the five for rendering -- the port's font set has
+ * nothing closer -- but they are keywords, not family names. */
+static const int extra_generic[] = { SYSTEM_UI, UI_SERIF, UI_SANS_SERIF,
+		UI_MONOSPACE, UI_ROUNDED, MATH, EMOJI, FANGSONG };
+static const uint16_t extra_generic_value[] = { FONT_FAMILY_SANS_SERIF,
+		FONT_FAMILY_SERIF, FONT_FAMILY_SANS_SERIF, FONT_FAMILY_MONOSPACE,
+		FONT_FAMILY_SANS_SERIF, FONT_FAMILY_SERIF, FONT_FAMILY_SANS_SERIF,
+		FONT_FAMILY_SERIF };
+
+static int extra_generic_index(css_language *c, const css_token *ident)
+{
+	bool match;
+	int i;
+
+	for (i = 0; i < 8; i++)
+		if (lwc_string_caseless_isequal(ident->idata,
+				c->strings[extra_generic[i]], &match) ==
+				lwc_error_ok && match)
+			return i;
+	return -1;
+}
+
 static bool font_family_reserved(css_language *c, const css_token *ident)
 {
 	bool match;
+
+	if (extra_generic_index(c, ident) >= 0)
+		return true;
 
 	return (lwc_string_caseless_isequal(
 			ident->idata, c->strings[SERIF],
@@ -75,6 +101,8 @@ static css_code_t font_family_value(css_language *c, const css_token *token, boo
 				token->idata, c->strings[MONOSPACE],
 				&match) == lwc_error_ok && match))
 			value = FONT_FAMILY_MONOSPACE;
+		else if (extra_generic_index(c, token) >= 0)
+			value = extra_generic_value[extra_generic_index(c, token)];
 		else
 			value = FONT_FAMILY_IDENT_LIST;
 	} else {

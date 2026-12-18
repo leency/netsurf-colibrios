@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>viewport probe appended to documentElement: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+#filler { height: 3000px; background: linear-gradient(#eef, #ffe); }
+#tile { width: 200px; height: 100px; background: #9ab; }
+</style>
+</head>
+<body>
+<h1>viewport probe appended to documentElement</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+<div id="tile">a tile</div>
+<div id="filler"></div>
+
+<script>
+/* www.apple.com's anim system (main.built.js, initializeResizeFilter /
+ * initializeModel) measures the viewport through a probe of its own making:
+ *
+ *     <div style="position:fixed;top:0;width:100%;height:100vh;
+ *                 pointer-events:none;visibility:hidden;z-index:-1">
+ *
+ * appended to document.documentElement -- not <body> -- and read back
+ * through clientWidth/clientHeight on the very next statement. The answer is
+ * windowWidth/windowHeight for every scroll-driven band on the page, so a 0
+ * here does not mislay one element: every <picture data-anim-lazy-image>
+ * band ("t - 200vh" .. "b + 100vh") collapses to the element itself and no
+ * lazy picture ever loads (2026-09-08).
+ *
+ * Three readings of the same idiom, each after the document has laid out:
+ *   1. quiet: nothing else pending when the probe is appended;
+ *   2. busy: an unrelated mutation is pending in the same script run, the
+ *      shape of the real page (its <video> sources were being set);
+ *   3. body: the same probe under <body>, which never had the problem.
+ * Every one of them must answer the viewport, not 0. */
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+function near(a, b) { return Math.abs(a - b) <= 1; }
+
+function eq(name, got, want) {
+	var ok = near(got, want);
+	total++;
+	if (!ok) failed++;
+	if (current) {
+		current.total++;
+		if (ok) current.pass++;
+		renderCount(current);
+	}
+	row(ok ? "pass" : "fail", (ok ? "PASS  " : "FAIL  ") + name +
+		(ok ? "  =" + got : "  got [" + got + "] want [" + want + "]"));
+}
+
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+function makeProbe() {
+	var t = document.createElement("div");
+	t.style.position = "fixed";
+	t.style.top = "0";
+	t.style.width = "100%";
+	t.style.height = "100vh";
+	t.style.pointerEvents = "none";
+	t.style.visibility = "hidden";
+	t.style.zIndex = "-1";
+	return t;
+}
+
+/* Read at once, the way the page does: no frame in between. */
+function measure(label, parent, before) {
+	var vw = document.documentElement.clientWidth;
+	var vh = document.documentElement.clientHeight;
+	var t = makeProbe();
+	var cw, ch, r;
+
+	if (before) before();
+	parent.appendChild(t);
+	cw = t.clientWidth;
+	ch = t.clientHeight;
+	r = t.getBoundingClientRect();
+
+	section(label);
+	probe("viewport", vw + "x" + vh);
+	eq("clientWidth is the viewport width", cw, vw);
+	eq("clientHeight is the viewport height", ch, vh);
+	eq("getBoundingClientRect height agrees", r.height, vh);
+	/* Read again a frame later: the number must not CHANGE, or the
+	 * first answer was a guess. */
+	return t;
+}
+
+function finish() {
+	var v = document.getElementById("verdict");
+	v.textContent = (failed ? "FAIL " + failed + "/" : "PASS ") + total +
+			" checks";
+	v.style.background = failed ? "#fdd" : "#dfd";
+	document.title = (failed ? "FAIL " + failed : "PASS") +
+			" - viewport probe appended to documentElement";
+}
+
+window.onload = function () {
+	/* One timer after load: the page has laid out and nothing is pending,
+	 * which is the state apple.com's 30-stable-frames gate waits for
+	 * before it runs its initialisation. */
+	setTimeout(function () {
+		var vh = document.documentElement.clientHeight;
+		var quiet = measure("1. quiet: probe appended to <html>",
+				document.documentElement, null);
+		var busy = measure("2. busy: an unrelated mutation is pending",
+				document.documentElement, function () {
+			/* The real page had a <video src> write and a
+			 * removed wrapper on the list when it measured. */
+			var tile = document.getElementById("tile");
+			tile.setAttribute("data-busy", "1");
+			tile.appendChild(el("span", null, " (busy)"));
+		});
+		var body = measure("3. control: the same probe under <body>",
+				document.body, null);
+
+		setTimeout(function () {
+			section("4. a frame later, the same nodes");
+			eq("quiet probe still the viewport",
+					quiet.clientHeight, vh);
+			eq("busy probe still the viewport",
+					busy.clientHeight, vh);
+			eq("body probe still the viewport",
+					body.clientHeight, vh);
+			eq("<html> holds head, body and the two probes",
+					document.documentElement.children.length,
+					4);
+			finish();
+		}, 200);
+	}, 50);
+};
+</script>
+</body>
+</html>

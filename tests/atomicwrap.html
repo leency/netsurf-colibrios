@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<title>break between adjacent atomic inlines</title>
+<style>
+  body { font: 16px/20px sans-serif; }
+  .box { width: 150px; outline: 1px solid #999; margin: 8px 0; }
+  .box * { vertical-align: top; }
+  .sq { display: inline-block; width: 100px; height: 20px; background: #0a0; }
+  .sq2 { display: inline-block; width: 100px; height: 20px; background: #06c; }
+</style>
+
+<!-- Two adjacent ATOMIC inlines break even with no whitespace between the
+     tags (UAX #14: each is a U+FFFC, class CB).  Text next to an atomic
+     inline does NOT break.  Chrome agrees with every "want" below. -->
+
+<div class="box" id="a"><span class="sq"></span><span class="sq2"></span></div>
+<div class="box" id="b">hello<span class="sq"></span></div>
+<div class="box" id="c"><span class="sq"></span>hello</div>
+<div class="box" id="d"><i><span class="sq"></span></i><i><span class="sq2"></span></i></div>
+<div class="box" id="e"><span class="sq"></span> <span class="sq2"></span></div>
+<div class="box" id="f"><span class="sq"></span><span class="sq2" style="width:40px"></span></div>
+
+<pre id="out">running...</pre>
+<script>
+window.onload = function () {
+  /* height in 20px lines */
+  var want = { a: 2, b: 1, c: 1, d: 2, e: 2, f: 1 };
+  var s = "", pass = 0, n = 0;
+  for (var id in want) {
+    var h = document.getElementById(id).offsetHeight;
+    var ok = h > 0 && Math.round(h / 20) === want[id];
+    n++; if (ok) pass++;
+    s += id + ": h=" + h + " (want " + (want[id] * 20) + ") " +
+         (ok ? "PASS" : "FAIL") + "\n";
+  }
+  document.getElementById("out").textContent =
+      (pass === n ? "ALL PASS " : "FAIL ") + pass + "/" + n + "\n" + s;
+};
+</script>

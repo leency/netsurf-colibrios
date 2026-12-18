@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>CSSOM burst: cssRules between inserts must be cheap and live</title>
+<!--
+  nytimes.com, 2026-09-06: emotion's speedy path is
+
+      sheet.insertRule(rule, sheet.cssRules.length)
+
+  for every rule, and our cssRules getter folded the burst model into the
+  <style> text (a DOMSubtreeModified plus a recompile of the whole sheet) on
+  EVERY read, then rebuilt the CSSRuleList with one object per rule. 776
+  inserts cost 120 s in the getter -- `CSSSTYLESHEET.cssRules (get)
+  calls=776 ms=120260` -- and the runaway watchdog killed the main bundle
+  before React hydrated anything.
+
+  Now the getter counts the model and hands back ONE list per sheet, grown
+  in place. This page does the same burst and checks both the cost and the
+  liveness the CSSOM promises. Open it in Chrome first: everything green.
+-->
+<style>
+body { font: 14px sans-serif; }
+#out { white-space: pre-wrap; }
+.probe { display: block; width: 10px; height: 10px; }
+</style>
+<style id="s">
+.seed { color: red; }
+</style>
+<p>Bursts 800 rules through <code>insertRule(rule, cssRules.length)</code>,
+then edits and deletes mid-burst. Every line must read PASS; the burst
+line reports the time, which should be well under a second on the device.</p>
+<div id="p1" class="probe"></div>
+<div id="p2" class="probe"></div>
+<div id="out"></div>
+<script>
+var out = document.getElementById('out');
+var fails = 0;
+function log(s) { out.textContent += s + '\n'; }
+function check(name, ok, detail) {
+	if (!ok) fails++;
+	log((ok ? 'PASS ' : 'FAIL ') + name + (detail !== undefined ? ' (' + detail + ')' : ''));
+}
+
+window.onload = function () {
+	var sheet = document.getElementById('s').sheet;
+	var N = 800, i, t0, ms, list0, list1, n0;
+
+	n0 = sheet.cssRules.length;
+	check('seed rule counted', n0 === 1, n0);
+	list0 = sheet.cssRules;
+
+	/* The burst, emotion-style. */
+	t0 = Date.now();
+	for (i = 0; i < N; i++) {
+		sheet.insertRule('.b' + i + '{width:' + (i % 50 + 1) + 'px;height:2px;}',
+				 sheet.cssRules.length);
+	}
+	ms = Date.now() - t0;
+	log('burst: ' + N + ' inserts in ' + ms + ' ms');
+	check('burst under 2 s', ms < 2000, ms + ' ms');
+
+	list1 = sheet.cssRules;
+	check('list is the same object across reads', list0 === list1);
+	check('old handle sees the new count', list0.length === N + 1, list0.length);
+	check('index property for a rule inserted after the first read',
+	      !!list0[N] && list0[N].selectorText === '.b' + (N - 1), list0[N] && list0[N].selectorText);
+	check('item() agrees', list0.item(400).selectorText === '.b399', list0.item(400).selectorText);
+	check('cssText of a burst rule', /\.b10\s*\{\s*width:\s*11px/.test(list0[11].cssText), list0[11].cssText);
+
+	/* Edit a rule while the burst is still unflushed: must land in the
+	 * model, not fold a stale text over the burst. */
+	list0[11].style.width = '77px';
+	check('style edit mid-burst is readable back', list0[11].style.width === '77px', list0[11].style.width);
+	check('count unchanged by the edit', sheet.cssRules.length === N + 1, sheet.cssRules.length);
+
+	/* Delete mid-burst: indices shift, the list must reflect it. */
+	sheet.deleteRule(0);	/* the seed */
+	check('deleteRule shifts the count', sheet.cssRules.length === N, sheet.cssRules.length);
+	check('deleteRule shifts the indices', sheet.cssRules[0].selectorText === '.b0', sheet.cssRules[0].selectorText);
+	check('edited rule still there after the shift', sheet.cssRules[10].style.width === '77px', sheet.cssRules[10].style.width);
+
+	/* After the flush the rules must have reached the engine. */
+	document.getElementById('p1').className = 'probe b10';
+	document.getElementById('p2').className = 'probe b799';
+	setTimeout(function () {
+		var w1 = document.getElementById('p1').offsetWidth;
+		var w2 = document.getElementById('p2').offsetWidth;
+
+		check('edited rule applied after flush (b10 -> 77px)', w1 === 77, w1);
+		check('last burst rule applied after flush (b799 -> 50px)', w2 === 50, w2);
+		check('count stable after flush', sheet.cssRules.length === N, sheet.cssRules.length);
+		check('list object survives the flush', sheet.cssRules === list0);
+
+		/* A second burst on the flushed sheet: model rebuilt from text. */
+		t0 = Date.now();
+		for (i = 0; i < 200; i++) {
+			sheet.insertRule('.c' + i + '{height:3px;}', sheet.cssRules.length);
+		}
+		ms = Date.now() - t0;
+		log('second burst: 200 inserts in ' + ms + ' ms');
+		check('second burst counted', sheet.cssRules.length === N + 200, sheet.cssRules.length);
+		check('second burst indexed on the old handle',
+		      list0[N + 199] && list0[N + 199].selectorText === '.c199', list0[N + 199] && list0[N + 199].selectorText);
+
+		log(fails ? 'RESULT: ' + fails + ' FAILED' : 'RESULT: ALL PASS');
+	}, 300);
+};
+</script>

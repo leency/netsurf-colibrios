@@ -347,20 +347,33 @@ base64_decode_alloc(const uint8_t *decoding_table,
                 }
         }
 
-        /* deal with any remaining recived bytes ensuring output buffer is not overrun */
+        /* Deal with any remaining received bytes, ensuring the output buffer
+         * is not overrun.
+         *
+         * n leftover sextets carry n * 6 bits, which is n - 1 whole bytes --
+         * the trailing 2 or 4 bits are padding and encode nothing. Emitting
+         * one byte per sextet appends a byte of rubbish to the output.
+         *
+         * That used to be masked by the `opidx < decoded_len` guards, because
+         * decoded_len is exact for a payload of nothing but base64: the extra
+         * write is refused for want of room. It stops being exact the moment
+         * the input carries white space -- RFC 2045 line breaks, or the
+         * spaces a wrapped `data:` URL arrives with -- since those count
+         * towards input_length but produce no output. The slack then lets the
+         * bogus byte through.
+         *
+         * bing.com's avatar and settings icons are `data:image/svg+xml;base64`
+         * with a space inside the payload. One junk byte past `</svg>` is
+         * enough for libdom to reject the document, so svgtiny reported
+         * 0x0 and the icons drew as blank boxes. */
         switch (sextet_idx) {
         case 1:
-                if (opidx < decoded_len) {
-                        decoded[opidx++] = (sextet[0] << 2);
-                }
+                /* 6 bits: an incomplete group, nothing to emit. */
                 break;
 
         case 2:
                 if (opidx < decoded_len) {
                         decoded[opidx++] = (sextet[0] << 2) | (sextet[1] >> 4);
-                }
-                if (opidx < decoded_len) {
-                        decoded[opidx++] = (sextet[1] << 4);
                 }
                 break;
 
@@ -370,9 +383,6 @@ base64_decode_alloc(const uint8_t *decoding_table,
                 }
                 if (opidx < decoded_len) {
                         decoded[opidx++] = (sextet[1] << 4) | (sextet[2] >> 2);
-                }
-                if (opidx < decoded_len) {
-                        decoded[opidx++] = (sextet[2] << 6);
                 }
                 break;
 

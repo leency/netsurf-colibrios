@@ -261,6 +261,27 @@ size_t nsurl_length(const nsurl *url);
 
 
 /**
+ * Serialise a URL's origin, as "scheme://host[:port]" or "null".
+ *
+ * The one place this is spelled out. It was written three times instead --
+ * window.origin, the postMessage sender origin and the localStorage area key
+ * -- and all three had the same fault: nsurl_get() hands NSURL_PORT back with
+ * its separator already attached (":8000"), so pasting it after a colon of
+ * one's own produced "http://10.0.2.2::8000". Nothing on the default port
+ * shows it, which is every real site, so it survived until a fixture was
+ * served from a test server on :8000 and window.origin disagreed with
+ * location.origin -- and with document.origin, which had always asked for the
+ * three components together and been right. A page comparing an event's origin
+ * against its own rejects everything when those disagree.
+ *
+ * \param url	 URL whose origin is wanted, may be NULL
+ * \param buf	 buffer for the result, always NUL-terminated
+ * \param buflen size of \a buf
+ */
+void nsurl_origin(const nsurl *url, char *buf, size_t buflen);
+
+
+/**
  * Get a URL's hash value
  *
  * \param url	  NetSurf URL get hash value for.

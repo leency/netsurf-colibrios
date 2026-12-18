@@ -47,6 +47,20 @@ nserror download_context_create(struct llcache_handle *llcache,
 		struct gui_window *parent);
 
 /**
+ * Suggest a filename for the next download context to be created
+ *
+ * \param filename  Filename suggested by the page, or NULL to clear
+ *
+ * This carries the <a download="..."> attribute from the navigation that
+ * starts a download through to the context the fetch eventually creates:
+ * there is no other channel between the two, and the download attribute is
+ * the only name a data:/blob: URL ever has.  The hint is consumed by the
+ * first context created after it is set, and is outranked by a filename in
+ * a Content-Disposition header.
+ */
+void download_set_suggested_filename(const char *filename);
+
+/**
  * Destroy a download context
  *
  * \param ctx  Context to destroy

@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <libcss/libcss.h>
 
@@ -38,7 +39,8 @@ static void dump_css_fixed(FILE *stream, css_fixed f)
 	uint32_t fracpart = ((NSCSS_ABS(f) & 0x3ff) * 1000 + 500) / (1 << 10);
 #undef NSCSS_ABS
 
-	fprintf(stream, "%s%"PRIu32".%03"PRIu32, f < 0 ? "-" : "", uintpart, fracpart);
+	fprintf(stream, "%s%u.%03u", f < 0 ? "-" : "",
+			(unsigned) uintpart, (unsigned) fracpart);
 }
 
 /**
@@ -50,7 +52,7 @@ static void dump_css_fixed(FILE *stream, css_fixed f)
 static void dump_css_number(FILE *stream, css_fixed val)
 {
 	if (INTTOFIX(FIXTOINT(val)) == val)
-		fprintf(stream, "%"PRId32, FIXTOINT(val));
+		fprintf(stream, "%d", (int) FIXTOINT(val));
 	else
 		dump_css_fixed(stream, val);
 }
@@ -62,6 +64,40 @@ static void dump_css_number(FILE *stream, css_fixed val)
  * \param val     Value to write
  * \param unit    Unit to write
  */
+static void dump_css_unit(FILE *stream, css_fixed val, css_unit unit);
+
+/**
+ * Print a background-size, layer 0's or a layer's own.
+ */
+static void dump_css_bg_size(FILE *stream, uint8_t type, css_fixed w,
+		css_unit wu, css_fixed h, css_unit hu)
+{
+	switch (type) {
+	case CSS_BACKGROUND_SIZE_COVER:
+		fprintf(stream, "cover");
+		break;
+	case CSS_BACKGROUND_SIZE_CONTAIN:
+		fprintf(stream, "contain");
+		break;
+	case CSS_BACKGROUND_SIZE_DIMS:
+		/* A negative length is how `auto` is encoded (see
+		 * enum op_background_size). */
+		if (w < 0)
+			fprintf(stream, "auto");
+		else
+			dump_css_unit(stream, w, wu);
+		fprintf(stream, " ");
+		if (h < 0)
+			fprintf(stream, "auto");
+		else
+			dump_css_unit(stream, h, hu);
+		break;
+	default:
+		fprintf(stream, "auto");
+		break;
+	}
+}
+
 static void dump_css_unit(FILE *stream, css_fixed val, css_unit unit)
 {
 	dump_css_number(stream, val);
@@ -94,6 +130,15 @@ static void dump_css_unit(FILE *stream, css_fixed val, css_unit unit)
 	case CSS_UNIT_PCT:
 		fprintf(stream, "%%");
 		break;
+	case CSS_UNIT_CQW:
+		fprintf(stream, "cqw");
+		break;
+	case CSS_UNIT_CALC_CQW:
+		fprintf(stream, "(calc-cqw)");
+		break;
+	case CSS_UNIT_CALC:
+		fprintf(stream, "(calc)");
+		break;
 	case CSS_UNIT_DEG:
 		fprintf(stream, "deg");
 		break;
@@ -102,6 +147,9 @@ static void dump_css_unit(FILE *stream, css_fixed val, css_unit unit)
 		break;
 	case CSS_UNIT_RAD:
 		fprintf(stream, "rad");
+		break;
+	case CSS_UNIT_TURN:
+		fprintf(stream, "turn");
 		break;
 	case CSS_UNIT_MS:
 		fprintf(stream, "ms");
@@ -166,6 +214,20 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 
 	fprintf(stream, "{ ");
 
+	/* aspect-ratio -- only when set, so the dump stays comparable */
+	{
+		css_fixed arn = 0, ard = 0;
+
+		if (css_computed_aspect_ratio(style, &arn, &ard) ==
+				CSS_ASPECT_RATIO_SET) {
+			fprintf(stream, "aspect-ratio: ");
+			dump_css_number(stream, arn);
+			fprintf(stream, "/");
+			dump_css_number(stream, ard);
+			fprintf(stream, " ");
+		}
+	}
+
 	/* background-attachment */
 	val = css_computed_background_attachment(style);
 	switch (val) {
@@ -183,7 +245,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	val = css_computed_background_color(style, &color);
 	switch (val) {
 	case CSS_BACKGROUND_COLOR_COLOR:
-		fprintf(stream, "background-color: #%08"PRIx32" ", color);
+		fprintf(stream, "background-color: #%08x ", (unsigned) color);
 		break;
 	default:
 		break;
@@ -199,6 +261,55 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "background-image: none ");
 	}
 
+	/* the layers beneath it, listed so an F8 boxdump shows whether a
+	 * comma-separated background made it through */
+	{
+		const css_computed_bg_layer *layers = NULL;
+
+		if (css_computed_background_layers(style, &layers) ==
+				CSS_BACKGROUND_LAYERS_SET) {
+			const css_computed_bg_layer *l;
+
+			for (l = layers; l->set != 0; l++) {
+				fprintf(stream, "bg-layer[%02x]: ",
+						(unsigned) l->set);
+				if ((l->set & CSS_BG_LAYER_IMAGE) == 0 ||
+				    l->image == NULL) {
+					fprintf(stream, "none ");
+				} else {
+					fprintf(stream, "url('%.*s') ",
+						(int) lwc_string_length(
+								l->image),
+						lwc_string_data(l->image));
+				}
+
+				/* A layer only carries the fields its own
+				 * declaration named; the rest fall back to
+				 * the properties above, so printing them
+				 * only when set is what tells the two
+				 * apart. */
+				if (l->set & CSS_BG_LAYER_POSITION) {
+					fprintf(stream, "at ");
+					dump_css_unit(stream, l->position_a,
+							l->position_unit_a);
+					fprintf(stream, " ");
+					dump_css_unit(stream, l->position_b,
+							l->position_unit_b);
+					fprintf(stream, " ");
+				}
+				if (l->set & CSS_BG_LAYER_SIZE) {
+					fprintf(stream, "size ");
+					dump_css_bg_size(stream, l->size_type,
+							l->size_a,
+							l->size_unit_a,
+							l->size_b,
+							l->size_unit_b);
+					fprintf(stream, " ");
+				}
+			}
+		}
+	}
+
 	/* background-position */
 	val = css_computed_background_position(style, &len1, &unit1,
 			&len2, &unit2);
@@ -208,6 +319,21 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, " ");
 		dump_css_unit(stream, len2, unit2);
 		fprintf(stream, " ");
+	}
+
+	/* background-size */
+	{
+		css_fixed sw = 0, sh = 0;
+		css_unit swu = CSS_UNIT_PX, shu = CSS_UNIT_PX;
+
+		val = css_computed_background_size(style, &sw, &swu,
+				&sh, &shu);
+		if (val != CSS_BACKGROUND_SIZE_AUTO) {
+			fprintf(stream, "background-size: ");
+			dump_css_bg_size(stream, (uint8_t) val, sw, swu,
+					sh, shu);
+			fprintf(stream, " ");
+		}
 	}
 
 	/* background-repeat */
@@ -257,7 +383,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	val = css_computed_border_top_color(style, &color);
 	switch (val) {
 	case CSS_BORDER_COLOR_COLOR:
-		fprintf(stream, "border-top-color: #%08"PRIx32" ", color);
+		fprintf(stream, "border-top-color: #%08x ", (unsigned) color);
 		break;
 	default:
 		break;
@@ -267,7 +393,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	val = css_computed_border_right_color(style, &color);
 	switch (val) {
 	case CSS_BORDER_COLOR_COLOR:
-		fprintf(stream, "border-right-color: #%08"PRIx32" ", color);
+		fprintf(stream, "border-right-color: #%08x ", (unsigned) color);
 		break;
 	default:
 		break;
@@ -277,7 +403,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	val = css_computed_border_bottom_color(style, &color);
 	switch (val) {
 	case CSS_BORDER_COLOR_COLOR:
-		fprintf(stream, "border-bottom-color: #%08"PRIx32" ", color);
+		fprintf(stream, "border-bottom-color: #%08x ", (unsigned) color);
 		break;
 	default:
 		break;
@@ -287,7 +413,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	val = css_computed_border_left_color(style, &color);
 	switch (val) {
 	case CSS_BORDER_COLOR_COLOR:
-		fprintf(stream, "border-left-color: #%08"PRIx32" ", color);
+		fprintf(stream, "border-left-color: #%08x ", (unsigned) color);
 		break;
 	default:
 		break;
@@ -612,7 +738,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	/* color */
 	val = css_computed_color(style, &color);
 	if (val == CSS_COLOR_COLOR) {
-		fprintf(stream, "color: #%08"PRIx32" ", color);
+		fprintf(stream, "color: #%08x ", (unsigned) color);
 	}
 
 	/* content */
@@ -694,8 +820,15 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	}
 
 	/* counter-increment */
+	/* NAMED and NONE are the SAME enum value (0x1): the NULL
+	 * pointer is the only thing that says none. Testing the value
+	 * as well made this print `none` for every counter there has
+	 * ever been, and an F8 dump that says a property is unset when
+	 * it is set sends a whole session looking in the wrong half of
+	 * the engine. */
 	val = css_computed_counter_increment(style, &counter);
-	if ((val == CSS_COUNTER_INCREMENT_NONE) || (counter == NULL)) {
+	(void) val;
+	if (counter == NULL) {
 		fprintf(stream, "counter-increment: none ");
 	} else {
 		fprintf(stream, "counter-increment:");
@@ -714,8 +847,15 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	}
 
 	/* counter-reset */
+	/* NAMED and NONE are the SAME enum value (0x1): the NULL
+	 * pointer is the only thing that says none. Testing the value
+	 * as well made this print `none` for every counter there has
+	 * ever been, and an F8 dump that says a property is unset when
+	 * it is set sends a whole session looking in the wrong half of
+	 * the engine. */
 	val = css_computed_counter_reset(style, &counter);
-	if ((val == CSS_COUNTER_RESET_NONE) || (counter == NULL)) {
+	(void) val;
+	if (counter == NULL) {
 		fprintf(stream, "counter-reset: none ");
 	} else {
 		fprintf(stream, "counter-reset:");
@@ -731,6 +871,16 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		}
 
 		fprintf(stream, " ");
+	}
+
+	/* fill / stroke (SVG paint; carried for inline-SVG serialisation) */
+	{
+		css_color paint_color = 0;
+		uint8_t pv = css_computed_fill(style, &paint_color);
+		fprintf(stream, "fill: t%u #%08x ", pv, paint_color);
+		paint_color = 0;
+		pv = css_computed_stroke(style, &paint_color);
+		fprintf(stream, "stroke: t%u #%08x ", pv, paint_color);
 	}
 
 	/* cursor */
@@ -872,6 +1022,21 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	case CSS_DISPLAY_INLINE_FLEX:
 		fprintf(stream, "display: inline-flex ");
 		break;
+	/* Grid, `contents` and `flow-root` all reached the engine after this
+	 * switch was written, so an F8 quietly printed nothing for them --
+	 * a grid container looked display-less in the dump. */
+	case CSS_DISPLAY_GRID:
+		fprintf(stream, "display: grid ");
+		break;
+	case CSS_DISPLAY_INLINE_GRID:
+		fprintf(stream, "display: inline-grid ");
+		break;
+	case CSS_DISPLAY_CONTENTS:
+		fprintf(stream, "display: contents ");
+		break;
+	case CSS_DISPLAY_FLOW_ROOT:
+		fprintf(stream, "display: flow-root ");
+		break;
 	default:
 		break;
 	}
@@ -887,6 +1052,300 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	default:
 		break;
+	}
+
+	/* Flexbox longhands. NetSurf lays a lot of modern markup out as flex,
+	 * and an item that came out the wrong width is almost always a
+	 * direction/wrap/grow/basis question -- none of which was dumped, so a
+	 * flex bug could not be diagnosed from a box dump at all. */
+	val = css_computed_flex_direction(style);
+	switch (val) {
+	case CSS_FLEX_DIRECTION_ROW:
+		fprintf(stream, "flex-direction: row ");
+		break;
+	case CSS_FLEX_DIRECTION_ROW_REVERSE:
+		fprintf(stream, "flex-direction: row-reverse ");
+		break;
+	case CSS_FLEX_DIRECTION_COLUMN:
+		fprintf(stream, "flex-direction: column ");
+		break;
+	case CSS_FLEX_DIRECTION_COLUMN_REVERSE:
+		fprintf(stream, "flex-direction: column-reverse ");
+		break;
+	default:
+		break;
+	}
+
+	val = css_computed_flex_wrap(style);
+	switch (val) {
+	case CSS_FLEX_WRAP_NOWRAP:
+		fprintf(stream, "flex-wrap: nowrap ");
+		break;
+	case CSS_FLEX_WRAP_WRAP:
+		fprintf(stream, "flex-wrap: wrap ");
+		break;
+	case CSS_FLEX_WRAP_WRAP_REVERSE:
+		fprintf(stream, "flex-wrap: wrap-reverse ");
+		break;
+	default:
+		break;
+	}
+
+	/* justify-content, align-items, align-self, align-content and the two
+	 * gaps. The dump used to print `justify-items` and nothing else of the
+	 * box-alignment set, which is the half that decides where a flex
+	 * item's content actually lands -- so an F8 could show a flex box the
+	 * right size with its contents in the wrong place and say nothing
+	 * about why (chatgpt.com's sidebar rows, 2026-08-22). */
+	switch (css_computed_justify_content(style)) {
+	case CSS_JUSTIFY_CONTENT_FLEX_START:
+		fprintf(stream, "justify-content: flex-start ");
+		break;
+	case CSS_JUSTIFY_CONTENT_FLEX_END:
+		fprintf(stream, "justify-content: flex-end ");
+		break;
+	case CSS_JUSTIFY_CONTENT_CENTER:
+		fprintf(stream, "justify-content: center ");
+		break;
+	case CSS_JUSTIFY_CONTENT_SPACE_BETWEEN:
+		fprintf(stream, "justify-content: space-between ");
+		break;
+	case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
+		fprintf(stream, "justify-content: space-around ");
+		break;
+	case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
+		fprintf(stream, "justify-content: space-evenly ");
+		break;
+	case CSS_JUSTIFY_CONTENT_NORMAL:
+		fprintf(stream, "justify-content: normal ");
+		break;
+	case CSS_JUSTIFY_CONTENT_STRETCH:
+		fprintf(stream, "justify-content: stretch ");
+		break;
+	case CSS_JUSTIFY_CONTENT_BASELINE:
+		fprintf(stream, "justify-content: baseline ");
+		break;
+	case CSS_JUSTIFY_CONTENT_LAST_BASELINE:
+		fprintf(stream, "justify-content: last-baseline ");
+		break;
+	case CSS_JUSTIFY_CONTENT_LEFT:
+		fprintf(stream, "justify-content: left ");
+		break;
+	case CSS_JUSTIFY_CONTENT_START:
+		fprintf(stream, "justify-content: start ");
+		break;
+	case CSS_JUSTIFY_CONTENT_END:
+		fprintf(stream, "justify-content: end ");
+		break;
+	case CSS_JUSTIFY_CONTENT_RIGHT:
+		fprintf(stream, "justify-content: right ");
+		break;
+	default:
+		break;
+	}
+
+	switch (css_computed_align_items(style)) {
+	case CSS_ALIGN_ITEMS_STRETCH:
+		fprintf(stream, "align-items: stretch ");
+		break;
+	case CSS_ALIGN_ITEMS_FLEX_START:
+		fprintf(stream, "align-items: flex-start ");
+		break;
+	case CSS_ALIGN_ITEMS_FLEX_END:
+		fprintf(stream, "align-items: flex-end ");
+		break;
+	case CSS_ALIGN_ITEMS_CENTER:
+		fprintf(stream, "align-items: center ");
+		break;
+	case CSS_ALIGN_ITEMS_BASELINE:
+		fprintf(stream, "align-items: baseline ");
+		break;
+	case CSS_ALIGN_ITEMS_NORMAL:
+		fprintf(stream, "align-items: normal ");
+		break;
+	case CSS_ALIGN_ITEMS_LAST_BASELINE:
+		fprintf(stream, "align-items: last-baseline ");
+		break;
+	case CSS_ALIGN_ITEMS_SELF_START:
+		fprintf(stream, "align-items: self-start ");
+		break;
+	case CSS_ALIGN_ITEMS_SELF_END:
+		fprintf(stream, "align-items: self-end ");
+		break;
+	default:
+		break;
+	}
+
+	switch (css_computed_align_self(style)) {
+	case CSS_ALIGN_SELF_STRETCH:
+		fprintf(stream, "align-self: stretch ");
+		break;
+	case CSS_ALIGN_SELF_FLEX_START:
+		fprintf(stream, "align-self: flex-start ");
+		break;
+	case CSS_ALIGN_SELF_FLEX_END:
+		fprintf(stream, "align-self: flex-end ");
+		break;
+	case CSS_ALIGN_SELF_CENTER:
+		fprintf(stream, "align-self: center ");
+		break;
+	case CSS_ALIGN_SELF_BASELINE:
+		fprintf(stream, "align-self: baseline ");
+		break;
+	case CSS_ALIGN_SELF_AUTO:
+		fprintf(stream, "align-self: auto ");
+		break;
+	case CSS_ALIGN_SELF_NORMAL:
+		fprintf(stream, "align-self: normal ");
+		break;
+	default:
+		break;
+	}
+
+	switch (css_computed_align_content(style)) {
+	case CSS_ALIGN_CONTENT_STRETCH:
+		fprintf(stream, "align-content: stretch ");
+		break;
+	case CSS_ALIGN_CONTENT_FLEX_START:
+		fprintf(stream, "align-content: flex-start ");
+		break;
+	case CSS_ALIGN_CONTENT_FLEX_END:
+		fprintf(stream, "align-content: flex-end ");
+		break;
+	case CSS_ALIGN_CONTENT_CENTER:
+		fprintf(stream, "align-content: center ");
+		break;
+	case CSS_ALIGN_CONTENT_SPACE_BETWEEN:
+		fprintf(stream, "align-content: space-between ");
+		break;
+	case CSS_ALIGN_CONTENT_SPACE_AROUND:
+		fprintf(stream, "align-content: space-around ");
+		break;
+	case CSS_ALIGN_CONTENT_SPACE_EVENLY:
+		fprintf(stream, "align-content: space-evenly ");
+		break;
+	case CSS_ALIGN_CONTENT_NORMAL:
+		fprintf(stream, "align-content: normal ");
+		break;
+	default:
+		break;
+	}
+
+	if (css_computed_column_gap(style, &len1, &unit1) ==
+			CSS_COLUMN_GAP_SET) {
+		fprintf(stream, "column-gap: ");
+		dump_css_unit(stream, len1, unit1);
+		fprintf(stream, " ");
+	}
+	if (css_computed_row_gap(style, &len1, &unit1) == CSS_ROW_GAP_SET) {
+		fprintf(stream, "row-gap: ");
+		dump_css_unit(stream, len1, unit1);
+		fprintf(stream, " ");
+	}
+
+	/* justify-self: for a grid item this is what decides whether it fills
+	 * its column or shrink-wraps in it, so a dump without it cannot
+	 * explain a grid item's width. */
+	switch (css_computed_justify_self(style)) {
+	case CSS_JUSTIFY_SELF_AUTO:
+		fprintf(stream, "justify-self: auto ");
+		break;
+	case CSS_JUSTIFY_SELF_NORMAL:
+		fprintf(stream, "justify-self: normal ");
+		break;
+	case CSS_JUSTIFY_SELF_STRETCH:
+		fprintf(stream, "justify-self: stretch ");
+		break;
+	case CSS_JUSTIFY_SELF_CENTER:
+		fprintf(stream, "justify-self: center ");
+		break;
+	case CSS_JUSTIFY_SELF_START:
+		fprintf(stream, "justify-self: start ");
+		break;
+	case CSS_JUSTIFY_SELF_END:
+		fprintf(stream, "justify-self: end ");
+		break;
+	case CSS_JUSTIFY_SELF_FLEX_START:
+		fprintf(stream, "justify-self: flex-start ");
+		break;
+	case CSS_JUSTIFY_SELF_FLEX_END:
+		fprintf(stream, "justify-self: flex-end ");
+		break;
+	case CSS_JUSTIFY_SELF_LEFT:
+		fprintf(stream, "justify-self: left ");
+		break;
+	case CSS_JUSTIFY_SELF_RIGHT:
+		fprintf(stream, "justify-self: right ");
+		break;
+	default:
+		break;
+	}
+
+	/* justify-items */
+	switch (css_computed_justify_items(style)) {
+	case CSS_JUSTIFY_ITEMS_NORMAL:
+		fprintf(stream, "justify-items: normal ");
+		break;
+	case CSS_JUSTIFY_ITEMS_STRETCH:
+		fprintf(stream, "justify-items: stretch ");
+		break;
+	case CSS_JUSTIFY_ITEMS_CENTER:
+		fprintf(stream, "justify-items: center ");
+		break;
+	case CSS_JUSTIFY_ITEMS_START:
+		fprintf(stream, "justify-items: start ");
+		break;
+	case CSS_JUSTIFY_ITEMS_END:
+		fprintf(stream, "justify-items: end ");
+		break;
+	case CSS_JUSTIFY_ITEMS_FLEX_START:
+		fprintf(stream, "justify-items: flex-start ");
+		break;
+	case CSS_JUSTIFY_ITEMS_FLEX_END:
+		fprintf(stream, "justify-items: flex-end ");
+		break;
+	default:
+		break;
+	}
+
+	{
+		css_fixed num = 0;
+
+		if (css_computed_flex_grow(style, &num) == CSS_FLEX_GROW_SET) {
+			fprintf(stream, "flex-grow: ");
+			dump_css_number(stream, num);
+			fprintf(stream, " ");
+		}
+		if (css_computed_flex_shrink(style, &num) ==
+				CSS_FLEX_SHRINK_SET) {
+			fprintf(stream, "flex-shrink: ");
+			dump_css_number(stream, num);
+			fprintf(stream, " ");
+		}
+	}
+
+	val = css_computed_flex_basis(style, &len1, &unit1);
+	switch (val) {
+	case CSS_FLEX_BASIS_SET:
+		fprintf(stream, "flex-basis: ");
+		dump_css_unit(stream, len1, unit1);
+		fprintf(stream, " ");
+		break;
+	case CSS_FLEX_BASIS_AUTO:
+		fprintf(stream, "flex-basis: auto ");
+		break;
+	case CSS_FLEX_BASIS_CONTENT:
+		fprintf(stream, "flex-basis: content ");
+		break;
+	default:
+		break;
+	}
+
+	{
+		int32_t ord = 0;
+
+		if (css_computed_order(style, &ord) != 0 && ord != 0)
+			fprintf(stream, "order: %d ", (int) ord);
 	}
 
 	/* float */
@@ -1330,6 +1789,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 
 		fprintf(stream, " ");
 		break;
+	case CSS_MIN_WIDTH_FIT_CONTENT:
+		fprintf(stream, "min-width: fit-content ");
+		break;
 	default:
 		break;
 	}
@@ -1348,6 +1810,17 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	}
 
+	/* orphans (non-default only) */
+	{
+		int32_t orph = 0;
+
+		css_computed_orphans(style, &orph);
+		if (orph != 2) {
+			fprintf(stream, "orphans: %d/%d ",
+					(int) orph, (int) FIXTOINT(orph));
+		}
+	}
+
 	/* outline-color */
 	val = css_computed_outline_color(style, &color);
 	switch (val) {
@@ -1355,7 +1828,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "outline-color: invert ");
 		break;
 	case CSS_OUTLINE_COLOR_COLOR:
-		fprintf(stream, "outline-color: #%08"PRIx32" ", color);
+		fprintf(stream, "outline-color: #%08x ", (unsigned) color);
 		break;
 	default:
 		break;
@@ -1433,6 +1906,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	case CSS_OVERFLOW_AUTO:
 		fprintf(stream, "overflow-x auto ");
 		break;
+	case CSS_OVERFLOW_CLIP:
+		fprintf(stream, "overflow-x: clip ");
+		break;
 	default:
 		break;
 	}
@@ -1451,6 +1927,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	case CSS_OVERFLOW_AUTO:
 		fprintf(stream, "overflow-y: auto ");
+		break;
+	case CSS_OVERFLOW_CLIP:
+		fprintf(stream, "overflow-y: clip ");
 		break;
 	default:
 		break;
@@ -1600,6 +2079,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	case CSS_TEXT_ALIGN_JUSTIFY:
 		fprintf(stream, "text-align: justify ");
 		break;
+	case CSS_TEXT_ALIGN_END:
+		fprintf(stream, "text-align: end ");
+		break;
 	case CSS_TEXT_ALIGN_DEFAULT:
 		fprintf(stream, "text-align: default ");
 		break;
@@ -1639,6 +2121,42 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, " ");
 	}
 
+	/* text-decoration-style */
+	switch (css_computed_text_decoration_style(style)) {
+	case CSS_TEXT_DECORATION_STYLE_DOUBLE:
+		fprintf(stream, "text-decoration-style: double ");
+		break;
+	case CSS_TEXT_DECORATION_STYLE_DOTTED:
+		fprintf(stream, "text-decoration-style: dotted ");
+		break;
+	case CSS_TEXT_DECORATION_STYLE_DASHED:
+		fprintf(stream, "text-decoration-style: dashed ");
+		break;
+	case CSS_TEXT_DECORATION_STYLE_WAVY:
+		fprintf(stream, "text-decoration-style: wavy ");
+		break;
+	default:
+		break;
+	}
+
+	/* text-decoration-color */
+	css_computed_text_decoration_color(style, &color);
+	fprintf(stream, "text-decoration-color: #%08x ", color);
+
+	/* text-decoration-thickness */
+	switch (css_computed_text_decoration_thickness(style, &len1, &unit1)) {
+	case CSS_TEXT_DECORATION_THICKNESS_FROM_FONT:
+		fprintf(stream, "text-decoration-thickness: from-font ");
+		break;
+	case CSS_TEXT_DECORATION_THICKNESS_SET:
+		fprintf(stream, "text-decoration-thickness: ");
+		dump_css_unit(stream, len1, unit1);
+		fprintf(stream, " ");
+		break;
+	default:
+		break;
+	}
+
 	/* text-indent */
 	val = css_computed_text_indent(style, &len1, &unit1);
 	switch (val) {
@@ -1651,6 +2169,39 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	default:
 		break;
+	}
+
+	/* transform -- the function list, so a device boxdump can answer
+	 * whether a transform survived the cascade at all (the paypal phone
+	 * frame hid the whole hero while every host harness said scale(.35);
+	 * nothing in this dump showed the device disagreed). */
+	{
+		const css_computed_transform_item *ti = NULL;
+
+		/* Not through box_transform_items(): this file sits below the
+		 * html handler and has no box to name. The liveness test is
+		 * the same one, and the alignment check stands in for the
+		 * rest -- a dump that faults tells nobody anything. */
+		if (css_computed_style_is_live(style, NULL) &&
+				css_computed_transform(style, &ti) ==
+					CSS_TRANSFORM_SET &&
+				ti != NULL &&
+				(((uintptr_t) ti) & 3u) == 0 &&
+				ti->type != CSS_TRANSFORM_FN_END) {
+			int n;
+
+			fprintf(stream, "transform:");
+			for (n = 0; ti[n].type != CSS_TRANSFORM_FN_END; n++) {
+				fprintf(stream, " fn%d(%g,%g)",
+					(int) ti[n].type,
+					FIXTOFLT(ti[n].args[0]),
+					ti[n].n_args > 1 ?
+						FIXTOFLT(ti[n].args[1]) : 0.0);
+			}
+			fprintf(stream, " ");
+		} else {
+			fprintf(stream, "transform: -none- ");
+		}
 	}
 
 	/* text-transform */
@@ -1822,7 +2373,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "z-index: auto ");
 		break;
 	case CSS_Z_INDEX_SET:
-		fprintf(stream, "z-index: %"PRId32" ", zindex);
+		fprintf(stream, "z-index: %d ", (int) zindex);
 		break;
 	default:
 		break;

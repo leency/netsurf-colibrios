@@ -1,0 +1,4 @@
+.wrap slot > a{color:red}
+.wrap > slot > a{color:red}
+slot > *::after{content:"x"}
+slot > p{color:red}

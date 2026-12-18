@@ -1,0 +1,394 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CSS Values 4 math functions</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; }
+#wrap { position: relative; width: 900px; height: 12px; overflow: hidden;
+	background: #f6f6f6; margin: 8px 0; }
+#probe { display: block; width: 10px; height: 10px; background: #bbb; }
+#pwrap { position: relative; width: 200px; height: 12px; overflow: hidden;
+	 background: #f0f0f0; margin: 8px 0; }
+table { border-collapse: collapse; margin: 6px 0 18px; }
+td { padding: 2px 10px; border-bottom: 1px solid #eee; font-family: monospace; }
+td.v { text-align: right; }
+tr.bad td { background: #fdd; }
+tr.hdr td { background: #f4f4f4; font-family: sans-serif; font-weight: bold;
+	    border-bottom: 1px solid #ccc; }
+h2 { font-size: 15px; margin: 22px 0 0; }
+#sum { font-weight: bold; font-size: 16px; }
+#diag { color: #666; font-family: monospace; font-size: 12px; }
+</style>
+
+<p>sin(), pow(), round() and the rest of CSS Values and Units 4 section 10.</p>
+
+<p>Two questions, two instruments. <b>Does the declaration parse</b> is read
+back off the inline style, which is the CSSOM answer and the one css3test
+asks. <b>Is the number right</b> is read through
+<code>getComputedStyle</code> on a <b>fresh element per case</b>, which this
+port answers off <code>box-&gt;margin[LEFT]</code> — an integer used value
+that cannot see a fraction of a pixel — so every value case is scaled to make
+its answer a comfortable whole number. Every case gets a FRESH element,
+because this whole script runs during the parse, when nothing has been laid
+out yet — see tests/measafter.html for what that costs a reused probe. The
+percentage section is the exception and runs after load: what a percentage is
+worth needs a containing block, so it cannot be answered before there is
+one.</p>
+
+<div id="sum">running...</div>
+<div id="diag"></div>
+<div id="wrap"><span id="probe"></span></div>
+<div id="pwrap"></div>
+
+<h2>Does it parse?</h2>
+<table id="acc"></table>
+
+<h2>Is the number right?</h2>
+<table id="val"></table>
+
+<script>
+var wrap = document.getElementById('wrap');
+var pwrap = document.getElementById('pwrap');
+var probe = document.getElementById('probe');
+var accT = document.getElementById('acc');
+var valT = document.getElementById('val');
+var pass = 0, fail = 0, done = false;
+
+var OK = 'parses', NO = 'dropped';
+
+function row(table, cls, expr, got, want) {
+	var tr = table.insertRow(-1);
+
+	tr.className = cls;
+	tr.insertCell(-1).textContent = expr;
+	tr.insertCell(-1).textContent = got;
+	tr.cells[1].className = 'v';
+	tr.insertCell(-1).textContent = (cls === 'ok') ? '' : 'want ' + want;
+}
+
+function head(table, text) {
+	var tr = table.insertRow(-1);
+
+	tr.className = 'hdr';
+	tr.insertCell(-1).textContent = text;
+	tr.cells[0].colSpan = 3;
+}
+
+function score(ok) {
+	if (ok) pass++; else fail++;
+	return ok ? 'ok' : 'bad';
+}
+
+/* Written twice: once when the parse-time cases are done, once when the
+ * percentage cases have run after load. */
+function summarise() {
+	var el = document.getElementById('sum');
+
+	el.textContent = (fail ? ('FAILED -- ' + pass) : ('ok -- all ' + pass))
+			+ ' of ' + (pass + fail) + ' passed' +
+			(done ? '' : ' (percentage cases still to come)');
+	el.style.color = fail ? '#c00' : '#080';
+}
+
+/* --- does it parse? ---------------------------------------------------- */
+
+/* A declaration the parser threw out never reaches the inline style, so the
+ * property reads back empty. Nothing here depends on layout. */
+function acc(expr, want) {
+	var got;
+
+	probe.style.marginLeft = '';
+	probe.style.marginLeft = expr;
+	got = probe.style.marginLeft ? OK : NO;
+
+	row(accT, score(got === want), expr, got, want);
+}
+
+/* --- is the number right? ---------------------------------------------- */
+
+/* Read through getComputedStyle, which this port answers in whole pixels off
+ * the laid-out box -- so each case is scaled to make its answer one.
+ *
+ * A fresh element per case is not required any more, but it is still the
+ * clearer instrument. The script runs from under the tokeniser, so the
+ * document has never been laid out: no element here has a box, and the
+ * answer comes from the on-demand selection in
+ * html_unboxed_style_for_element(). Until 2026-09-05 that selection was
+ * cached on the node with no per-element retirement, so a REUSED probe read
+ * its first write's answer for every later case; a brand-new element had
+ * nothing cached and was honest. tests/measafter.html is the regression
+ * test for the fix. */
+function fresh(host) {
+	var el = document.createElement('span');
+
+	el.style.display = 'block';
+	el.style.width = '10px';
+	el.style.height = '1px';
+	/* Stated, not inherited: the em cases below are only comparable
+	 * across engines if 1em is the same number in both, and this port's
+	 * default font size is not 16px. */
+	el.style.fontSize = '16px';
+	(host || wrap).appendChild(el);
+
+	return el;
+}
+
+function measured(host, expr, want) {
+	var el = fresh(host), got, ok;
+
+	el.style.marginLeft = expr;
+	got = parseFloat(getComputedStyle(el).marginLeft);
+
+	/* Fixed point puts a folded constant within 1/2048 of the real
+	 * number, times the length it scales; the read then rounds to whole
+	 * pixels. Two is the whole of the slack. */
+	ok = !isNaN(got) && Math.abs(got - want) <= 2;
+
+	row(valT, score(ok), expr, got + 'px', want + 'px');
+}
+
+function val(expr, want) {
+	measured(wrap, expr, want);
+}
+
+/* The same in a container of a known width: a percentage margin resolves
+ * against the containing block, so pwrap is a basis of exactly 200px. */
+function pval(expr, want) {
+	measured(pwrap, expr, want);
+}
+
+head(accT, 'trigonometry');
+acc('calc(1px * sin(45deg))', OK);
+acc('calc(1px * sin(50grad))', OK);
+acc('calc(1px * sin(.125turn))', OK);
+acc('calc(1px * sin(0.7853981rad))', OK);
+acc('calc(1px * sin(3.14159 / 4))', OK);
+acc('calc(100px * cos(0))', OK);
+acc('calc(100px * cos(60deg))', OK);
+acc('calc(100px * tan(45deg))', OK);
+acc('calc(1px * sin(asin(1)))', OK);
+acc('calc(1px * sin(acos(-1)))', OK);
+acc('calc(1px * sin(atan(-1)))', OK);
+acc('calc(1px * sin(atan(tan(90deg))))', OK);
+acc('calc(100px * sin(atan2(15deg, 90deg)))', OK);
+acc('calc(100px * sin(atan2(1, 6)))', OK);
+acc('calc(100px * sin(min(30deg, 45deg)))', OK);
+acc('calc(100px * sin(max(15deg, 30deg)))', OK);
+acc('calc(100px * cos(clamp(0deg, 60deg, 90deg)))', OK);
+
+head(accT, 'exponents and constants');
+acc('calc(1px * pow(1.5, -1))', OK);
+acc('calc(100px * pow(2, 3))', OK);
+acc('calc(100px * sqrt(2))', OK);
+acc('calc(1px * hypot(2))', OK);
+acc('calc(1px * hypot(3, 4))', OK);
+acc('calc(100px * hypot(1, 2, 2))', OK);
+acc('calc(100px * log(2))', OK);
+acc('calc(100px * log(8, 2))', OK);
+acc('calc(100px * exp(2))', OK);
+acc('calc(1px * e)', OK);
+acc('calc(1px * pi)', OK);
+acc('calc(1px * calc(pi))', OK);
+acc('calc(16px * (pow(e, pi) - pi))', OK);
+
+head(accT, 'sign, abs, round, mod, rem');
+acc('calc(1px * abs(-2))', OK);
+acc('calc(1px * sign(-5))', OK);
+acc('calc(1px * sign(5))', OK);
+acc('calc(1px * sign(0))', OK);
+acc('calc(10px * round(2.4))', OK);
+acc('calc(10px * round(2.5))', OK);
+acc('calc(10px * round(up, 2.1))', OK);
+acc('calc(10px * round(down, 2.9))', OK);
+acc('calc(10px * round(to-zero, -2.9))', OK);
+acc('calc(10px * round(down, -2.9))', OK);
+acc('calc(10px * round(nearest, 5.5, 5))', OK);
+acc('calc(10px * mod(18, 5))', OK);
+acc('calc(10px * mod(-18, 5))', OK);
+acc('calc(10px * rem(-18, 5))', OK);
+acc('calc(10px * rem(18, 5))', OK);
+acc('calc(1px * sin(mod(-140deg, -90deg)))', OK);
+
+head(accT, 'has to be refused');
+/* An angle is not something a length can be built from. */
+acc('calc(1px * atan(1))', NO);
+acc('calc(1px + 45deg)', NO);
+/* Outside the function's domain, so NaN. */
+acc('calc(1px * asin(2))', NO);
+/* Wrong arity, empty call, and a function that does not exist. */
+acc('calc(1px * pow(2))', NO);
+acc('calc(1px * sin())', NO);
+acc('calc(1px * sin(1, 2))', NO);
+acc('calc(1px * nope(2))', NO);
+acc('calc(1px * sin(45deg * 2deg))', NO);
+acc('calc(1px * sin(45deg + 1))', NO);
+
+head(accT, 'round, mod, rem, abs and sign over lengths');
+/* These keep their arguments' unit, so they cannot fold while the sheet is
+ * parsed -- an em is not worth anything until the cascade knows the font
+ * size. Each survives as an atom of the expression instead, the same way
+ * min() and max() do. */
+acc('round(down, 5.5px, 5px)', OK);
+acc('round(5.5px, 5px)', OK);
+acc('mod(18px, 5px)', OK);
+acc('rem(-18px, 5px)', OK);
+acc('abs(-18px)', OK);
+acc('abs(calc(2px - 20px))', OK);
+acc('calc(1px * sign(10%))', OK);
+acc('round(down, 3.5em, 1em)', OK);
+acc('mod(10vw, 30px)', OK);
+acc('round(down, min(300px, 100px), 30px)', OK);
+acc('round(down, calc(100% - 20px), 50px)', OK);
+acc('calc(-18px - sign(5px)*round(down, -18px*sign(5px), 5px))', OK);
+acc('calc(-18px - round(to-zero, -18px, 5px))', OK);
+/* Arguments have to agree on a type, and B is required: the spec's default
+ * of 1 has no meaning for a length whose unit is not settled yet. */
+acc('mod(18px, 5)', NO);
+acc('round(down, 5.5px, 5deg)', NO);
+acc('round(5.5px)', NO);
+acc('abs(18px, 2px)', NO);
+
+head(accT, 'not implemented -- Chrome parses these, we refuse them');
+/* Values 4 says a NaN or an infinity is a value like any other, clamped at
+ * computed-value time -- Chrome gives 0px, -33554400px and 0px for these
+ * three. A css_fixed is 22.10, with nowhere to put either. */
+acc('calc(1px * sqrt(-1))', NO);
+acc('calc(1px * log(0))', NO);
+acc('calc(1px * mod(5, 0))', NO);
+/* sign() of a sum has to give up. What it returns is a NUMBER, and a term
+ * carries either a unit or a node, never a unit multiplied by one -- so
+ * there is nowhere for `a length times this` to live. */
+acc('calc(1px * sign(100% - 20px))', NO);
+
+head(valT, 'trigonometry');
+val('calc(100px * sin(45deg))', 70.7);
+val('calc(100px * sin(.125turn))', 70.7);
+val('calc(100px * sin(3.14159 / 4))', 70.7);
+val('calc(100px * cos(60deg))', 50);
+val('calc(100px * tan(45deg))', 100);
+val('calc(100px * sin(asin(1)))', 100);
+val('calc(100px * sin(acos(-1)))', 0);
+val('calc(100px * sin(atan(-1)))', -70.7);
+/* tan(90deg) is an infinity and has to survive as one as far as the atan()
+ * that brings it back: 1.5708rad, whose sine is 1. */
+val('calc(100px * sin(atan(tan(90deg))))', 100);
+val('calc(100px * sin(atan2(15deg, 90deg)))', 16.4);
+val('calc(100px * sin(min(30deg, 45deg)))', 50);
+val('calc(100px * cos(clamp(0deg, 60deg, 90deg)))', 50);
+
+head(valT, 'exponents and constants');
+val('calc(100px * pow(1.5, -1))', 66.7);
+val('calc(100px * pow(2, 3))', 800);
+val('calc(100px * sqrt(2))', 141.4);
+val('calc(100px * hypot(3, 4))', 500);
+val('calc(100px * log(2))', 69.3);
+val('calc(100px * log(8, 2))', 300);
+val('calc(100px * exp(2))', 738.9);
+val('calc(100px * e)', 271.8);
+val('calc(100px * pi)', 314.2);
+val('calc(16px * (pow(e, pi) - pi))', 320);
+
+head(valT, 'sign, abs, round, mod, rem');
+val('calc(100px * abs(-2))', 200);
+val('calc(100px * sign(-5))', -100);
+val('calc(100px * round(2.4))', 200);
+val('calc(100px * round(2.5))', 300);
+val('calc(100px * round(up, 2.1))', 300);
+val('calc(100px * round(to-zero, -2.9))', -200);
+val('calc(100px * round(down, -2.9))', -300);
+val('calc(100px * round(nearest, 5.5, 5))', 500);
+val('calc(100px * mod(-18, 5))', 200);
+val('calc(100px * rem(-18, 5))', -300);
+val('calc(100px * sin(mod(-140deg, -90deg)))', -76.6);
+
+head(valT, 'over lengths -- no scaling needed, these are whole pixels');
+val('round(down, 5.5px, 5px)', 5);
+val('round(up, 5.5px, 5px)', 10);
+val('round(nearest, 5.5px, 5px)', 5);
+val('round(to-zero, 5.5px, 5px)', 5);
+val('round(5.5px, 5px)', 5);
+val('round(to-zero, -5.5px, 5px)', -5);
+val('round(down, -5.5px, 5px)', -10);
+val('round(up, -5.5px, 5px)', -5);
+/* Half rounds towards positive infinity, as the spec asks. */
+val('round(nearest, -7.5px, 5px)', -5);
+val('round(nearest, 7.5px, 5px)', 10);
+val('mod(18px, 5px)', 3);
+val('mod(-18px, 5px)', 2);
+val('mod(18px, -5px)', -2);
+val('rem(-18px, 5px)', -3);
+val('rem(18px, -5px)', 3);
+val('abs(-18px)', 18);
+val('abs(calc(2px - 20px))', 18);
+val('calc(10px * sign(-5px))', -10);
+val('calc(10px * sign(0px))', 0);
+/* Relative units, which is the whole reason a node is needed: the font size
+ * and the viewport arrive long after this was parsed. 1em is 16px here. */
+val('round(down, 3.5em, 1em)', 48);
+val('abs(calc(2em - 40px))', 8);
+/* Nested, and used as an ordinary term of a sum or a product. */
+val('round(down, min(300px, 100px), 30px)', 90);
+val('calc(10px + round(down, 27px, 10px))', 30);
+val('calc(2 * round(down, 27px, 10px))', 40);
+val('min(round(up, 12px, 10px), 15px)', 15);
+/* css3test's own calc() cases, which is what all of this was for. */
+val('calc(-18px - sign(5px)*round(down, -18px*sign(5px), 5px))', 2);
+val('calc(-18px - round(to-zero, -18px, 5px))', -3);
+
+/* The percentage cases have to wait for a laid-out page.
+ *
+ * A percentage margin resolves against the containing block's width, so the
+ * 200px wrapper is the basis -- but only once there IS a containing block.
+ * Everything above runs from under the tokeniser, when no element has a box
+ * yet, and this port answers such a read from the computed style alone: it
+ * resolves absolute lengths and leaves a percentage unanswered, because
+ * there is honestly nothing yet to measure it against. So these run after
+ * load, when the boxes exist and the answer is the used value layout
+ * actually placed. */
+function percentages() {
+	head(valT, 'over a percentage -- finished by layout, basis 200px');
+	pval('mod(50%, 20%)', 20);
+	pval('round(down, 55%, 10%)', 100);
+	pval('abs(calc(0% - 30%))', 60);
+	pval('round(down, calc(100% - 20px), 50px)', 150);
+	pval('round(nearest, 100%, 60px)', 180);
+	pval('mod(100%, 30px)', 20);
+	pval('abs(calc(20px - 100%))', 180);
+	/* The comparisons this borrowed the machinery from, unchanged. */
+	pval('min(50%, 300px)', 100);
+	pval('max(50%, 300px)', 300);
+	pval('clamp(10px, 50%, 80px)', 80);
+	pval('calc(100% - 20px)', 180);
+
+	done = true;
+	summarise();
+}
+
+window.addEventListener('load', function () {
+	/* One turn past load, so the layout that load implies has run. */
+	setTimeout(percentages, 0);
+});
+
+/* One plain, uncontroversial value through every instrument, on a fresh
+ * element and again on the one that has been rewritten all along. The
+ * disagreement between the two is the reason for the split above, so it
+ * stays on the page. */
+(function () {
+	var el = fresh();
+
+	el.style.marginLeft = '-77px';
+
+	probe.style.marginLeft = '';
+	probe.style.marginLeft = '-77px';
+
+	document.getElementById('diag').textContent =
+		'-77px on a fresh element: inline "' + el.style.marginLeft +
+		'", computed "' + getComputedStyle(el).marginLeft +
+		'", offsetLeft ' + el.offsetLeft +
+		'   |   on the reused probe: computed "' +
+		getComputedStyle(probe).marginLeft +
+		'", offsetLeft ' + probe.offsetLeft;
+}());
+
+document.getElementById('sum').style.color = '#c00';
+summarise();
+</script>

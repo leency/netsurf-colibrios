@@ -1,0 +1,729 @@
+/* Binding for the Web Cryptography API's SubtleCrypto interface.
+ *
+ * See WebIDL/webcrypto.idl for why digest() is the only method here.
+ *
+ * The hash implementations are mbedtls', the same ones the TLS stack uses, so
+ * this adds no cryptographic code of its own.
+ */
+
+prologue SubtleCrypto()
+%{
+#include <string.h>
+
+#include <stdlib.h>
+
+/* mbedTLS 4: low-level crypto lives in mbedtls/private/ behind this */
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#include "mbedtls/private/sha1.h"
+#include "mbedtls/private/sha256.h"
+#include "mbedtls/private/sha512.h"
+#include "mbedtls/md.h"
+#include "mbedtls/private/gcm.h"
+#include "mbedtls/private/aes.h"
+#include "mbedtls/private/pkcs5.h"
+#include "psa/crypto.h"
+
+/* RFC 5869 on mbedtls_md_hmac: mbedTLS 4 dropped hkdf.c. */
+static int nsk_hkdf(const mbedtls_md_info_t *md,
+		    const unsigned char *salt, size_t saltlen,
+		    const unsigned char *ikm, size_t ikmlen,
+		    const unsigned char *info, size_t infolen,
+		    unsigned char *out, size_t outlen)
+{
+	unsigned char prk[MBEDTLS_MD_MAX_SIZE], t[MBEDTLS_MD_MAX_SIZE];
+	unsigned char zero[MBEDTLS_MD_MAX_SIZE] = { 0 };
+	size_t hl = mbedtls_md_get_size(md), tl = 0, done = 0;
+	unsigned char n = 0;
+	mbedtls_md_context_t c;
+	int ret;
+
+	if (outlen > 255 * hl)
+		return -1;
+	if (saltlen == 0) {
+		salt = zero;
+		saltlen = hl;
+	}
+	ret = mbedtls_md_hmac(md, salt, saltlen, ikm, ikmlen, prk);
+	if (ret != 0)
+		return ret;
+
+	mbedtls_md_init(&c);
+	/* 4.x: md_setup(.., 1) is refused, HMAC is set up separately */
+	ret = mbedtls_md_setup(&c, md, 0);
+	if (ret == 0)
+		ret = mbedtls_md_hmac_setup(&c, md);
+	while (ret == 0 && done < outlen) {
+		size_t k;
+
+		n++;
+		ret = mbedtls_md_hmac_starts(&c, prk, hl);
+		if (ret == 0)
+			ret = mbedtls_md_hmac_update(&c, t, tl);
+		if (ret == 0)
+			ret = mbedtls_md_hmac_update(&c, info, infolen);
+		if (ret == 0)
+			ret = mbedtls_md_hmac_update(&c, &n, 1);
+		if (ret == 0)
+			ret = mbedtls_md_hmac_finish(&c, t);
+		tl = hl;
+		k = outlen - done < hl ? outlen - done : hl;
+		memcpy(out + done, t, k);
+		done += k;
+	}
+	mbedtls_md_free(&c);
+	mbedtls_platform_zeroize(prk, sizeof(prk));
+	mbedtls_platform_zeroize(t, sizeof(t));
+	return ret;
+}
+
+/* Same shape as the helper in Crypto.bnd -- each binding is generated into its
+ * own translation unit, so it cannot be shared. */
+static JSValue nsk_subtle_throw(JSContext *ctx, const char *name,
+				int code, const char *msg)
+{
+	(void) code;
+	if (strcmp(name, "TypeError") == 0) {
+		return JS_ThrowTypeError(ctx, "%s", msg);
+	}
+	return nsq_throw_dom_named(ctx, name, msg);
+}
+
+/* Algorithm names are matched case-insensitively: the spec normalises them
+ * that way, and pages do write "sha-256". Spelled out rather than taken from
+ * strcasecmp() because this newlib puts that behind feature macros the
+ * generated bindings do not set. */
+static bool nsk_hash_name_eq(const char *got, const char *want)
+{
+	size_t i;
+
+	for (i = 0; want[i] != '\0'; i++) {
+		char c = got[i];
+
+		if (c >= 'a' && c <= 'z') {
+			c = (char)(c - 'a' + 'A');
+		}
+		if (c != want[i]) {
+			return false;
+		}
+	}
+
+	return got[i] == '\0';
+}
+
+/* An integer argument, or dflt when it is undefined. */
+static int32_t nsk_int_arg(JSContext *ctx, JSValueConst v, int32_t dflt)
+{
+	int32_t i;
+
+	if (JS_IsNumber(v) && JS_ToInt32(ctx, &i, v) == 0) {
+		return i;
+	}
+	return dflt;
+}
+
+/* A hash name argument, copied: they are all short. */
+static const char *nsk_name_arg(JSContext *ctx, JSValueConst v, char *buf,
+				size_t size)
+{
+	size_t len;
+	const char *s = JS_ToCStringLen(ctx, &len, v);
+
+	if (s == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		buf[0] = '\0';
+		return buf;
+	}
+	if (len >= size) {
+		len = size - 1;
+	}
+	memcpy(buf, s, len);
+	buf[len] = '\0';
+	JS_FreeCString(ctx, s);
+	return buf;
+}
+
+/* The mbedtls digest for a WebCrypto hash name, or MBEDTLS_MD_NONE. */
+static mbedtls_md_type_t nsk_md_type(const char *name)
+{
+	if (name == NULL) {
+		return MBEDTLS_MD_NONE;
+	}
+	if (nsk_hash_name_eq(name, "SHA-256")) {
+		return MBEDTLS_MD_SHA256;
+	}
+	if (nsk_hash_name_eq(name, "SHA-1")) {
+		return MBEDTLS_MD_SHA1;
+	}
+	if (nsk_hash_name_eq(name, "SHA-384")) {
+		return MBEDTLS_MD_SHA384;
+	}
+	if (nsk_hash_name_eq(name, "SHA-512")) {
+		return MBEDTLS_MD_SHA512;
+	}
+	return MBEDTLS_MD_NONE;
+}
+
+/* Bytes of an ArrayBuffer or a view over one.
+ *
+ * A missing or non-buffer argument reads as zero bytes rather than an error:
+ * every caller here is polyfill.js, which has already type-checked what the
+ * page passed, and several of these arguments (the additional data of a GCM
+ * encryption, an HKDF salt) are legitimately absent. */
+static const unsigned char *
+nsk_bytes(JSContext *ctx, JSValueConst v, size_t *len)
+{
+	return nsq_bytes(ctx, v, len);
+}
+
+/* `len` bytes of `src` as a Uint8Array. */
+static JSValue
+nsk_push_bytes(JSContext *ctx, const unsigned char *src, size_t len)
+{
+	return JS_NewUint8ArrayCopy(ctx, src, len);
+}
+%}
+
+/* digest(algorithm, data)
+ *
+ * algorithm is a string or an object with a `name`, per the spec's
+ * AlgorithmIdentifier; data is any ArrayBuffer or view over one. The result is
+ * a Uint8Array here -- polyfill.js hands the script its .buffer inside a
+ * promise, which is the ArrayBuffer the spec asks for.
+ */
+method SubtleCrypto::digest()
+%{
+	char algbuf[16];
+	const char *alg;
+	const uint8_t *data;
+	size_t len = 0;
+	unsigned char out[64];
+	size_t outlen;
+	int ret;
+	JSValue name;
+
+	(void) priv;
+	if (JS_IsString(argv[0])) {
+		alg = nsk_name_arg(ctx, argv[0], algbuf, sizeof(algbuf));
+	} else if (JS_IsObject(argv[0])) {
+		name = JS_GetPropertyStr(ctx, argv[0], "name");
+		if (JS_IsException(name)) {
+			return name;
+		}
+		alg = JS_IsString(name) ?
+			nsk_name_arg(ctx, name, algbuf, sizeof(algbuf)) : NULL;
+		JS_FreeValue(ctx, name);
+	} else {
+		alg = NULL;
+	}
+	if (alg == NULL) {
+		return nsk_subtle_throw(ctx, "TypeError", 0,
+			"digest expects an algorithm name");
+	}
+
+	/* An empty buffer is a legitimate input -- SHA-256 of zero bytes is a
+	 * defined value -- so only something that is no buffer at all, or a
+	 * detached one, is refused. */
+	data = nsq_bytes(ctx, argv[1], &len);
+	if (data == NULL && (len != 0 || !(JS_IsArrayBuffer(argv[1]) ||
+			JS_GetTypedArrayType(argv[1]) >= 0 ||
+			JS_IsDataView(argv[1])))) {
+		return nsk_subtle_throw(ctx, "TypeMismatchError", 17,
+			"digest expects an ArrayBuffer or a view over one");
+	}
+	if (data == NULL) {
+		data = (const uint8_t *)"";
+	}
+
+	if (nsk_hash_name_eq(alg, "SHA-256")) {
+		outlen = 32;
+		ret = mbedtls_sha256(data, len, out, 0);
+	} else if (nsk_hash_name_eq(alg, "SHA-1")) {
+		outlen = 20;
+		ret = mbedtls_sha1(data, len, out);
+	} else if (nsk_hash_name_eq(alg, "SHA-384")) {
+		outlen = 48;
+		ret = mbedtls_sha512(data, len, out, 1);
+	} else if (nsk_hash_name_eq(alg, "SHA-512")) {
+		outlen = 64;
+		ret = mbedtls_sha512(data, len, out, 0);
+	} else {
+		/* The spec's own answer for an algorithm the implementation
+		 * does not have. Scripts branch on it to pick a fallback. */
+		return nsk_subtle_throw(ctx, "NotSupportedError", 9,
+			"digest supports SHA-1, SHA-256, SHA-384 and SHA-512");
+	}
+	if (ret != 0) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"hash failed");
+	}
+	return nsk_push_bytes(ctx, out, outlen);
+%}
+
+/* __hmac(hash, key, data) -- the MAC, as a Uint8Array.
+ *
+ * sign() is this; verify() is this plus a comparison, which polyfill.js does
+ * over the bytes without an early exit. */
+method SubtleCrypto::___hmac()
+%{
+	char hashbuf[16];
+	const char *hash = nsk_name_arg(ctx, argv[0], hashbuf, sizeof(hashbuf));
+	mbedtls_md_type_t type = nsk_md_type(hash);
+	const mbedtls_md_info_t *info;
+	const unsigned char *key, *data;
+	size_t keylen = 0, datalen = 0;
+	unsigned char out[64];
+
+	if (type == MBEDTLS_MD_NONE) {
+		return nsk_subtle_throw(ctx, "NotSupportedError", 9,
+			"HMAC supports SHA-1, SHA-256, SHA-384 and SHA-512");
+	}
+	info = mbedtls_md_info_from_type(type);
+	if (info == NULL) {
+		return nsk_subtle_throw(ctx, "NotSupportedError", 9,
+			"this build has no such hash");
+	}
+
+	key = nsk_bytes(ctx, argv[1], &keylen);
+	data = nsk_bytes(ctx, argv[2], &datalen);
+
+	/* mbedtls dereferences both pointers even for a zero length, and an
+	 * empty key and an empty message are both legitimate. */
+	if (mbedtls_md_hmac(info,
+			    key == NULL ? (const unsigned char *)"" : key,
+			    keylen,
+			    data == NULL ? (const unsigned char *)"" : data,
+			    datalen, out) != 0) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"HMAC failed");
+	}
+
+	return nsk_push_bytes(ctx, out, mbedtls_md_get_size(info));
+%}
+
+/* __aesGcm(encrypt, key, iv, data, additional, tagBits)
+ *
+ * Encrypting returns the ciphertext with the tag appended, which is how
+ * WebCrypto defines the output; decrypting takes that same concatenation
+ * apart and fails with OperationError if the tag does not check out -- the
+ * one error a caller must be able to tell apart, because it means the data
+ * was tampered with rather than that the call was wrong. */
+method SubtleCrypto::___aesGcm()
+%{
+	bool encrypt = (JS_ToBool(ctx, argv[0]) == 1);
+	const unsigned char *key, *iv, *data, *aad;
+	size_t keylen = 0, ivlen = 0, datalen = 0, aadlen = 0;
+	int32_t tagbits = nsk_int_arg(ctx, argv[5], 128);
+	size_t taglen;
+	mbedtls_gcm_context gcm;
+	unsigned char *out = NULL;
+	unsigned char tag[16];
+	int ret;
+
+	key = nsk_bytes(ctx, argv[1], &keylen);
+	iv = nsk_bytes(ctx, argv[2], &ivlen);
+	data = nsk_bytes(ctx, argv[3], &datalen);
+	aad = nsk_bytes(ctx, argv[4], &aadlen);
+
+	if (key == NULL || (keylen != 16 && keylen != 24 && keylen != 32)) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-GCM needs a 128, 192 or 256 bit key");
+	}
+	if (iv == NULL || ivlen == 0) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-GCM needs an initialisation vector");
+	}
+	if (tagbits < 32 || tagbits > 128 || (tagbits % 8) != 0) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"invalid AES-GCM tag length");
+	}
+	taglen = (size_t)tagbits / 8;
+
+	if (!encrypt && datalen < taglen) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-GCM input is shorter than its tag");
+	}
+
+	mbedtls_gcm_init(&gcm);
+	if (mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key,
+			       (unsigned int)(keylen * 8)) != 0) {
+		mbedtls_gcm_free(&gcm);
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-GCM key setup failed");
+	}
+
+	if (encrypt) {
+		out = malloc(datalen + taglen + 1);
+		if (out == NULL) {
+			mbedtls_gcm_free(&gcm);
+			return nsk_subtle_throw(ctx, "OperationError", 0,
+				"out of memory");
+		}
+		ret = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT,
+				datalen, iv, ivlen,
+				aad == NULL ? (const unsigned char *)"" : aad,
+				aadlen,
+				data == NULL ? (const unsigned char *)"" : data,
+				out, taglen, tag);
+		if (ret == 0) {
+			memcpy(out + datalen, tag, taglen);
+			datalen += taglen;
+		}
+	} else {
+		datalen -= taglen;
+
+		out = malloc(datalen + 1);
+		if (out == NULL) {
+			mbedtls_gcm_free(&gcm);
+			return nsk_subtle_throw(ctx, "OperationError", 0,
+				"out of memory");
+		}
+		ret = mbedtls_gcm_auth_decrypt(&gcm, datalen, iv, ivlen,
+				aad == NULL ? (const unsigned char *)"" : aad,
+				aadlen, data + datalen, taglen, data, out);
+	}
+
+	mbedtls_gcm_free(&gcm);
+
+	if (ret != 0) {
+		free(out);
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			encrypt ? "AES-GCM encryption failed" :
+				  "AES-GCM authentication failed");
+	}
+
+	{
+		JSValue r = nsk_push_bytes(ctx, out, datalen);
+
+		free(out);
+		return r;
+	}
+%}
+
+/* __aesCbc(encrypt, key, iv, data)
+ *
+ * WebCrypto's AES-CBC always pads, with PKCS#7, and mbedtls' raw CBC does
+ * not, so the padding is done here. A decryption whose padding does not
+ * check out is an OperationError, which is also what a wrong key looks like
+ * -- there is nothing else it could be. */
+method SubtleCrypto::___aesCbc()
+%{
+	bool encrypt = (JS_ToBool(ctx, argv[0]) == 1);
+	const unsigned char *key, *iv, *data;
+	size_t keylen = 0, ivlen = 0, datalen = 0;
+	size_t outlen;
+	unsigned char ivcopy[16];
+	unsigned char *in = NULL;
+	unsigned char *out = NULL;
+	mbedtls_aes_context aes;
+	int ret;
+
+	key = nsk_bytes(ctx, argv[1], &keylen);
+	iv = nsk_bytes(ctx, argv[2], &ivlen);
+	data = nsk_bytes(ctx, argv[3], &datalen);
+
+	if (key == NULL || (keylen != 16 && keylen != 24 && keylen != 32)) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CBC needs a 128, 192 or 256 bit key");
+	}
+	if (iv == NULL || ivlen != 16) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CBC needs a 16 byte initialisation vector");
+	}
+	if (!encrypt && (datalen == 0 || (datalen % 16) != 0)) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CBC ciphertext is not a whole number of blocks");
+	}
+
+	/* CBC consumes the IV, and the caller's copy must survive: a page
+	 * reuses the same iv object for the matching decrypt. */
+	memcpy(ivcopy, iv, 16);
+
+	outlen = encrypt ? (datalen + 16 - (datalen % 16)) : datalen;
+
+	in = malloc(outlen + 1);
+	out = malloc(outlen + 1);
+	if (in == NULL || out == NULL) {
+		free(in);
+		free(out);
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"out of memory");
+	}
+
+	if (encrypt) {
+		unsigned char pad = (unsigned char)(outlen - datalen);
+		size_t i;
+
+		if (datalen > 0) {
+			memcpy(in, data, datalen);
+		}
+		for (i = datalen; i < outlen; i++) {
+			in[i] = pad;
+		}
+	} else {
+		memcpy(in, data, datalen);
+	}
+
+	mbedtls_aes_init(&aes);
+	ret = encrypt ?
+		mbedtls_aes_setkey_enc(&aes, key, (unsigned int)(keylen * 8)) :
+		mbedtls_aes_setkey_dec(&aes, key, (unsigned int)(keylen * 8));
+	if (ret == 0) {
+		ret = mbedtls_aes_crypt_cbc(&aes,
+				encrypt ? MBEDTLS_AES_ENCRYPT :
+					  MBEDTLS_AES_DECRYPT,
+				outlen, ivcopy, in, out);
+	}
+	mbedtls_aes_free(&aes);
+	free(in);
+
+	if (ret != 0) {
+		free(out);
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CBC failed");
+	}
+
+	if (!encrypt) {
+		unsigned char pad = out[outlen - 1];
+		size_t i;
+
+		if (pad == 0 || pad > 16 || (size_t)pad > outlen) {
+			free(out);
+			return nsk_subtle_throw(ctx, "OperationError", 0,
+				"AES-CBC padding is invalid");
+		}
+		for (i = outlen - pad; i < outlen; i++) {
+			if (out[i] != pad) {
+				free(out);
+				return nsk_subtle_throw(ctx,
+					"OperationError", 0,
+					"AES-CBC padding is invalid");
+			}
+		}
+		outlen -= pad;
+	}
+
+	{
+		JSValue r = nsk_push_bytes(ctx, out, outlen);
+
+		free(out);
+		return r;
+	}
+%}
+
+/* __aesCtr(key, counter, counterBits, data)
+ *
+ * CTR is its own inverse, so one entry point serves encrypt and decrypt.
+ * Unlike CBC there is no padding and no block alignment: the keystream is
+ * XORed over however many bytes there are.
+ *
+ * `length` (counterBits) is the width of the counter FIELD at the low end of
+ * the 16-byte block; the bits above it are a nonce and must not move. mbedtls
+ * increments the whole block, which is the same thing whenever the counter
+ * cannot overflow its field -- true for every real payload at the 32- and
+ * 64-bit widths in use -- so the width is validated and then relied upon
+ * rather than emulated.
+ *
+ * web.telegram.org/k is why this exists: MTProto's obfuscated transport is
+ * AES-CTR, its crypto worker asks crypto.subtle for it by name, and the
+ * NotSupportedError left every request "still processing" for ever.
+ */
+method SubtleCrypto::___aesCtr()
+%{
+	const unsigned char *key, *counter, *data;
+	size_t keylen = 0, ctrlen = 0, datalen = 0;
+	uint32_t bits;
+	unsigned char nonce[16];
+	unsigned char stream[16];
+	size_t nc_off = 0;
+	unsigned char *out = NULL;
+	mbedtls_aes_context aes;
+	int ret;
+
+	key = nsk_bytes(ctx, argv[0], &keylen);
+	counter = nsk_bytes(ctx, argv[1], &ctrlen);
+	if (JS_ToUint32(ctx, &bits, argv[2]) < 0) {
+		return JS_EXCEPTION;
+	}
+	data = nsk_bytes(ctx, argv[3], &datalen);
+
+	if (key == NULL || (keylen != 16 && keylen != 24 && keylen != 32)) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CTR needs a 128, 192 or 256 bit key");
+	}
+	if (counter == NULL || ctrlen != 16) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CTR needs a 16 byte counter block");
+	}
+	if (bits < 1 || bits > 128) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CTR length must be between 1 and 128 bits");
+	}
+
+	/* The caller's counter must survive: the same object is handed to the
+	 * matching decrypt. */
+	memcpy(nonce, counter, 16);
+	memset(stream, 0, sizeof(stream));
+
+	out = malloc(datalen + 1);
+	if (out == NULL) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"out of memory");
+	}
+
+	mbedtls_aes_init(&aes);
+	/* CTR only ever runs the block cipher forwards, in both directions. */
+	ret = mbedtls_aes_setkey_enc(&aes, key, (unsigned int)(keylen * 8));
+	if (ret == 0 && datalen > 0) {
+		ret = mbedtls_aes_crypt_ctr(&aes, datalen, &nc_off, nonce,
+					    stream, data, out);
+	}
+	mbedtls_aes_free(&aes);
+
+	if (ret != 0) {
+		free(out);
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"AES-CTR failed");
+	}
+
+	{
+		JSValue r = nsk_push_bytes(ctx, out, datalen);
+
+		free(out);
+		return r;
+	}
+%}
+
+/* __pbkdf2(hash, password, salt, iterations, bits) -- derived key material.
+ *
+ * The iteration count is the caller's: a page that asks for 600000 rounds
+ * gets them, and on this hardware waits for them. Clamping it silently would
+ * hand back key material that does not match what the same page derives
+ * anywhere else, which is worse than being slow. */
+method SubtleCrypto::___pbkdf2()
+%{
+	char hashbuf[16];
+	const char *hash = nsk_name_arg(ctx, argv[0], hashbuf, sizeof(hashbuf));
+	mbedtls_md_type_t type = nsk_md_type(hash);
+	const mbedtls_md_info_t *info;
+	const unsigned char *pw, *salt;
+	size_t pwlen = 0, saltlen = 0;
+	int32_t iterations = nsk_int_arg(ctx, argv[3], 0);
+	int32_t bits = nsk_int_arg(ctx, argv[4], 0);
+	size_t outlen;
+	unsigned char *out;
+	int ret;
+
+	if (type == MBEDTLS_MD_NONE) {
+		return nsk_subtle_throw(ctx, "NotSupportedError", 9,
+			"PBKDF2 supports SHA-1, SHA-256, SHA-384 and SHA-512");
+	}
+	info = mbedtls_md_info_from_type(type);
+	if (info == NULL) {
+		return nsk_subtle_throw(ctx, "NotSupportedError", 9,
+			"this build has no such hash");
+	}
+	if (iterations <= 0) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"PBKDF2 needs a positive iteration count");
+	}
+	if (bits <= 0 || (bits % 8) != 0 || bits > 65536) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"invalid PBKDF2 output length");
+	}
+	outlen = (size_t)bits / 8;
+
+	pw = nsk_bytes(ctx, argv[1], &pwlen);
+	salt = nsk_bytes(ctx, argv[2], &saltlen);
+
+	out = malloc(outlen);
+	if (out == NULL) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"out of memory");
+	}
+
+	/* md runs on PSA in mbedTLS 4; idempotent */
+	ret = psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+	if (ret == 0) {
+		ret = mbedtls_pkcs5_pbkdf2_hmac_ext(mbedtls_md_get_type(info),
+				pw == NULL ? (const unsigned char *)"" : pw,
+				pwlen,
+				salt == NULL ? (const unsigned char *)"" : salt,
+				saltlen, (unsigned int)iterations,
+				(uint32_t)outlen, out);
+	}
+
+	if (ret != 0) {
+		free(out);
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"PBKDF2 failed");
+	}
+
+	{
+		JSValue r = nsk_push_bytes(ctx, out, outlen);
+
+		free(out);
+		return r;
+	}
+%}
+
+/* __hkdf(hash, key, salt, info, bits) -- extract-and-expand, in one call. */
+method SubtleCrypto::___hkdf()
+%{
+	char hashbuf[16];
+	const char *hash = nsk_name_arg(ctx, argv[0], hashbuf, sizeof(hashbuf));
+	mbedtls_md_type_t type = nsk_md_type(hash);
+	const mbedtls_md_info_t *md;
+	const unsigned char *key, *salt, *info;
+	size_t keylen = 0, saltlen = 0, infolen = 0;
+	int32_t bits = nsk_int_arg(ctx, argv[4], 0);
+	size_t outlen;
+	unsigned char *out;
+	int ret;
+
+	if (type == MBEDTLS_MD_NONE) {
+		return nsk_subtle_throw(ctx, "NotSupportedError", 9,
+			"HKDF supports SHA-1, SHA-256, SHA-384 and SHA-512");
+	}
+	md = mbedtls_md_info_from_type(type);
+	if (md == NULL) {
+		return nsk_subtle_throw(ctx, "NotSupportedError", 9,
+			"this build has no such hash");
+	}
+	if (bits <= 0 || (bits % 8) != 0 || bits > 65536) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"invalid HKDF output length");
+	}
+	outlen = (size_t)bits / 8;
+
+	key = nsk_bytes(ctx, argv[1], &keylen);
+	salt = nsk_bytes(ctx, argv[2], &saltlen);
+	info = nsk_bytes(ctx, argv[3], &infolen);
+
+	out = malloc(outlen);
+	if (out == NULL) {
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"out of memory");
+	}
+
+	ret = psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+	if (ret == 0)
+		ret = nsk_hkdf(md,
+			salt == NULL ? (const unsigned char *)"" : salt,
+			saltlen,
+			key == NULL ? (const unsigned char *)"" : key, keylen,
+			info == NULL ? (const unsigned char *)"" : info,
+			infolen, out, outlen);
+
+	if (ret != 0) {
+		free(out);
+		return nsk_subtle_throw(ctx, "OperationError", 0,
+			"HKDF failed");
+	}
+
+	{
+		JSValue r = nsk_push_bytes(ctx, out, outlen);
+
+		free(out);
+		return r;
+	}
+%}

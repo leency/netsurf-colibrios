@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>style sharing vs pseudo-classes</title>
+<style>
+/* Every rule here has a subject that is keyed on nothing, so libcss puts it
+   in the universal bucket and considers it for every element in the document.
+   That is the shape that used to pseudo-taint the whole page and switch style
+   sharing off; now each of these is recorded as a question a sharing
+   candidate gets asked back. A wrong answer shows up as a row whose cells
+   are all one colour. */
+body { font: 14px monospace; background: #fff; color: #111; }
+ul { list-style: none; margin: 0 0 14px; padding: 0; display: flex; gap: 4px; }
+li { width: 90px; padding: 6px; border: 1px solid #999; background: #eee; }
+
+:first-child        { background: #ffd0d0; }   /* red    -> only cell 1 */
+:last-child         { background: #d0ffd0; }   /* green  -> only cell 5 */
+:lang(ru)           { color: #0000cc; }        /* blue text -> only the ru cell */
+:empty              { background: #ffffb0; }   /* yellow -> only the empty cell */
+:disabled           { background: #e0d0ff; }   /* violet -> only the disabled input */
+
+/* :root must stay weightless: it opens practically every real stylesheet. */
+:root { --pad: 6px; }
+
+.expect { color: #555; margin: 0 0 4px; }
+</style>
+</head>
+<body>
+<h1>Sibling style sharing</h1>
+
+<p class="expect">A: cell 1 red, cell 5 green, cells 2-4 grey.</p>
+<ul id="pos">
+  <li>one</li><li>two</li><li>three</li><li>four</li><li>five</li>
+</ul>
+
+<p class="expect">B: cell 3 has blue text, the rest black.</p>
+<ul id="lang">
+  <li>one</li><li>two</li><li lang="ru">три</li><li>four</li><li>five</li>
+</ul>
+
+<p class="expect">C: cell 3 yellow (it is empty), cells 2 and 4 grey.</p>
+<ul id="empty">
+  <li>one</li><li>two</li><li></li><li>four</li><li>five</li>
+</ul>
+
+<p class="expect">D: input 3 violet, the rest grey.</p>
+<ul id="dis">
+  <li><input value="a"></li><li><input value="b"></li>
+  <li><input value="c" disabled></li>
+  <li><input value="d"></li><li><input value="e"></li>
+</ul>
+
+<pre id="out">running...</pre>
+<script>
+/* Read back the computed values so the check does not depend on the eye.
+   Measured in onload: this port defers layout, so parse-time reads are 0. */
+window.onload = function () {
+  var fail = [];
+  function bg(el) { return getComputedStyle(el).backgroundColor; }
+  function fg(el) { return getComputedStyle(el).color; }
+  function cells(id) {
+    return Array.prototype.slice.call(
+      document.getElementById(id).getElementsByTagName('li'));
+  }
+  function want(name, got, expect) {
+    if (got !== expect) fail.push(name + ': got ' + got + ' want ' + expect);
+  }
+
+  var a = cells('pos');
+  want('A1 first-child', bg(a[0]), 'rgb(255, 208, 208)');
+  want('A2 middle',      bg(a[1]), 'rgb(238, 238, 238)');
+  want('A3 middle',      bg(a[2]), 'rgb(238, 238, 238)');
+  want('A4 middle',      bg(a[3]), 'rgb(238, 238, 238)');
+  want('A5 last-child',  bg(a[4]), 'rgb(208, 255, 208)');
+
+  var b = cells('lang');
+  want('B2 en', fg(b[1]), 'rgb(17, 17, 17)');
+  want('B3 ru', fg(b[2]), 'rgb(0, 0, 204)');
+  want('B4 en', fg(b[3]), 'rgb(17, 17, 17)');
+
+  var c = cells('empty');
+  want('C2 non-empty', bg(c[1]), 'rgb(238, 238, 238)');
+  want('C3 empty',     bg(c[2]), 'rgb(255, 255, 176)');
+  want('C4 non-empty', bg(c[3]), 'rgb(238, 238, 238)');
+
+  /* An enabled input keeps whatever the UA gives a widget, which is not
+     worth pinning down here; what matters is that the disabled one differs
+     from its neighbours and they do not differ from each other. */
+  var d = document.getElementById('dis').getElementsByTagName('input');
+  want('D3 disabled', bg(d[2]), 'rgb(224, 208, 255)');
+  want('D2 vs D4', bg(d[1]), bg(d[3]));
+  if (bg(d[1]) === bg(d[2])) fail.push('D2 took the disabled background');
+
+  document.getElementById('out').textContent =
+    fail.length === 0 ? 'PASS sharepseudo' :
+    'FAIL sharepseudo\n' + fail.join('\n');
+  console.log(document.getElementById('out').textContent.split('\n')[0]);
+};
+</script>
+</body>
+</html>

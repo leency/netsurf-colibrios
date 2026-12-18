@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>A line beside a full-width float moves below it, even when an inline edge opens the line</title>
+<style>
+body { margin: 0; font: 16px/1.4 sans-serif; }
+#log { padding: 8px; }
+.row { padding: 2px 0; }
+.pass { color: #060; }
+.fail { color: #c00; font-weight: bold; }
+
+/* osnews.com's article shape: the header is a float as wide as the
+ * container, so the content block under it overlaps the float and every
+ * line of it has to move below the float instead of being squeezed into
+ * the nothing that is left beside it. */
+.card { width: 400px; margin: 10px; border: 1px solid #ccc; }
+.card header { float: left; width: 100%; }
+.card h2 { margin: 0; font-size: 20px; }
+.card .meta { float: left; clear: both; width: 100%; color: #888; }
+.card .body { }
+</style>
+</head>
+<body>
+
+<!-- The intro opens with an <a>: a zero-width inline start box that still
+     counts as content on the line. -->
+<div class="card" id="c1">
+	<header>
+		<h2>NetBSD 9.5 released</h2>
+		<div class="meta">Thom Holwerda &middot; 2026-09-07</div>
+	</header>
+	<div class="body"><p id="p1"><a href="#x">Speaking of NetBSD</a>, the fifth and final 9x release has been released.</p></div>
+</div>
+
+<!-- Same, but the line begins with plain text: the case that already worked. -->
+<div class="card" id="c2">
+	<header>
+		<h2>NetBSD 11 from scratch</h2>
+		<div class="meta">Thom Holwerda &middot; 2026-09-07</div>
+	</header>
+	<div class="body"><p id="p2">Why use an installer to install an operating system, when you can just do it yourself?</p></div>
+</div>
+
+<div id="log">running...</div>
+
+<script>
+window.onload = function () {
+	var results = [];
+
+	function push(name, ok, got, want) {
+		results.push({ name: name, ok: ok, got: got, want: want });
+	}
+
+	function check(cardId, paraId) {
+		var card = document.getElementById(cardId);
+		var meta = card.querySelector('.meta').getBoundingClientRect();
+		var p = document.getElementById(paraId);
+		var r = p.getBoundingClientRect();
+		var first = document.createRange();
+		first.selectNodeContents(p);
+		var line = first.getClientRects()[0] || r;
+
+		/* Every line of the paragraph sits below the floated header,
+		 * never beside it. */
+		push(paraId + ': first line starts below the float',
+			line.top >= meta.bottom - 2,
+			Math.round(line.top), '>= ' + Math.round(meta.bottom - 2));
+
+		/* And it stays inside the card. */
+		push(paraId + ': first line starts at the left edge',
+			Math.abs(line.left - r.left) <= 2,
+			Math.round(line.left), Math.round(r.left));
+
+		push(paraId + ': text does not spill out of the card',
+			line.right <= card.getBoundingClientRect().right + 2,
+			Math.round(line.right),
+			'<= ' + Math.round(card.getBoundingClientRect().right + 2));
+
+		/* Two short lines at most: the intro wraps normally rather than
+		 * one word per line down the right edge. */
+		push(paraId + ': paragraph wraps normally',
+			first.getClientRects().length <= 3,
+			first.getClientRects().length, '<= 3');
+	}
+
+	check('c1', 'p1');
+	check('c2', 'p2');
+
+	var html = '';
+	var failed = 0;
+	for (var i = 0; i < results.length; i++) {
+		var r = results[i];
+		if (!r.ok) failed++;
+		html += '<div class="row ' + (r.ok ? 'pass' : 'fail') + '">' +
+			(r.ok ? 'PASS ' : 'FAIL ') + r.name +
+			' got=' + r.got + ' want=' + r.want + '</div>';
+	}
+	html = '<div class="row ' + (failed ? 'fail' : 'pass') + '">' +
+		(failed ? failed + ' FAILED' : 'ALL ' + results.length + ' PASS') +
+		'</div>' + html;
+	document.getElementById('log').innerHTML = html;
+	console.log('FLOATHDRLINE ' + (failed ? 'FAIL ' + failed : 'PASS'));
+};
+</script>
+</body>
+</html>

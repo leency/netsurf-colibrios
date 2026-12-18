@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Colour emoji (COLRv0) test</title>
+<style>
+body { font-family: sans-serif; margin: 16px; }
+h1 { font-size: 20px; }
+.big { font-size: 48px; }
+.mid { font-size: 24px; }
+td { padding: 4px 10px; border: 1px solid #ccc; }
+.dark { background: #222; color: #eee; }
+</style>
+</head>
+<body>
+<h1>Цветные эмодзи — COLRv0 (Twemoji Mozilla)</h1>
+
+<p>Смайлы: 😀 😂 😍 🤔 😎 😭 🥺 😡</p>
+<p>Жесты и люди: 👍 👎 👋 🙏 💪 👀 🧑 👩</p>
+<p>Объекты: 🔥 🚀 ⭐ ❤️ 💡 🔔 📦 🎁 ⚙️ 🔍</p>
+<p>Природа: 🌍 🌙 ☀️ 🌈 🌲 🍎 🐱 🐶</p>
+<p>Флаги: 🇺🇦 🇺🇸 🇩🇪 🇯🇵</p>
+
+<p class="mid">Крупнее: 😀 🔥 🚀 ❤️ — контуры должны оставаться гладкими.</p>
+<p class="big">И совсем крупно: 😎 🌈 👍</p>
+
+<table>
+<tr><td>В таблице</td><td>🎁 🚀</td></tr>
+<tr class="dark"><td>На тёмном фоне</td><td>😀 ⭐ ❤️</td></tr>
+</table>
+
+<p>Вперемешку с текстом: сборка прошла ✅, но есть нюанс ⚠️ — жми 🔴 если что.</p>
+
+<p>Символы, которых в Twemoji НЕТ (должны прийти из текстовых шрифтов,
+одноцветными): ✓ ▲ ▼ ● ■ ₽</p>
+
+<p>Кегль 13px (основной текст): смайл 😀 в строке — базовая линия не должна
+прыгать, ширина совпадать с раскладкой.</p>
+</body>
+</html>

@@ -335,8 +335,21 @@ static bool polygon(nsfb_t *nsfb, const int *p, unsigned int n, nsfb_colour_t c)
 			fline.x1 = x1;
 			fline.y1 = y;
 
-			/* draw this filled span on current row */
-			nsfb->plotter_fns->line(nsfb, 1, &fline, &pen);
+			/* draw this filled span on current row. A translucent
+			 * colour (top byte 0x01..0xFE) must go through the
+			 * fill plotter, which alpha-blends; the line plotter
+			 * paints opaque. Opaque spans keep the fast line. */
+			if (((uint32_t) c & 0xFF000000) != 0 &&
+					((uint32_t) c & 0xFF000000) != 0xFF000000) {
+				nsfb_bbox_t span;
+				span.x0 = x0;
+				span.y0 = y;
+				span.x1 = x1 + 1;
+				span.y1 = y + 1;
+				nsfb->plotter_fns->fill(nsfb, &span, c);
+			} else {
+				nsfb->plotter_fns->line(nsfb, 1, &fline, &pen);
+			}
 
 			/* don't look for more spans if already at end of clip
 			 * region or polygon */

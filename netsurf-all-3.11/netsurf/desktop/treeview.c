@@ -3025,6 +3025,7 @@ treeview_redraw(treeview *tree,
 	new_ctx.plot->clip(&new_ctx, &r);
 
 	/* Setup common content redraw data */
+	memset(&data, 0, sizeof(data));
 	data.width = tree_g.icon_size;
 	data.height = tree_g.icon_size;
 	data.scale = 1;

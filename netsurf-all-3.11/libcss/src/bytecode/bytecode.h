@@ -56,7 +56,18 @@ typedef enum unit {
 	UNIT_VMAX = (1u << 8) + 16,
 	UNIT_Q    = (1u << 8) + 17,
 
+	/* Container query inline unit; see CSS_UNIT_CQW. Carries the LENGTH
+	 * bit so the property parsers, which check `unit & UNIT_LENGTH`,
+	 * accept it wherever a length is allowed. */
+	UNIT_CQW  = (1u << 8) + 18,
+
 	UNIT_PCT = (1 << 9),
+
+	/* A calc() expression whose value is not yet known: the operand is
+	 * an index into the interned expression table (src/calc.c), not a
+	 * length. Carries the LENGTH bit so the property parsers, which
+	 * check `unit & UNIT_LENGTH`, accept it where a length is allowed. */
+	UNIT_CALC = (1u << 8) + 31,
 
 	UNIT_ANGLE = (1 << 10),
 	UNIT_DEG  = (1 << 10) + 0,
@@ -76,6 +87,11 @@ typedef enum unit {
 	UNIT_DPI  = (1 << 13) + 0,
 	UNIT_DPCM = (1 << 13) + 1,
 	UNIT_DPPX = (1 << 13) + 2,
+
+	/* CSS Grid <flex> (`fr`). Its own class: a flexible fraction is
+	 * neither a length nor a percentage and is only valid in grid
+	 * track sizing functions. */
+	UNIT_GRID_FR = (1u << 14),
 } unit;
 
 typedef uint32_t colour;

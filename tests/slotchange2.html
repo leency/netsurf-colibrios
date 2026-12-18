@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>slotchange2</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- slotchange must follow the assigned NODES, not their number, and must
+     see the mutations a light child makes through itself. reddit's feed
+     swaps its "next page" partial for the one the response carries
+     (parent.insertBefore(fresh, old); old.remove()) -- one slotted element
+     before and one after -- and the load-after controller that observes
+     the partials only learns of the new one from that event. -->
+
+<script>
+var lines = [], fails = 0;
+function say(s) {
+  lines.push(s);
+  try { console.log('SC2 ' + s); } catch (e) {}
+  document.getElementById('out').textContent = lines.join('\n');
+}
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+
+var host = document.createElement('x-feed');
+document.body.appendChild(host);
+var root = host.attachShadow({ mode: 'open' });
+var slot = document.createElement('slot');
+slot.setAttribute('name', 'load-after');
+root.appendChild(slot);
+var fires = 0;
+slot.addEventListener('slotchange', function () { fires++; });
+
+function mk(tag) {
+  var el = document.createElement(tag);
+  el.setAttribute('slot', 'load-after');
+  return el;
+}
+
+var steps = [];
+function step(name, act, want) {
+  steps.push({ name: name, act: act, want: want });
+}
+
+var a = mk('i');
+step('1 first child appended', function () { host.appendChild(a); }, 1);
+var b = mk('b');
+step('2 swap (insertBefore + remove), same count', function () {
+  host.insertBefore(b, a); a.remove();
+}, 1);
+var c = mk('u');
+step('3 replaceWith', function () { b.replaceWith(c); }, 1);
+step('4 attribute change only: no event', function () { c.setAttribute('data-x', '1'); }, 0);
+step('5 insertAdjacentHTML afterend', function () {
+  c.insertAdjacentHTML('afterend', '<s slot="load-after"></s>');
+}, 1);
+step('6 remove() the adjacent one', function () { host.querySelector('s').remove(); }, 1);
+var d = mk('em');
+step('7 before()', function () { c.before(d); }, 1);
+step('8 innerHTML on the host', function () { host.innerHTML = '<q slot="load-after"></q>'; }, 1);
+step('9 outerHTML swap', function () { host.querySelector('q').outerHTML = '<var slot="load-after"></var>'; }, 1);
+step('10 reorder keeps the same nodes: after() moving a sibling', function () {
+  var v = host.querySelector('var');
+  var w = mk('dfn');
+  host.appendChild(w);      /* 2 assigned now */
+}, 1);
+step('11 same two nodes, swapped order', function () {
+  var v = host.querySelector('var'), w = host.querySelector('dfn');
+  v.after(w); w.after(v);   /* net order change: w, v */
+}, 1);
+
+(function run(i) {
+  if (i >= steps.length) {
+    say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+    document.title = 'slotchange2 ' + (fails === 0 ? 'ALL PASS' : fails + ' FAIL');
+    try { console.log('VERDICT ' + document.title); } catch (e) {}
+    return;
+  }
+  var st = steps[i];
+  fires = 0;
+  st.act();
+  setTimeout(function () {
+    chk(st.name + ' fired', fires, st.want);
+    run(i + 1);
+  }, 80);
+}(0));
+</script>

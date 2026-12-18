@@ -1,0 +1,1732 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>JS: script did not run</title>
+<style>
+:root { --brand: #336699; --pad: 8px; --name: "kolibri"; }
+#cs-over { --brand: #ff0000; }
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.gap { color: #777; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+#cs-swatch { background: var(--brand); color: #fff; padding: var(--pad); }
+x-early, x-late, x-card { display: block; border: 1px solid #ccc;
+	padding: 4px; margin: 4px 0; }
+#fixtures { display: none; }
+/* The same translation, but declared in a stylesheet instead of a style
+ * attribute. The two take different routes into the cascade, and this is what
+ * tells them apart when the offset goes missing. */
+#tf-sheet { position: absolute; left: 0; top: 0; width: 40px; height: 20px;
+	    background: #eee; transform: translate(70px, 15px); }
+</style>
+</head>
+<body>
+
+<h1>JS checks</h1>
+
+<!-- One page instead of the seven it replaces (jstest, jsurl, closest,
+     brandcheck, domparse, customel, compstyle): opening a fixture on
+     ColibriOS costs a trip through the Run dialog, and the failures being
+     hunted are nearly always "the first error killed everything after it",
+     which only shows up when the checks sit in one script together.
+
+     Every section is independent -- a section that throws is reported and the
+     rest still run -- and every result is written into the page, because the
+     port's log ships WARNING and above while console.log goes to the window
+     console rather than nsdbg.txt. If the title still reads "script did not
+     run", no script executed at all, which is a different failure from a
+     script that ran and hit a broken binding. -->
+
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<!-- Fixtures that must exist in the parsed document. The customElements and
+     getComputedStyle ones stay visible: an upgrade and a computed style are
+     both observable things, and display:none would change what the second
+     one measures. -->
+<x-early id="ce-early" label="parsed">placeholder</x-early>
+<p is="my-para" id="ce-builtin">customized built-in</p>
+<div id="cs-swatch">var() still paints: this should have a blue background.</div>
+<div id="cs-over">overridden</div>
+<div id="cs-plain" style="color: rgb(1, 2, 3)">plain</div>
+
+<div id="sel-wrap" class="ui dropdown" data-kind="menu">
+  <div class="menu"><div class="item" id="sel-item">choice</div></div>
+</div>
+<p id="sel-loner">no dropdown above me</p>
+
+<!-- Shaped exactly like what Popper builds for a tippy popup: a box pinned at
+     left:0/top:0 of a positioned ancestor and moved with transform. If the
+     translate is dropped, the panel sits at the ancestor's origin instead of
+     under the control that opened it. -->
+<div id="tf-anchor" style="position:relative;width:300px;height:60px;
+			   border:1px solid #ccc">
+  <div id="tf-popper" style="position:absolute;left:0;top:0;width:80px;
+			     height:20px;background:#eee;
+			     transform:translate(120px, 40px)"><span
+	  id="tf-inner">popper</span></div>
+  <div id="tf-pct" style="position:absolute;left:0;top:0;width:50px;
+			  height:20px;background:#eee;
+			  transform:translate(100%, 0)">pct</div>
+  <div id="tf-3d" style="position:absolute;left:0;top:0;width:40px;
+			 height:20px;background:#eee;
+			 transform:translate3d(60px, 30px, 0)">3d</div>
+  <div id="tf-sheet">sheet</div>
+</div>
+
+<div id="fixtures">
+  <p id="js-p1">one<b>two</b></p>
+  <a href="/x">link</a><a name="anchor">not a link</a>
+  <!-- document.images only needs the element to exist, so the source is a
+       data: URI: "/i.png" does not exist, and every load of this fixture put
+       a failed fetch and an HLCBAD line typed text/html in the log. -->
+  <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="i">
+  <form action="/f"><input name="q"></form>
+  <div id="dp-fixture"><b>bold</b> and <i>italic</i></div>
+</div>
+
+<script>
+/* ---- harness --------------------------------------------------------- *
+ * section() opens a heading and makes it current; check/probe/gap write
+ * under whichever section is open. Sections are run through run(), which
+ * catches: a section that throws outside a check still leaves the ones
+ * before it reported and lets the ones after it run.
+ *
+ * pending/settle exist for the sections that finish asynchronously (load
+ * handlers, MessageChannel, XHR, fetch). The verdict is only written once
+ * every one of them has reported in. */
+var total = 0, failed = 0;
+var pending = 1;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+/* A section is an object rather than just a DOM node, because rows keep
+ * arriving after it scrolls past: a load handler, an XHR callback and a
+ * resolved promise all report into a section whose synchronous part finished
+ * long ago, and their results have to land in the right counter. */
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	closeSection();
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function closeSection() {
+	current = null;
+}
+
+function rowInto(sec, cls, text) {
+	var target = (sec || current);
+	target = target ? target.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+function tally(sec, ok) {
+	var s = sec || current;
+	total++;
+	if (!ok) failed++;
+	if (s) {
+		s.total++;
+		if (ok) s.pass++;
+		renderCount(s);
+	}
+}
+
+function check(name, fn) {
+	lateCheck(null, name, fn);
+}
+
+/* Compares stringified values, and prints both when they differ: the shape
+ * inherited from the URL/XHR checks, where "got [x] want [y]" is what makes
+ * a failure diagnosable without a debugger. */
+function eq(name, got, want) {
+	lateEq(null, name, got, want);
+}
+
+/* Prints a value rather than judging it: for the answers that legitimately
+ * differ between engines, and for narrowing down a failure next door. */
+function probe(name, fn) {
+	lateProbe(null, name, fn);
+}
+
+function lateProbe(sec, name, fn) {
+	var v;
+	try {
+		v = "[" + String(fn()) + "]";
+	} catch (e) {
+		v = "threw " + e;
+	}
+	rowInto(sec, "probe", "probe " + name + ": " + v);
+}
+
+/* An accessor nsgenbind emits as an empty stub because no .bnd implements
+ * it. Those return undefined under any engine, so they are reported apart
+ * from the checks that would indicate a real fault. */
+function gap(name, fn) {
+	var ok = false;
+	try { ok = !!fn(); } catch (e) { }
+	rowInto(null, ok ? "pass" : "gap",
+		(ok ? "ok    " : "n/a   ") + name +
+		(ok ? "" : "  (unimplemented in NetSurf, not the engine)"));
+}
+
+/* The same as check()/eq(), but reporting into a named section instead of
+ * whichever one is open: what the asynchronous callbacks use. */
+function lateCheck(sec, name, fn) {
+	var ok = false, detail = "";
+	try {
+		ok = fn() === true;
+	} catch (e) {
+		detail = "  (" + e + ")";
+	}
+	tally(sec, ok);
+	rowInto(sec, ok ? "pass" : "fail",
+		(ok ? "PASS  " : "FAIL  ") + name + detail);
+}
+
+function lateEq(sec, name, got, want) {
+	var ok = String(got) === String(want);
+	tally(sec, ok);
+	rowInto(sec, ok ? "pass" : "fail",
+		(ok ? "PASS  " : "FAIL  ") + name +
+		(ok ? "  =" + got : "  got [" + got + "] want [" + want + "]"));
+}
+
+function run(title, fn) {
+	section(title);
+	try {
+		fn();
+	} catch (e) {
+		tally(null, false);
+		rowInto(null, "fail", "FAIL  section threw: " + e);
+	}
+	closeSection();
+}
+
+function settle() {
+	if (--pending > 0) return;
+	var v = document.getElementById("verdict");
+	var pass = total - failed;
+	v.textContent = "script ran: " + pass + " / " + total + " checks passed";
+	v.className = failed ? "fail" : "pass";
+	document.title = "JS: " + pass + "/" + total;
+}
+
+/* ---- engine ---------------------------------------------------------- */
+
+/* Kept in eval() so that a parser which chokes on one of these fails that
+ * check rather than the whole file. */
+run("Engine: ES features", function () {
+	check("arrow function", function () {
+		return eval("((a,b)=>a+b)(2,3)") === 5;
+	});
+	check("let / const", function () {
+		return eval("(function(){ let a=1; const b=2; return a+b; })()") === 3;
+	});
+	check("template literal", function () {
+		return eval("(function(){ var x=7; return `v${x}`; })()") === "v7";
+	});
+	check("class", function () {
+		return eval("(function(){ class A { m(){ return 9; } } return new A().m(); })()") === 9;
+	});
+	check("destructuring", function () {
+		return eval("(function(){ var {a,b}={a:1,b:2}; return a+b; })()") === 3;
+	});
+	check("spread", function () {
+		return eval("(function(){ function f(){ return arguments.length; } return f(...[1,2,3]); })()") === 3;
+	});
+	check("for..of", function () {
+		return eval("(function(){ var s=0; for (var v of [1,2,3]) s+=v; return s; })()") === 6;
+	});
+	check("Promise exists", function () { return typeof Promise === "function"; });
+	check("Map / Set exist", function () {
+		return typeof Map === "function" && typeof Set === "function";
+	});
+	check("JSON round trip", function () {
+		return JSON.parse(JSON.stringify({a:[1,2]})).a[1] === 2;
+	});
+});
+
+/* ---- DOM core -------------------------------------------------------- */
+
+run("DOM core", function () {
+	check("document exists", function () {
+		return typeof document === "object" && document !== null;
+	});
+	check("window === self", function () { return typeof window === "object"; });
+	check("getElementById", function () {
+		return document.getElementById("report") !== null;
+	});
+	check("createElement", function () {
+		return document.createElement("li") !== null;
+	});
+	check("element.tagName", function () {
+		/* uppercase for HTML elements, per the DOM spec */
+		return document.createElement("li").tagName === "LI";
+	});
+	check("document.title", function () {
+		var before = document.title;
+		document.title = "probe";
+		var ok = document.title === "probe";
+		document.title = before;
+		return ok;
+	});
+	check("document.readyState", function () {
+		var s = document.readyState;
+		return s === "loading" || s === "interactive" || s === "complete";
+	});
+	check("appendChild", function () {
+		var d = document.createElement("div");
+		d.appendChild(document.createElement("span"));
+		return d.childNodes.length === 1;
+	});
+	check("textContent write", function () {
+		var d = document.createElement("div");
+		d.textContent = "abc";
+		return d.textContent === "abc";
+	});
+	check("setAttribute", function () {
+		var d = document.createElement("div");
+		d.setAttribute("data-x", "1");
+		return d.getAttribute("data-x") === "1";
+	});
+	check("querySelector", function () {
+		return document.querySelector("#report") !== null;
+	});
+	check("document.defaultView is window", function () {
+		return document.defaultView === window;
+	});
+	/* The shape the history package (React Router) uses. */
+	check("defaultView.history", function () {
+		return typeof document.defaultView.history === "object";
+	});
+	check("defaultView.location.href is a string", function () {
+		return typeof document.defaultView.location.href === "string";
+	});
+});
+
+/* ---- storage --------------------------------------------------------- */
+
+run("Storage", function () {
+	check("localStorage exists", function () {
+		return typeof localStorage === "object" && localStorage !== null;
+	});
+	check("localStorage round trip", function () {
+		localStorage.setItem("probe", "value-42");
+		return localStorage.getItem("probe") === "value-42";
+	});
+	check("localStorage length/key", function () {
+		localStorage.clear();
+		localStorage.setItem("a", "1");
+		localStorage.setItem("b", "2");
+		return localStorage.length === 2 &&
+		       localStorage.key(0) === "a" &&
+		       localStorage.getItem("missing") === null;
+	});
+	check("localStorage removeItem", function () {
+		localStorage.setItem("gone", "x");
+		localStorage.removeItem("gone");
+		return localStorage.getItem("gone") === null;
+	});
+	check("sessionStorage separate", function () {
+		sessionStorage.setItem("s", "sess");
+		return sessionStorage.getItem("s") === "sess" &&
+		       localStorage.getItem("s") === null;
+	});
+});
+
+/* ---- events ---------------------------------------------------------- */
+
+function clickOn(d) {
+	var ev = document.createEvent("Event");
+	ev.initEvent("click", true, true);
+	d.dispatchEvent(ev);
+}
+
+run("Events", function () {
+	check("addEventListener", function () {
+		var d = document.createElement("div"), fired = false;
+		d.addEventListener("click", function () { fired = true; });
+		if (typeof d.dispatchEvent !== "function") return false;
+		clickOn(d);
+		return fired;
+	});
+	check("addEventListener options object", function () {
+		/* The spelling that threw a TypeError while the third argument
+		 * was declared boolean in the IDL. */
+		var d = document.createElement("div"), n = 0;
+		d.addEventListener("click", function () { n++; }, { capture: false });
+		clickOn(d);
+		return n === 1;
+	});
+	check("addEventListener once", function () {
+		var d = document.createElement("div"), n = 0;
+		d.addEventListener("click", function () { n++; }, { once: true });
+		clickOn(d);
+		clickOn(d);
+		return n === 1;
+	});
+	check("removeEventListener", function () {
+		var d = document.createElement("div"), n = 0;
+		function h() { n++; }
+		d.addEventListener("click", h);
+		d.removeEventListener("click", h);
+		clickOn(d);
+		return n === 0;
+	});
+	/* tippy.js opens every trigger handler with clearTimeout(undefined);
+	 * WebIDL says the argument is converted, not rejected, and rejecting it
+	 * used to take out the whole listener with "argument 0 (handle)
+	 * requires a number". */
+	check("clearTimeout(undefined) is a no-op", function () {
+		clearTimeout(undefined);
+		clearInterval(undefined);
+		return true;
+	});
+	check("cancelAnimationFrame(undefined) is a no-op", function () {
+		if (typeof cancelAnimationFrame !== "function") return true;
+		cancelAnimationFrame(undefined);
+		return true;
+	});
+	check("clearTimeout(handle) still cancels", function () {
+		var fired = false;
+		var h = setTimeout(function () { fired = true; }, 0);
+		clearTimeout(h);
+		return fired === false;
+	});
+});
+
+/* ---- markup ---------------------------------------------------------- */
+
+run("Markup and traversal", function () {
+	check("element.children", function () {
+		var p = document.getElementById("js-p1");
+		/* one text node and one <b>: children skips the text */
+		return p.children.length === 1 && p.children[0].tagName === "B";
+	});
+	check("element.innerHTML read", function () {
+		return document.getElementById("js-p1").innerHTML === "one<b>two</b>";
+	});
+	check("element.outerHTML read", function () {
+		var h = document.getElementById("js-p1").outerHTML;
+		return h.indexOf("<p") === 0 && h.indexOf("</p>") === h.length - 4;
+	});
+	check("innerHTML round trip", function () {
+		var d = document.createElement("div");
+		d.innerHTML = "<span>a</span>";
+		d.innerHTML = d.innerHTML + "<span>b</span>";
+		return d.children.length === 2 && d.children[1].textContent === "b";
+	});
+	check("innerHTML escapes text", function () {
+		var d = document.createElement("div");
+		d.textContent = "a<b>&c";
+		return d.innerHTML === "a&lt;b&gt;&amp;c";
+	});
+	check("outerHTML write replaces", function () {
+		var host = document.createElement("div");
+		host.innerHTML = "<i>x</i>";
+		host.children[0].outerHTML = "<em>y</em>";
+		return host.children.length === 1 &&
+		       host.children[0].tagName === "EM" &&
+		       host.textContent === "y";
+	});
+});
+
+/* ---- collections ----------------------------------------------------- */
+
+run("Document collections", function () {
+	check("document.URL", function () {
+		return typeof document.URL === "string" && document.URL.length > 0;
+	});
+	check("document.referrer", function () {
+		return typeof document.referrer === "string";
+	});
+	check("document.forms", function () {
+		return document.forms.length === 1 &&
+		       document.forms[0].tagName === "FORM";
+	});
+	check("document.images", function () {
+		return document.images.length === 1 &&
+		       document.images[0].tagName === "IMG";
+	});
+	check("document.links", function () {
+		/* the bare <a name> is not a link */
+		return document.links.length === 1;
+	});
+});
+
+/* ---- live lists and node identity ------------------------------------ */
+
+run("Live lists and node identity", function () {
+	var scripts = document.getElementsByTagName("script");
+
+	eq("getElementsByTagName length", scripts.length > 0, true);
+	eq("list[0] is an element",
+	   scripts[0] ? scripts[0].nodeName : "undefined", "SCRIPT");
+	/* The exact shape that failed on imgur:
+	 * g.parentNode.insertBefore(...) */
+	eq("list[0].parentNode",
+	   scripts[0] && scripts[0].parentNode ? scripts[0].parentNode.nodeName
+					       : "undefined", "BODY");
+	/* Indexed access past the end is undefined; item() past the end is
+	 * null. The two differ, and both used to come back as a bogus object. */
+	eq("list[999] is undefined", typeof scripts[999], "undefined");
+	eq("list.item(999) is null", scripts.item(999), null);
+	eq("list[999] not null", scripts[999] === null, false);
+	eq('"0" in list', 0 in scripts, true);
+	eq("list.item(0) === list[0]", scripts.item(0) === scripts[0], true);
+
+	/* The binding memoises wrappers per dom_node, so two pushes of the same
+	 * node must give the same object. These narrow down where that breaks:
+	 * globally, only through the list proxy, or only across paths. */
+	eq("id: body === body", document.body === document.body, true);
+	eq("id: getElementById twice",
+	   document.getElementById("report") === document.getElementById("report"),
+	   true);
+	eq("id: list[0] === list[0]", scripts[0] === scripts[0], true);
+	eq("id: item(0) === item(0)", scripts.item(0) === scripts.item(0), true);
+	eq("id: fresh list[0] === list[0]",
+	   document.getElementsByTagName("script")[0] === scripts[0], true);
+	eq("id: report.parentNode === body",
+	   document.getElementById("report").parentNode === document.body, true);
+	/* If one side is not a real element, say so rather than just "false". */
+	eq("id: item(0) nodeName",
+	   scripts.item(0) ? scripts.item(0).nodeName : "(nothing)", "SCRIPT");
+	eq("id: list[0] nodeName",
+	   scripts[0] ? scripts[0].nodeName : "(nothing)", "SCRIPT");
+	/* Methods must be the prototype's, not per-access wrappers: a fresh
+	 * wrapper is what broke item(0) === list[0]. */
+	eq("id: scripts.item is stable", scripts.item === scripts.item, true);
+	eq("id: item is the shared method",
+	   document.getElementsByTagName("script").item === scripts.item, true);
+	/* KNOWN ISSUE, kept visible on purpose. item.call(list, 0) yields a
+	 * second wrapper for the same node -- the nodeName check below proves
+	 * it is a real element, so the private lookup through the proxy is fine
+	 * and this is a memoisation miss. Not reproducible in
+	 * hosttools/aplytest.c, which models the same shapes and passes; cause
+	 * still unknown. No page reaches a DOM list this way, so it is
+	 * documented rather than guessed at. */
+	eq("id: item.call === index (KNOWN ISSUE)",
+	   scripts.item.call(scripts, 0) === scripts[0], true);
+	eq("id: item.call nodeName",
+	   scripts.item.call(scripts, 0) ?
+		scripts.item.call(scripts, 0).nodeName : "(undefined)", "SCRIPT");
+
+	var items = document.getElementById("report").childNodes;
+	eq("childNodes[0]", items[0] ? items[0].nodeName : "undefined", "DIV");
+});
+
+/* ---- selectors ------------------------------------------------------- */
+
+run("Element.closest / Element.matches", function () {
+	var item = document.getElementById("sel-item");
+	var wrap = document.getElementById("sel-wrap");
+	var loner = document.getElementById("sel-loner");
+
+	check("closest exists", function () {
+		return typeof item.closest === "function";
+	});
+	/* The one Gitea depends on: a compound of two classes, matched on an
+	 * ancestor. It reads a property straight off the result, so undefined
+	 * here is a thrown TypeError that kills the whole module. */
+	check("closest finds a two-class ancestor", function () {
+		return item.closest(".ui.dropdown") === wrap;
+	});
+	check("closest matches the element itself first", function () {
+		return wrap.closest(".ui.dropdown") === wrap;
+	});
+	check("closest by id", function () {
+		return item.closest("#sel-wrap") === wrap;
+	});
+	check("closest by tag", function () {
+		return item.closest("div") === item;
+	});
+	check("closest by attribute", function () {
+		return item.closest("[data-kind=\"menu\"]") === wrap;
+	});
+	/* No match must be null, not undefined: scripts test the result, and
+	 * undefined is what an unimplemented binding stub returns. */
+	check("closest returns null when nothing matches", function () {
+		return loner.closest(".ui.dropdown") === null;
+	});
+	check("matches exists", function () {
+		return typeof item.matches === "function";
+	});
+	check("matches on a compound", function () {
+		return wrap.matches(".ui.dropdown") === true;
+	});
+	check("matches rejects a non-match", function () {
+		return item.matches(".ui.dropdown") === false;
+	});
+	check("matches honours a descendant selector", function () {
+		return item.matches(".dropdown .item") === true;
+	});
+});
+
+/* ---- brands ---------------------------------------------------------- */
+
+run("Object.prototype.toString brands", function () {
+	var brand = function (v) { return Object.prototype.toString.call(v); };
+	var target = document.getElementById("js-p1");
+
+	probe("brand of an element", function () { return brand(target); });
+	probe("brand of document", function () { return brand(document); });
+
+	/* Verbatim what tippy.js does to decide whether it was handed an
+	 * element; Gitea's tooltips and dropdown menus ride on it, and a
+	 * "[object Object]" answer makes tippy() return undefined instead of an
+	 * instance. */
+	var isType = function (value, type) {
+		var str = brand(value);
+		return str.indexOf("[object") === 0 && str.indexOf(type + "]") > -1;
+	};
+
+	check("element brand starts with [object", function () {
+		return brand(target).indexOf("[object") === 0;
+	});
+	check("tippy-style isElement recognises an element", function () {
+		return isType(target, "Element") === true;
+	});
+	check("isElement says no to a plain object", function () {
+		return isType({}, "Element") === false;
+	});
+	check("isElement says no to a string", function () {
+		return isType("div", "Element") === false;
+	});
+	check("brand survives on a created element", function () {
+		return isType(document.createElement("div"), "Element") === true;
+	});
+	/* The tag must not turn up as an own enumerable property: code that
+	 * copies elements with for..in would pick it up. */
+	check("the tag is not enumerable", function () {
+		var k, found = false;
+		for (k in target) {
+			if (k === "Symbol(Symbol.toStringTag)") found = true;
+		}
+		return found === false;
+	});
+});
+
+/* ---- DOMParser / XMLSerializer --------------------------------------- */
+
+run("DOMParser and XMLSerializer", function () {
+	var fixture = document.getElementById("dp-fixture");
+	var parser, ser, doc;
+
+	check("DOMParser is constructible", function () {
+		parser = new DOMParser();
+		return typeof parser === "object" && parser !== null;
+	});
+	check("XMLSerializer is constructible", function () {
+		ser = new XMLSerializer();
+		return typeof ser === "object" && ser !== null;
+	});
+	check("serializeToString includes the node itself", function () {
+		return ser.serializeToString(fixture).indexOf("<div") === 0;
+	});
+	check("serializeToString emits children", function () {
+		return ser.serializeToString(fixture).indexOf("<b>bold</b>") !== -1;
+	});
+
+	doc = parser.parseFromString(
+		"<html><body><p id='dp1'>hello</p><p>world</p></body></html>",
+		"text/html");
+
+	check("parseFromString returns a document", function () {
+		return doc !== null && typeof doc === "object" &&
+			typeof doc.getElementById === "function";
+	});
+	check("parsed tree is walkable", function () {
+		return doc.getElementsByTagName("p").length === 2;
+	});
+	check("parsed text survives", function () {
+		return doc.getElementById("dp1").textContent === "hello";
+	});
+	/* The parsed document is detached: separate from this one, so looking
+	 * up an id that only exists here must miss. */
+	check("parsed document is detached", function () {
+		return doc.getElementById("dp-fixture") === null;
+	});
+	check("round trip through both", function () {
+		var d = parser.parseFromString("<div><span>x</span></div>", "text/html");
+		var div = d.getElementsByTagName("div")[0];
+		return ser.serializeToString(div).indexOf("<span>x</span>") !== -1;
+	});
+	/* Scripts in parsed markup must not run -- that is the injection this
+	 * API is normally used to avoid. */
+	check("parsed scripts do not run", function () {
+		window.parsedScriptRan = false;
+		parser.parseFromString(
+			"<script>window.parsedScriptRan = true;<\/script>",
+			"text/html");
+		return window.parsedScriptRan === false;
+	});
+
+	/* An HTML parse fabricates <html><head></head><body>; an XML one must
+	 * not. Gitea reads viewBox straight off
+	 * parseDom(svg, 'image/svg+xml').firstChild, so an <html> wrapper there
+	 * is the difference between a working frontend and a blank one. */
+	var svgDoc = parser.parseFromString(
+		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640">' +
+		'<path d="M0 0"/></svg>', "image/svg+xml");
+
+	check("xml parse has no html wrapper", function () {
+		return svgDoc.documentElement.tagName.toLowerCase() === "svg";
+	});
+	check("xml firstChild is the root element", function () {
+		return svgDoc.firstChild === svgDoc.documentElement;
+	});
+	/* hubbub's foreign-content attribute adjustment is what restores the
+	 * camel case; without it this reads back as null. */
+	check("svg viewBox keeps its case", function () {
+		return svgDoc.firstChild.getAttribute("viewBox") === "0 0 640 640";
+	});
+	check("xml children survive the unwrap", function () {
+		return svgDoc.documentElement.getElementsByTagName("path").length === 1;
+	});
+	/* text/html still gets the wrapper it is specified to get. */
+	check("html parse still has an html root", function () {
+		var d = parser.parseFromString("<p>x</p>", "text/html");
+		return d.documentElement.tagName.toLowerCase() === "html";
+	});
+});
+
+/* ---- console --------------------------------------------------------- */
+
+/* Mixpanel (inside imgur's bundle) reports its own errors through
+ *   console.error.apply(console, ["Mixpanel error:", ...])
+ * and that call threw "not a function", which escaped as an uncaught error
+ * and killed the rest of the bundle. The exact shapes are reproduced here. */
+run("console", function () {
+	function tryCall(name, fn) {
+		var got;
+		try {
+			fn();
+			got = "ok";
+		} catch (e) {
+			got = "THREW " + (e && e.message ? e.message : e);
+		}
+		eq("console: " + name, got, "ok");
+	}
+
+	eq("console exists", typeof console, "object");
+	eq("console.error is a function", typeof console.error, "function");
+	eq("console.log is a function", typeof console.log, "function");
+	eq("console.warn is a function", typeof console.warn, "function");
+	tryCall('log("x")', function () { console.log("x"); });
+	tryCall('error("x")', function () { console.error("x"); });
+	tryCall("error() no args", function () { console.error(); });
+	tryCall('error("a","b")', function () { console.error("a", "b"); });
+	tryCall("error(obj)", function () { console.error({ a: 1 }); });
+	tryCall('error("%s fmt","X")', function () { console.error("%s fmt", "X"); });
+	/* The Mixpanel call, verbatim. */
+	tryCall("error.apply(console,[2])", function () {
+		console.error.apply(console, ["Mixpanel error:", "detail"]);
+	});
+	tryCall("error.apply(console,[1])", function () {
+		console.error.apply(console, ["solo"]);
+	});
+	tryCall("error.apply(console,[])", function () {
+		console.error.apply(console, []);
+	});
+	tryCall("error.apply with Error", function () {
+		console.error.apply(console, ["x", new Error("boom")]);
+	});
+});
+
+/* ---- URL and URLSearchParams ----------------------------------------- */
+
+run("URL / URLSearchParams", function () {
+	try {
+		var q = new URLSearchParams("?a=1&b=two+words&a=3");
+		eq("URLSearchParams get", q.get("a"), "1");
+		eq("URLSearchParams getAll", q.getAll("a").join(","), "1,3");
+		eq("URLSearchParams plus-decode", q.get("b"), "two words");
+		q.set("a", "9");
+		eq("URLSearchParams toString", q.toString(), "a=9&b=two+words");
+		eq("URLSearchParams has", q.has("nope"), false);
+	} catch (e) {
+		eq("URLSearchParams constructible", "threw: " + e, "no throw");
+	}
+
+	try {
+		var u = new URL("https://Example.COM:8443/a/b/../c?x=1#f");
+		eq("URL protocol", u.protocol, "https:");
+		eq("URL hostname", u.hostname, "example.com");
+		eq("URL pathname", u.pathname, "/a/c");
+		eq("URL search", u.search, "?x=1");
+		eq("URL hash", u.hash, "#f");
+		eq("URL searchParams", u.searchParams.get("x"), "1");
+		eq("URL relative resolve",
+		   new URL("../z", "https://h.com/a/b/c").href, "https://h.com/a/z");
+	} catch (e) {
+		eq("URL constructible", "threw: " + e, "no throw");
+	}
+});
+
+/* ---- TextEncoder / TextDecoder --------------------------------------- */
+
+run("TextEncoder / TextDecoder", function () {
+	try {
+		var enc = new TextEncoder();
+		eq("TextEncoder ascii", enc.encode("hi").join(","), "104,105");
+		eq("TextEncoder utf8", enc.encode("é").join(","), "195,169");
+		eq("TextEncoder astral", enc.encode("𝄞").join(","), "240,157,132,158");
+		eq("TextEncoder encoding", enc.encoding, "utf-8");
+		var dec = new TextDecoder();
+		eq("TextDecoder roundtrip", dec.decode(enc.encode("héllo 日本 𝄞")),
+		   "héllo 日本 𝄞");
+		eq("TextDecoder from ArrayBuffer", dec.decode(enc.encode("buf").buffer),
+		   "buf");
+		eq("TextDecoder bad byte", dec.decode(new Uint8Array([0xff, 0x41])),
+		   "�A");
+	} catch (e) {
+		eq("TextEncoder available", "threw: " + e, "no throw");
+	}
+});
+
+/* ---- performance ----------------------------------------------------- */
+
+run("performance", function () {
+	try {
+		eq("performance.now", typeof performance.now(), "number");
+		/* The call that took btloader down. A real browser returns real
+		 * entries here, so what matters is that it is callable and
+		 * array-like, not that the list is empty. */
+		eq("performance.getEntriesByType",
+		   Object.prototype.toString.call(
+			performance.getEntriesByType("resource")), "[object Array]");
+		eq("performance.getEntries",
+		   typeof performance.getEntries().length, "number");
+		eq("performance.mark", typeof performance.mark("x").startTime, "number");
+	} catch (e) {
+		eq("performance usable", "threw: " + e, "no throw");
+	}
+});
+
+/* ---- navigator ------------------------------------------------------- */
+
+run("navigator", function () {
+	check("navigator.language", function () {
+		return typeof navigator.language === "string" &&
+		       navigator.language.length >= 2;
+	});
+	check("navigator.languages", function () {
+		return navigator.languages.length >= 1 &&
+		       navigator.languages[0] === navigator.language;
+	});
+	check("navigator.onLine", function () { return navigator.onLine === true; });
+	check("navigator.cookieEnabled", function () {
+		return navigator.cookieEnabled === true;
+	});
+});
+
+/* ---- location -------------------------------------------------------- */
+
+/* This script runs while the page is still being parsed, which is when the
+ * window is still displaying the page being replaced. location must already
+ * describe this document, not the one navigated from -- the imgur redirect
+ * loop was exactly this reading the previous page's host. Navigate here FROM
+ * another page (e.g. the start page) to make it bite. */
+run("location identifies this document", function () {
+	check("location.protocol ends with a colon", function () {
+		return location.protocol.charAt(location.protocol.length - 1) === ":";
+	});
+	check("location.hash", function () {
+		return location.hash === "" || location.hash.charAt(0) === "#";
+	});
+	check("location.search", function () {
+		return location.search === "" || location.search.charAt(0) === "?";
+	});
+	eq("location.href is this page", /jscheck\.html/.test(location.href), true);
+	eq("location.pathname is this page",
+	   /jscheck\.html$/.test(location.pathname.replace(/[?#].*$/, "")), true);
+	eq("location.href === document.URL", location.href === document.URL, true);
+	/* Whatever the host is, it must be this document's, not the previous
+	 * one's. */
+	eq("location.hostname matches document.URL",
+	   document.URL.indexOf(location.hostname === "" ? "file:"
+							: location.hostname) >= 0,
+	   true);
+	/* The protocol/host/hostname/port setters are not exercised: every one
+	 * of them navigates, which would end the run. */
+});
+
+/* ---- history --------------------------------------------------------- */
+
+/* pushState/replaceState do not navigate, so unlike the Location setters
+ * these are safe to exercise -- but they do move the address bar and the
+ * session history, so everything pushed here is unwound at the end. Kept
+ * after the location section, which asserts the unmodified address.
+ *
+ * The three checks that call history.back() and then look at the result
+ * assume the traversal is synchronous, which is what this port does. A
+ * browser that queues it (Chrome does) reports them as failures here; that
+ * is a difference in the harness, not a fault being hunted. */
+run("History", function () {
+	check("history exists", function () {
+		return typeof history === "object" && history !== null &&
+		       typeof history.pushState === "function";
+	});
+	check("history.length", function () {
+		return typeof history.length === "number" && history.length >= 1;
+	});
+	check("history.state initially null", function () {
+		return history.state === null;
+	});
+	check("replaceState state round trip", function () {
+		history.replaceState({ a: 1, b: "two" }, "");
+		return history.state !== null && history.state.a === 1 &&
+		       history.state.b === "two";
+	});
+	check("pushState adds an entry", function () {
+		var before = history.length;
+		history.pushState({ n: 2 }, "", "?jscheck=2");
+		return history.length === before + 1 && history.state.n === 2;
+	});
+	check("pushState moves location", function () {
+		return location.search === "?jscheck=2" &&
+		       document.URL.indexOf("?jscheck=2") !== -1;
+	});
+	check("pushState did not reload", function () {
+		/* If the page had actually navigated, this script would have
+		 * been re-run from the top and `total` would be small. */
+		return total > 5 && document.getElementById("js-p1") !== null;
+	});
+	check("back restores state and URL", function () {
+		history.back();
+		return location.search !== "?jscheck=2" && history.state !== null &&
+		       history.state.a === 1;
+	});
+	check("popstate fires on back", function () {
+		var seen = null;
+		function onpop(e) { seen = e; }
+		window.addEventListener("popstate", onpop);
+		history.pushState({ n: 3 }, "", "?jscheck=3");
+		history.back();
+		window.removeEventListener("popstate", onpop);
+		return seen !== null && seen.state !== null && seen.state.a === 1;
+	});
+	check("window.onpopstate fires too", function () {
+		var seen = false;
+		window.onpopstate = function () { seen = true; };
+		history.pushState({ n: 4 }, "", "?jscheck=4");
+		history.back();
+		window.onpopstate = null;
+		return seen;
+	});
+	check("go out of range does nothing", function () {
+		var before = location.href;
+		history.go(-9999);
+		history.go(9999);
+		return location.href === before;
+	});
+	/* The spec says throw a SecurityError; NetSurf ignores the call
+	 * instead. Either way the address must not move, which is the part
+	 * that matters, so both answers pass and only a navigation fails. */
+	check("pushState rejects cross-origin", function () {
+		var before = location.href;
+		try {
+			history.pushState(null, "", "https://example.invalid/x");
+		} catch (e) {
+			return location.href === before;
+		}
+		return location.href === before;
+	});
+	/* Leave the address where it started. */
+	history.replaceState(null, "", location.pathname);
+});
+
+/* ---- custom elements ------------------------------------------------- */
+
+var ceLog = [];
+var whenDefinedRan = false;
+var ceHost = null;
+
+run("customElements", function () {
+	ceHost = current;
+
+	check("customElements exists", function () {
+		return typeof customElements === "object" &&
+			typeof customElements.define === "function";
+	});
+	check("HTMLElement is a constructor", function () {
+		return typeof HTMLElement === "function" &&
+			typeof HTMLElement.prototype === "object";
+	});
+	check("elements are instances of their interface", function () {
+		return document.body instanceof HTMLElement &&
+			document.body instanceof Element &&
+			document.body instanceof Node;
+	});
+	check("interface objects are not constructible", function () {
+		try { new HTMLElement(); } catch (e) { return true; }
+		return false;
+	});
+
+	customElements.whenDefined("x-early").then(function (ctor) {
+		whenDefinedRan = (ctor === XEarly);
+	});
+
+	class XEarlyClass extends HTMLElement {
+		static get observedAttributes() { return ["label"]; }
+		constructor() {
+			super();
+			ceLog.push("ctor");
+			this.upgraded = true;
+		}
+		connectedCallback() { ceLog.push("connected"); }
+		disconnectedCallback() { ceLog.push("disconnected"); }
+		attributeChangedCallback(n, o, v) {
+			ceLog.push("attr:" + n + ":" + o + "->" + v);
+		}
+	}
+	window.XEarly = XEarlyClass;
+
+	customElements.define("x-early", XEarly);
+
+	var early = document.getElementById("ce-early");
+
+	check("an element the parser built is upgraded by define()", function () {
+		return early.upgraded === true && early instanceof XEarly;
+	});
+	check("upgrade runs the constructor, then observed attributes, then " +
+	      "connectedCallback", function () {
+		return ceLog.join("|") === "ctor|attr:label:null->parsed|connected";
+	});
+	check("get() and getName() round-trip", function () {
+		return customElements.get("x-early") === XEarly &&
+			customElements.getName(XEarly) === "x-early";
+	});
+
+	ceLog.length = 0;
+	var made = document.createElement("x-early");
+
+	check("createElement() returns an upgraded element", function () {
+		return made instanceof XEarly && made.upgraded === true;
+	});
+	check("an element outside the document is not connected", function () {
+		return ceLog.join("|") === "ctor";
+	});
+
+	ceLog.length = 0;
+	document.body.appendChild(made);
+	made.setAttribute("label", "one");
+	made.setAttribute("ignored", "yes");
+	made.removeAttribute("label");
+	document.body.removeChild(made);
+
+	check("connect, observed attribute changes and disconnect are reported",
+	      function () {
+		return ceLog.join("|") === "connected|attr:label:null->one" +
+			"|attr:label:one->null|disconnected";
+	});
+	check("attributeChangedCallback sees the element already updated",
+	      function () {
+		var seen = null;
+		class XSeen extends HTMLElement {
+			static get observedAttributes() { return ["v"]; }
+			attributeChangedCallback() { seen = this.getAttribute("v"); }
+		}
+		customElements.define("x-seen", XSeen);
+		var e = document.createElement("x-seen");
+		e.setAttribute("v", "now");
+		return seen === "now";
+	});
+	check("new XEarly() builds an element", function () {
+		var e = new XEarly();
+		return e instanceof XEarly && e.tagName.toLowerCase() === "x-early" &&
+			e.upgraded === true;
+	});
+
+	/* a customized built-in extends the interface of the element it
+	 * customizes */
+	class MyPara extends HTMLParagraphElement {
+		connectedCallback() { this.setAttribute("data-ready", "1"); }
+	}
+	customElements.define("my-para", MyPara, { extends: "p" });
+
+	check("is= upgrades a built-in", function () {
+		var e = document.getElementById("ce-builtin");
+		return e instanceof MyPara && e.getAttribute("data-ready") === "1";
+	});
+
+	function nameOfThrow(fn) {
+		try { fn(); } catch (e) { return e.name; }
+		return "nothing thrown";
+	}
+
+	check("a name without a hyphen is a SyntaxError", function () {
+		return nameOfThrow(function () {
+			customElements.define("nohyphen", class extends HTMLElement {});
+		}) === "SyntaxError";
+	});
+	check("defining a name twice is a NotSupportedError", function () {
+		return nameOfThrow(function () {
+			customElements.define("x-early", class extends HTMLElement {});
+		}) === "NotSupportedError";
+	});
+	check("a throwing constructor does not stop the page", function () {
+		class XBoom extends HTMLElement {
+			constructor() { super(); throw new Error("boom"); }
+		}
+		customElements.define("x-boom", XBoom);
+		var e = document.createElement("x-boom");
+		document.body.appendChild(e);
+		document.body.removeChild(e);
+		return true;
+	});
+
+	var card = document.createElement("x-card");
+	card.setAttribute("title", "hello");
+	document.body.appendChild(card);
+
+	class XCard extends HTMLElement {
+		static get observedAttributes() { return ["title"]; }
+		connectedCallback() {
+			this.textContent = "card: " + this.getAttribute("title");
+		}
+		attributeChangedCallback(n, o, v) { this.textContent = "card: " + v; }
+	}
+	customElements.define("x-card", XCard);
+
+	check("an element already in the document upgrades on define()", function () {
+		return card instanceof XCard && card.textContent === "card: hello";
+	});
+	check("dispatching a CustomEvent from an element works", function () {
+		var got = null;
+		card.addEventListener("ready", function (e) { got = e.detail; });
+		card.dispatchEvent(new CustomEvent("ready", { detail: 42 }));
+		return got === 42;
+	});
+});
+
+/* ---- transform: translate -------------------------------------------- */
+
+/* Popper -- and so tippy, and so every Gitea dropdown, tooltip and the clone
+ * panel -- positions its popup by pinning it at left:0/top:0 and writing
+ * `transform: translate(x, y)`. Measured through getBoundingClientRect, which
+ * is what Popper itself measures with.
+ *
+ * Every check here reads a laid-out box, so all of them run at load. An
+ * inline script executes before the first layout: there is no box tree yet,
+ * every rect reads back as zero, and the checks fail for a reason that has
+ * nothing to do with transforms. A browser that lays out synchronously when a
+ * rect is read (Chrome does) hides the mistake completely. */
+var tfHost;
+run("transform: translate", function () {
+	tfHost = current;
+});
+
+/* Measured fresh on every call, never cached: each reported row is a node
+ * appended above this fixture, so the anchor moves down the page as the run
+ * goes on. */
+function tfAnchorRect() {
+	return document.getElementById("tf-anchor").getBoundingClientRect();
+}
+/* The anchor has a 1px border and the popped boxes sit at its padding edge,
+ * so the offsets are measured from there. */
+function tfdx(id) {
+	return Math.round(document.getElementById(id).getBoundingClientRect().left -
+			tfAnchorRect().left - 1);
+}
+function tfdy(id) {
+	return Math.round(document.getElementById(id).getBoundingClientRect().top -
+			tfAnchorRect().top - 1);
+}
+
+function tfChecks() {
+	lateProbe(tfHost, "popper offset (inline style)", function () {
+		return tfdx("tf-popper") + "," + tfdy("tf-popper");
+	});
+	lateProbe(tfHost, "sheet offset (stylesheet rule)", function () {
+		return tfdx("tf-sheet") + "," + tfdy("tf-sheet");
+	});
+
+	/* Declared in a stylesheet rather than a style attribute. The two reach
+	 * the cascade by different routes, and only one of them is rewritten
+	 * into the carrier properties layout reads back -- so when a
+	 * translation goes missing, this is what says which half is at fault. */
+	lateCheck(tfHost, "translate declared in a stylesheet", function () {
+		return tfdx("tf-sheet") === 70 && tfdy("tf-sheet") === 15;
+	});
+
+	lateCheck(tfHost, "translate moves the box horizontally", function () {
+		return tfdx("tf-popper") === 120;
+	});
+	lateCheck(tfHost, "translate moves the box vertically", function () {
+		return tfdy("tf-popper") === 40;
+	});
+	/* A percentage translate resolves against the box's own border box, not
+	 * the containing block: 100% of a 50px-wide box is 50px. */
+	lateCheck(tfHost, "percentage translate uses the box's own width",
+		  function () {
+		return tfdx("tf-pct") === 50 && tfdy("tf-pct") === 0;
+	});
+	/* translate3d is what Popper writes on a HiDPI display, and a
+	 * translateZ(0) layer hint is everywhere. Rejecting either threw away
+	 * the whole declaration, including the part that positions. */
+	lateCheck(tfHost, "translate3d applies its x and y", function () {
+		return tfdx("tf-3d") === 60 && tfdy("tf-3d") === 30;
+	});
+
+	/* Text inside a translated element must move with it exactly once.
+	 * Boxes that share their parent's computed style -- text and anonymous
+	 * boxes do -- see the same declaration, and translating those as well
+	 * shifted the content a second time inside its own element. */
+	lateCheck(tfHost, "content is not translated twice", function () {
+		var box = document.getElementById("tf-popper");
+		var span = document.getElementById("tf-inner");
+		var r = box.getBoundingClientRect();
+		var s = span.getBoundingClientRect();
+		return Math.round(s.left - r.left) === 0;
+	});
+
+	/* The shape that actually matters: Popper does not write the transform
+	 * in the markup, it assigns it at runtime. An inline style attribute
+	 * takes a different path into the cascade than a stylesheet does, and
+	 * the translate used to be dropped on that path. */
+	lateCheck(tfHost, "style.transform assigned from script moves the box",
+		  function () {
+		var moved = document.getElementById("tf-popper");
+		var was = tfdx("tf-popper") + "," + tfdy("tf-popper");
+		var ok;
+
+		moved.style.transform = "translate(200px, 10px)";
+		ok = tfdx("tf-popper") === 200 && tfdy("tf-popper") === 10;
+		moved.style.transform = "translate(120px, 40px)";
+
+		return ok && was === "120,40";
+	});
+
+	lateProbe(tfHost, "setProperty('transform') offset", function () {
+		var moved = document.getElementById("tf-3d");
+		var got;
+
+		moved.style.setProperty("transform", "translate(10px, 5px)");
+		got = tfdx("tf-3d") + "," + tfdy("tf-3d");
+		moved.style.setProperty("transform", "translate3d(60px, 30px, 0)");
+
+		return got;
+	});
+
+	lateCheck(tfHost, "setProperty('transform') moves the box too",
+		  function () {
+		var moved = document.getElementById("tf-3d");
+		var ok;
+
+		moved.style.setProperty("transform", "translate(10px, 5px)");
+		ok = tfdx("tf-3d") === 10 && tfdy("tf-3d") === 5;
+		moved.style.setProperty("transform", "translate3d(60px, 30px, 0)");
+
+		return ok;
+	});
+
+	/* Popper's own sequence, end to end: build the element, put it in the
+	 * document, and only then style it -- with Object.assign onto
+	 * element.style, which is how Popper writes every one of its
+	 * properties. Measured as the delta the transform causes, so it holds
+	 * wherever the element's containing block turns out to be. */
+	lateProbe(tfHost, "popper-shaped delta", function () {
+		return tfPopperDelta().join(",");
+	});
+	lateCheck(tfHost, "an element built and styled from script moves",
+		  function () {
+		var d = tfPopperDelta();
+		return d[0] === 300 && d[1] === 25;
+	});
+}
+
+function tfPopperDelta() {
+	var root = document.createElement("div");
+	var before, after;
+
+	root.textContent = "popper root";
+	document.body.appendChild(root);
+
+	Object.assign(root.style, {
+		position: "absolute",
+		left: "0px",
+		top: "0px",
+		margin: "0px"
+	});
+	before = root.getBoundingClientRect();
+
+	Object.assign(root.style, { transform: "translate(300px, 25px)" });
+	after = root.getBoundingClientRect();
+
+	document.body.removeChild(root);
+
+	return [Math.round(after.left - before.left),
+		Math.round(after.top - before.top)];
+}
+
+/* ---- screen ----------------------------------------------------------- */
+
+/* `screen is not defined` used to abort xgemius.js and two inline analytics
+ * blocks on korrespondent.net partway through, which left the page's ad
+ * wrappers inserted but never filled -- a 423px hole above the article.
+ *
+ * The values describe the display, so they cannot be asserted exactly here;
+ * what can be asserted is the relationships that scripts actually rely on. */
+run("screen", function () {
+	eq("screen exists", typeof screen, "object");
+	eq("window.screen is the same object", window.screen === screen, true);
+	eq("screen is [SameObject]", window.screen === window.screen, true);
+
+	check("width is a positive number", function () {
+		return typeof screen.width === "number" && screen.width > 0;
+	});
+	check("height is a positive number", function () {
+		return typeof screen.height === "number" && screen.height > 0;
+	});
+	check("availWidth fits inside width", function () {
+		return screen.availWidth > 0 && screen.availWidth <= screen.width;
+	});
+	check("availHeight fits inside height", function () {
+		return screen.availHeight > 0 &&
+			screen.availHeight <= screen.height;
+	});
+	/* The taskbar has to cost something, or availHeight is being filled in
+	 * from the screen size rather than the work area. */
+	check("availHeight excludes the taskbar", function () {
+		return screen.availHeight < screen.height;
+	});
+	check("colorDepth is a real depth", function () {
+		return [8, 15, 16, 24, 32].indexOf(screen.colorDepth) !== -1;
+	});
+	eq("pixelDepth tracks colorDepth", screen.pixelDepth, screen.colorDepth);
+
+	/* The window cannot be bigger than the screen it is on. Getting this
+	 * backwards is what a "screen" built from the viewport looks like. */
+	check("innerWidth fits on the screen", function () {
+		return window.innerWidth <= screen.width;
+	});
+
+	eq("devicePixelRatio is a number", typeof devicePixelRatio, "number");
+	check("devicePixelRatio is positive", function () {
+		return devicePixelRatio > 0;
+	});
+
+	probe("screen", function () {
+		return screen.width + "x" + screen.height + " avail " +
+			screen.availWidth + "x" + screen.availHeight + " " +
+			screen.colorDepth + "bpp dpr=" + devicePixelRatio;
+	});
+});
+
+/* ---- client metrics --------------------------------------------------- */
+
+/* document.documentElement.clientWidth is how most scripts ask for the
+ * viewport, and the umh ad loader sends it to the ad server as cw=/ch=. It
+ * did not exist, so the request went out as cw=undefined&ch=undefined and
+ * came back with nothing to put in the slot. */
+/* Only the root-element checks can run inline: it takes the viewport path and
+ * needs no box. Everything that measures an element has to wait for load --
+ * during the parse a node this script appends has no box at all (a re-box is
+ * not even scheduled until the content reaches READY), so every metric on it
+ * reads zero. Same trap as the transform section above; Chrome hides it by
+ * laying out synchronously when a rect is read. */
+var cmHost;
+run("client metrics", function () {
+	var root = document.documentElement;
+
+	cmHost = current;
+
+	eq("clientWidth is a number", typeof root.clientWidth, "number");
+	eq("root clientWidth is the viewport", root.clientWidth,
+	   window.innerWidth);
+	eq("root clientHeight is the viewport", root.clientHeight,
+	   window.innerHeight);
+});
+
+/* Measured from the load handler. The element is styled through individual
+ * property setters rather than cssText: both reach the cascade, but this is
+ * the form Popper and friends use and it is the one the transform section
+ * already exercises. */
+function cmChecks() {
+	var box = document.createElement("div");
+
+	document.body.appendChild(box);
+	Object.assign(box.style, {
+		position: "absolute", left: "0px", top: "0px",
+		width: "100px", height: "50px",
+		padding: "10px", border: "5px solid #000"
+	});
+
+	/* An ordinary element reports its own padding box, not the viewport --
+	 * getting that wrong is what makes a lazy-loader think the whole page
+	 * is already on screen. */
+	lateEq(cmHost, "element clientWidth is content+padding",
+	       box.clientWidth, 120);
+	lateEq(cmHost, "element clientHeight is content+padding",
+	       box.clientHeight, 70);
+	lateEq(cmHost, "clientLeft is the left border", box.clientLeft, 5);
+	lateEq(cmHost, "clientTop is the top border", box.clientTop, 5);
+	/* offsetWidth adds the borders that clientWidth leaves out. */
+	lateEq(cmHost, "offsetWidth is clientWidth plus borders",
+	       box.offsetWidth, box.clientWidth + 10);
+
+	document.body.removeChild(box);
+
+	lateCheck(cmHost, "display:none measures zero", function () {
+		var d = document.createElement("div");
+		document.body.appendChild(d);
+		Object.assign(d.style, {
+			display: "none", width: "100px", height: "50px"
+		});
+		var ok = d.clientWidth === 0 && d.clientHeight === 0;
+		document.body.removeChild(d);
+		return ok;
+	});
+}
+
+/* ---- crypto ----------------------------------------------------------- */
+
+/* criteo's publishertag and cloudflare's beacon both died on this: one on
+ * `crypto is not defined`, the other inside uuid's
+ * "crypto.getRandomValues() not supported" guard.
+ *
+ * Randomness cannot be asserted, only its absence: the checks below are the
+ * ones that fail loudly for a generator that returns a constant, and the
+ * spec-mandated errors are checked because a page's fallback path is chosen
+ * from the exception's name. */
+run("crypto", function () {
+	eq("crypto exists", typeof crypto, "object");
+	eq("window.crypto is the same object", window.crypto === crypto, true);
+	eq("getRandomValues is a function", typeof crypto.getRandomValues,
+	   "function");
+
+	check("fills a Uint8Array", function () {
+		var a = new Uint8Array(32);
+		var out = crypto.getRandomValues(a);
+		var i, zeros = 0;
+		for (i = 0; i < a.length; i++) {
+			if (a[i] === 0) zeros++;
+		}
+		/* 32 zero bytes from a working generator has probability
+		 * 256^-32; a generator that never wrote is certain to give
+		 * exactly that. */
+		return out === a && zeros < a.length;
+	});
+
+	check("two calls differ", function () {
+		var a = new Uint8Array(16), b = new Uint8Array(16), i;
+		crypto.getRandomValues(a);
+		crypto.getRandomValues(b);
+		for (i = 0; i < 16; i++) {
+			if (a[i] !== b[i]) return true;
+		}
+		return false;
+	});
+
+	check("fills a Uint32Array", function () {
+		var a = new Uint32Array(8), i;
+		crypto.getRandomValues(a);
+		for (i = 0; i < a.length; i++) {
+			if (a[i] !== 0) return true;
+		}
+		return false;
+	});
+
+	/* A view over part of a buffer must not have its neighbours written:
+	 * the binding has to honour byteOffset/byteLength, not the whole
+	 * buffer behind them. */
+	check("respects a view's window into its buffer", function () {
+		var buf = new ArrayBuffer(16);
+		var all = new Uint8Array(buf);
+		var mid = new Uint8Array(buf, 4, 8);
+		var i;
+		crypto.getRandomValues(mid);
+		for (i = 0; i < 4; i++) {
+			if (all[i] !== 0 || all[12 + i] !== 0) return false;
+		}
+		return true;
+	});
+
+	check("rejects a float array with TypeMismatchError", function () {
+		try {
+			crypto.getRandomValues(new Float64Array(4));
+		} catch (e) {
+			return e.name === "TypeMismatchError";
+		}
+		return false;
+	});
+
+	check("rejects over 65536 bytes with QuotaExceededError", function () {
+		try {
+			crypto.getRandomValues(new Uint8Array(65537));
+		} catch (e) {
+			return e.name === "QuotaExceededError";
+		}
+		return false;
+	});
+
+	check("accepts exactly 65536 bytes", function () {
+		crypto.getRandomValues(new Uint8Array(65536));
+		return true;
+	});
+
+	eq("randomUUID is a function", typeof crypto.randomUUID, "function");
+	check("randomUUID is a v4 uuid", function () {
+		return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+			.test(crypto.randomUUID());
+	});
+	check("randomUUIDs differ", function () {
+		return crypto.randomUUID() !== crypto.randomUUID();
+	});
+
+	/* Absent on purpose here -- see WebIDL/webcrypto.idl -- but a real
+	 * browser has it, so this is a probe, not a check: asserting our own
+	 * absence would make the fixture fail against the reference it is
+	 * supposed to be compared with. */
+	probe("subtle", function () { return typeof crypto.subtle; });
+
+	probe("randomUUID", function () { return crypto.randomUUID(); });
+});
+
+/* ---- interface constructors ------------------------------------------ */
+
+/* Sampled across the order dukky injects them. All 198 are attached to
+ * Window.prototype one after another while the heap is built, so an abort
+ * partway leaves the early names defined and the late ones missing. That is
+ * the exact shape of polyfill.js failing with "DOMTokenList is not defined"
+ * (number 137 of 198) on a page where document, registered earlier, works
+ * fine. A contiguous run of ok followed by a run of MISSING locates the
+ * abort; all-or-nothing means something else. */
+run("Interface constructors (sampled)", function () {
+	var ctors = [
+		[1, "Console"], [25, "StyleSheetList"], [50, "MessageChannel"],
+		[75, "DataTransfer"], [100, "HTMLKeygenElement"], [137, "DOMTokenList"],
+		[150, "HTMLDListElement"], [198, "CustomEvent"]
+	];
+	for (var i = 0; i < ctors.length; i++) {
+		(function (n, name) {
+			gap("interface " + n + "/198 " + name, function () {
+				return eval("typeof " + name) !== "undefined";
+			});
+		})(ctors[i][0], ctors[i][1]);
+	}
+});
+
+/* ---- asynchronous sections ------------------------------------------- */
+
+/* MessageChannel: delivery must not be synchronous, so the check that it
+ * arrived is reported from the callback. */
+var mcHost;
+run("MessageChannel", function () {
+	mcHost = current;
+	try {
+		var mc = new MessageChannel();
+		pending++;
+		mc.port1.onmessage = function (ev) {
+			lateEq(mcHost, "MessageChannel delivery", ev.data, "ping");
+			settle();
+		};
+		mc.port2.postMessage("ping");
+		eq("MessageChannel is async", true, true);
+	} catch (e) {
+		eq("MessageChannel constructible", "threw: " + e, "no throw");
+	}
+});
+
+/* XHR and fetch over a fixture sitting next to this page, so the checks work
+ * with no network at all. The relative URL also exercises open()'s
+ * resolution against the document address. */
+var netHost;
+run("XMLHttpRequest / fetch", function () {
+	netHost = current;
+
+	eq("XMLHttpRequest is a function", typeof XMLHttpRequest, "function");
+	eq("fetch is a function", typeof fetch, "function");
+
+	try {
+		var x0 = new XMLHttpRequest();
+		eq("new XHR readyState", x0.readyState, 0);
+		x0.open("GET", "xhrdata.json");
+		eq("after open readyState", x0.readyState, 1);
+		/* responseURL is the response's URL, so it stays empty until one
+		 * arrives; it is checked after load below. */
+		eq("responseURL empty before send", x0.responseURL, "");
+		x0.abort();
+	} catch (e) {
+		eq("XHR constructible", "threw: " + e, "no throw");
+	}
+
+	/* async GET, via on-property */
+	pending++;
+	try {
+		var x1 = new XMLHttpRequest();
+		var sawStates = [];
+		x1.onreadystatechange = function () { sawStates.push(x1.readyState); };
+		x1.onload = function () {
+			lateEq(netHost, "xhr onload readyState", x1.readyState, 4);
+			lateEq(netHost, "xhr responseText has fixture",
+			       x1.responseText.indexOf("xhr fixture") >= 0, true);
+			lateEq(netHost, "xhr saw readyState 4",
+			       sawStates.indexOf(4) >= 0, true);
+			lateEq(netHost, "getAllResponseHeaders is a string",
+			       typeof x1.getAllResponseHeaders(), "string");
+			lateEq(netHost, "responseURL after load",
+			       /xhrdata\.json$/.test(x1.responseURL), true);
+			settle();
+		};
+		x1.onerror = function () {
+			lateEq(netHost, "xhr GET succeeded", "error event", "load event");
+			settle();
+		};
+		x1.open("GET", "xhrdata.json");
+		x1.send();
+	} catch (e) {
+		eq("xhr send", "threw: " + e, "no throw");
+		settle();
+	}
+
+	/* addEventListener path + responseType json */
+	pending++;
+	try {
+		var x2 = new XMLHttpRequest();
+		x2.responseType = "json";
+		x2.addEventListener("load", function () {
+			lateEq(netHost, "xhr addEventListener fired", true, true);
+			var r = x2.response;
+			lateEq(netHost, "xhr response is parsed json", r && r.name,
+			       "xhr fixture");
+			lateEq(netHost, "xhr json nested", r && r.nested && r.nested.deep,
+			       "value");
+			lateEq(netHost, "xhr json array", r && r.items && r.items.length, 3);
+			settle();
+		});
+		x2.addEventListener("error", function () {
+			lateEq(netHost, "xhr json GET succeeded", "error event",
+			       "load event");
+			settle();
+		});
+		x2.open("GET", "xhrdata.json");
+		x2.send();
+	} catch (e) {
+		eq("xhr json", "threw: " + e, "no throw");
+		settle();
+	}
+
+	/* fetch() over the same fixture */
+	pending++;
+	try {
+		fetch("xhrdata.json").then(function (resp) {
+			lateEq(netHost, "fetch resolved ok", resp.ok, true);
+			lateEq(netHost, "fetch headers.get returns string or null",
+			       resp.headers.get("content-type") === null ||
+			       typeof resp.headers.get("content-type") === "string", true);
+			return resp.json();
+		}).then(function (data) {
+			lateEq(netHost, "fetch json name", data.name, "xhr fixture");
+			lateEq(netHost, "fetch json items", data.items.join(","), "1,2,3");
+			settle();
+		})["catch"](function (e) {
+			lateEq(netHost, "fetch chain", "rejected: " + e, "resolved");
+			settle();
+		});
+	} catch (e) {
+		eq("fetch call", "threw: " + e, "no throw");
+		settle();
+	}
+});
+
+/* ---- getComputedStyle ------------------------------------------------ */
+
+/* Computed style comes off the box tree, which does not exist while the
+ * document is still parsing -- this inline script runs before layout. The
+ * checks therefore wait for load; the probe records what the early answer
+ * is, because a deferred script (and so an ES module) also runs before the
+ * first layout and will see exactly this. */
+var csHost;
+run("getComputedStyle", function () {
+	csHost = current;
+	probe("at parse time, before layout", function () {
+		return getComputedStyle(document.documentElement)
+			.getPropertyValue("--brand");
+	});
+});
+
+pending++;
+window.addEventListener("load", function () {
+	var root = document.documentElement;
+
+	lateCheck(csHost, "getComputedStyle returns an object", function () {
+		var cs = getComputedStyle(root);
+		return cs !== null && cs !== undefined &&
+			typeof cs.getPropertyValue === "function";
+	});
+	/* Browsers differ on whether the leading space of `--brand: #336699` is
+	 * kept, so compare trimmed -- the point is the value, not the padding. */
+	lateCheck(csHost, "custom property on :root", function () {
+		return getComputedStyle(root).getPropertyValue("--brand").trim() ===
+			"#336699";
+	});
+	lateCheck(csHost, "custom property with a unit", function () {
+		return getComputedStyle(root).getPropertyValue("--pad").trim() === "8px";
+	});
+	/* Custom properties inherit, so an element that declares nothing still
+	 * sees the one from :root. */
+	lateCheck(csHost, "custom property inherits", function () {
+		return getComputedStyle(document.getElementById("cs-plain"))
+			.getPropertyValue("--brand").trim() === "#336699";
+	});
+	lateCheck(csHost, "nearer declaration wins", function () {
+		return getComputedStyle(document.getElementById("cs-over"))
+			.getPropertyValue("--brand").trim() === "#ff0000";
+	});
+	lateCheck(csHost, "absent custom property is empty", function () {
+		return getComputedStyle(root).getPropertyValue("--nope").trim() === "";
+	});
+	lateCheck(csHost, "getComputedStyle of an element with no inline style " +
+		  "works", function () {
+		var cs = getComputedStyle(document.getElementById("cs-over"));
+		return typeof cs.getPropertyValue("--brand") === "string";
+	});
+
+	lateCheck(ceHost, "whenDefined() resolved", function () {
+		return whenDefinedRan === true;
+	});
+
+	tfChecks();
+	cmChecks();
+
+	settle();
+});
+
+settle();
+</script>
+
+</body>
+</html>

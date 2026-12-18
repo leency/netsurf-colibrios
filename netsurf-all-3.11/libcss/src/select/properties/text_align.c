@@ -35,6 +35,13 @@ css_error css__cascade_text_align(uint32_t opv, css_style *style,
 		case TEXT_ALIGN_JUSTIFY:
 			value = CSS_TEXT_ALIGN_JUSTIFY;
 			break;
+		case TEXT_ALIGN_START:
+			/* Exactly what the initial value means. */
+			value = CSS_TEXT_ALIGN_DEFAULT;
+			break;
+		case TEXT_ALIGN_END:
+			value = CSS_TEXT_ALIGN_END;
+			break;
 		case TEXT_ALIGN_LIBCSS_LEFT:
 			value = CSS_TEXT_ALIGN_LIBCSS_LEFT;
 			break;

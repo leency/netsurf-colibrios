@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<title>Every Event interface is constructible</title>
+<body style="font:13px monospace">
+<pre id="out">running...</pre>
+<script>
+/* Only Event, CustomEvent, MouseEvent and PointerEvent had real constructors;
+ * every other Event interface fell through to the custom-element stub and
+ * threw "Illegal constructor". transcend-cdn's airgap.js on vimeo.com does
+ *
+ *     const isTrusted = (getOwnPropertyDescriptor(new C(type), "isTrusted")
+ *                        || fallback).get;
+ *
+ * for C in Event, UIEvent and SecurityPolicyViolationEvent, so the second one
+ * took the consent bundle down.
+ *
+ * The hazard the fix has to avoid is worse than the throw: there is one kind
+ * of event object underneath, so an interface built by re-prototyping a base
+ * Event would inherit accessors that run a binding getter against a dom_event
+ * of the wrong type -- which in this port calls the WRONG native method
+ * rather than failing. Hence the checks that every added accessor reads back
+ * as data, not as a bound getter.
+ */
+var out = [], fails = 0;
+
+function log(t) {
+  try { console.log(t); } catch (e) { }
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+function ok(name, cond, got) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '   got: ' + got));
+}
+
+/* ---- airgap's exact move, for all three ------------------------------ */
+function isTrustedGetter(C, type) {
+  var d = Object.getOwnPropertyDescriptor(new C(type || ''), 'isTrusted');
+  return (d || { get: function () { return this.isTrusted; } }).get;
+}
+
+var built = [];
+['Event', 'UIEvent', 'SecurityPolicyViolationEvent'].forEach(function (n) {
+  try {
+    isTrustedGetter(window[n], n === 'SecurityPolicyViolationEvent'
+                              ? 'securitypolicyviolation' : '');
+    built.push(n);
+  } catch (e) {
+    log('  threw for ' + n + ': ' + e);
+  }
+});
+ok('Event, UIEvent and SecurityPolicyViolationEvent all construct',
+   built.length === 3, built.join(','));
+
+/* ---- UIEvent in detail ---------------------------------------------- */
+var ui = new UIEvent('testui', { bubbles: true, cancelable: true, detail: 7 });
+
+ok('the type sticks', ui.type === 'testui', ui.type);
+ok('bubbles and cancelable stick', ui.bubbles === true && ui.cancelable === true,
+   ui.bubbles + ',' + ui.cancelable);
+ok('it is a UIEvent and an Event',
+   ui instanceof UIEvent && ui instanceof Event, 'no');
+ok('detail comes from the init dictionary', ui.detail === 7, String(ui.detail));
+
+/* An accessor the interface adds must have been shadowed with data, or it
+ * would run a bound getter against the wrong kind of event. */
+var d = Object.getOwnPropertyDescriptor(ui, 'detail');
+ok('detail is an own data property, not an inherited getter',
+   !!d && 'value' in d, JSON.stringify(d));
+ok('view reads back without a init value', ui.view === null, String(ui.view));
+
+/* ---- it still dispatches -------------------------------------------- */
+var seen = null;
+document.addEventListener('testui', function (e) { seen = e; });
+document.dispatchEvent(ui);
+ok('a constructed UIEvent dispatches and arrives',
+   seen === ui && seen.type === 'testui', String(seen && seen.type));
+
+/* ---- KeyboardEvent, which nothing special-cased either --------------- */
+var kb = new KeyboardEvent('keydown', { key: 'a', bubbles: true });
+ok('KeyboardEvent constructs and keeps its key',
+   kb.type === 'keydown' && kb.key === 'a' && kb instanceof KeyboardEvent,
+   kb.type + ',' + kb.key);
+
+/* ---- the ones that already worked must be untouched ------------------ */
+ok('Event still constructs', new Event('x').type === 'x', 'no');
+ok('CustomEvent keeps its detail', new CustomEvent('x', { detail: 5 }).detail === 5,
+   String(new CustomEvent('x', { detail: 5 }).detail));
+var mouse = new MouseEvent('click', { clientX: 5, clientY: 6 });
+ok('MouseEvent keeps its coordinates',
+   mouse.clientX === 5 && mouse.clientY === 6 && mouse instanceof MouseEvent,
+   mouse.clientX + ',' + mouse.clientY);
+
+/* A missing type is still a TypeError, and a genuine non-event interface is
+ * still an illegal constructor. */
+var threw = null;
+try { new UIEvent(); } catch (e) { threw = e; }
+ok('no type is still a TypeError', !!threw && threw.name === 'TypeError',
+   String(threw));
+
+threw = null;
+try { new HTMLDivElement(); } catch (e) { threw = e; }
+ok('a non-event interface is still an illegal constructor',
+   !!threw && threw.name === 'TypeError', String(threw));
+
+/* ---- subclassing (nytimes.com, 2026-09-06 autotest) -------------------
+ * nyt's universal-context passes answers back through
+ *     class Q extends CustomEvent { respondWith(v) { this.v = v; } }
+ * dispatched on document; the listener's `e` had CustomEvent.prototype and
+ * no respondWith, because super() returned an object it had re-prototyped
+ * to the base interface. new.target's prototype has to win. */
+class Q extends CustomEvent {
+  constructor(t, init) { super(t, init); this.asked = true; }
+  respondWith(v) { this.answer = v; }
+}
+var q = new Q('nyt:get', { detail: { k: 1 } });
+ok('a CustomEvent subclass instance is an instance of the subclass',
+   q instanceof Q && q instanceof CustomEvent, Object.getPrototypeOf(q));
+ok('...its own constructor ran', q.asked === true, String(q.asked));
+ok('...detail survived', q.detail && q.detail.k === 1, JSON.stringify(q.detail));
+var got = null;
+document.addEventListener('nyt:get', function (e) {
+  if (typeof e.respondWith === 'function') { e.respondWith(42); got = e; }
+});
+document.dispatchEvent(q);
+ok('a listener sees the subclass method through dispatchEvent',
+   got === q && q.answer === 42, String(got && got.answer));
+
+class E2 extends Event { extra() { return 'x'; } }
+ok('an Event subclass keeps its methods', new E2('t').extra() === 'x',
+   typeof new E2('t').extra);
+class M2 extends MouseEvent { extra() { return 'm'; } }
+ok('a MouseEvent subclass keeps its methods', new M2('click').extra() === 'm',
+   typeof new M2('click').extra);
+class U2 extends UIEvent { extra() { return 'u'; } }
+ok('a UIEvent subclass keeps its methods', new U2('t').extra() === 'u',
+   typeof new U2('t').extra);
+ok('a plain new CustomEvent still has the base prototype',
+   Object.getPrototypeOf(new CustomEvent('t')) === CustomEvent.prototype,
+   'wrong prototype');
+
+log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+document.title = fails ? (fails + ' FAILED') : 'all passed';
+</script>
+</body>

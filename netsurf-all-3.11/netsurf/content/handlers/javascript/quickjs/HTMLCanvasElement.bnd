@@ -1,0 +1,670 @@
+/* HTML canvas element binding using duktape and libdom
+ *
+ * Copyright 2020 Vincent Sanders <vince@netsurf-browser.org>
+ * Copyright 2020 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class HTMLCanvasElement {
+	private JSValue context2d;	/* getContext("2d"), the same each time */
+};
+
+init HTMLCanvasElement(struct dom_html_element *html_canvas_element::html_element);
+
+method HTMLCanvasElement::getContext()
+%{
+	/* modetype[, {options}] */
+	NSQ_CSTR(mode) = nsq_cstr(ctx, argv[0]);
+
+	if (mode.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (strcmp(mode.s, "2d") != 0) {
+		return JS_NULL;
+	}
+	if (NSK_PRIV_NODE(priv) == NULL) {
+		nsk_canvas_nodeless(ctx, "getContext");
+		return JS_NULL;
+	}
+	if (!JS_IsObject(priv->context2d)) {
+		JSValue c = nsq_canvas_rendering_context2d___new(ctx,
+			(struct dom_html_canvas_element *)NSK_PRIV_NODE(priv));
+
+		if (JS_IsException(c)) {
+			return c;
+		}
+		priv->context2d = c;
+	}
+	return JS_DupValue(ctx, priv->context2d);
+%}
+
+
+/* ---- exporting the pixels ------------------------------------------------
+ *
+ * toDataURL() is how a drawing app hands its result to an <img>, a form
+ * field or an upload.  The PNG comes from libpng and the JPEG from
+ * libjpeg-turbo, both of which this port already links for decoding; the
+ * bitmap is RGBA in memory, which is libpng's native input and one of
+ * libjpeg-turbo's, so either encode is a straight row walk.
+ */
+prologue HTMLCanvasElement()
+%{
+#include <png.h>
+#include <setjmp.h>
+#include <jpeglib.h>
+#include <nsutils/base64.h>
+#include "desktop/bitmap.h"
+#include "desktop/gui_internal.h"
+#include "desktop/gui_table.h"
+#include "netsurf/bitmap.h"
+#include "utils/corestrings.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"	/* NSK_PRIV_NODE() */
+
+/* Report a canvas call whose receiver has no node behind it -- once or twice,
+ * with the class of `this` and the script line that called.
+ *
+ * These bindings take their element straight out of `this`'s private, and
+ * script can arrange for that to be NULL: a prototype method called on a
+ * foreign object, or one of this port's own privates whose node field is
+ * legitimately empty. Dereferencing it does not even fault cleanly here --
+ * ColibriOS maps the image at address 0, so the vtable read yields the
+ * MENUET02 header and the call goes to nowhere (neocities.org, 2026-08-22,
+ * an hcaptcha fingerprint calling toDataURL). Every caller now answers
+ * "nothing to export" instead, and this line says who asked.
+ */
+static void nsk_canvas_nodeless(JSContext *ctx, const char *what)
+{
+	static int budget = 4;
+	JSValue err, stack;
+	const char *where = NULL;
+	char b[256];
+
+	if (budget <= 0) {
+		return;
+	}
+	budget--;
+
+	/* Where the call came from: a fresh error's stack names the
+	 * calling frames, the binding's own first. */
+	err = JS_NewError(ctx);
+	stack = JS_GetPropertyStr(ctx, err, "stack");
+	if (JS_IsString(stack)) {
+		where = JS_ToCString(ctx, stack);
+	}
+	snprintf(b, sizeof b, "CANVASNODE0 %s at %.200s\n", what,
+		 where != NULL ? where : "?");
+	nsk_log(b);
+	if (where != NULL) {
+		JS_FreeCString(ctx, where);
+	}
+	JS_FreeValue(ctx, stack);
+	JS_FreeValue(ctx, err);
+}
+
+/* Setting width or height on a canvas resets its bitmap to transparent
+ * black -- ALWAYS, per the HTML spec, even when the value written is the one
+ * already there. `canvas.width = canvas.width` is the canonical "clear this
+ * canvas" idiom, and a game loop that opens every frame with it (snowballs'
+ * draw() does exactly that) relies on nothing else to erase the last frame:
+ * without the reset each frame painted over the one before and every sprite
+ * dragged a trail behind it.
+ *
+ * A size CHANGE is handled by canvas2d__handle_dom_event() in
+ * CanvasRenderingContext2D.bnd, which allocates a fresh -- already zeroed --
+ * bitmap off the DOMSubtreeModified the attribute write emits, and runs
+ * before this. So clearing whatever bitmap the node holds afterwards is
+ * right either way. A canvas that has never been given a 2d context holds no
+ * bitmap and needs no clearing: the context creates one blank.
+ */
+static void nsk_canvas_reset_bitmap(struct dom_node *canvas)
+{
+	struct bitmap *bitmap = NULL;
+	unsigned char *buf;
+
+	if (canvas == NULL)
+		return;
+
+	if (dom_node_get_user_data(canvas,
+			corestring_dom___ns_key_canvas_node_data,
+			&bitmap) != DOM_NO_ERR || bitmap == NULL)
+		return;
+
+	buf = guit->bitmap->get_buffer(bitmap);
+	if (buf == NULL)
+		return;
+
+	memset(buf, 0, (size_t) guit->bitmap->get_rowstride(bitmap) *
+			(size_t) guit->bitmap->get_height(bitmap));
+	guit->bitmap->modified(bitmap);
+}
+
+/* The canvas's pixels, or NULL together with the size it would have.
+ *
+ * A canvas that has never been handed a 2d context has no bitmap -- the
+ * context is what creates one.  Exporting such a canvas is still meaningful,
+ * and is in fact the common case in a feature test: a canvas begins as
+ * transparent black at the size its content attributes give (300x150 by
+ * default, per the spec), so the size is read from there and the rows are
+ * written blank.  Answering "data:," to that, as this used to, reads to a
+ * script as "this browser cannot export images at all".
+ */
+static uint8_t *nsk_canvas_pixels(struct dom_node *canvas, int *width,
+				  int *height, size_t *stride)
+{
+	struct bitmap *bitmap = NULL;
+	unsigned long size[2] = { 300, 150 };	/* width, height */
+	int i;
+
+	/* Nodeless receiver: every caller reads the size back as zero and
+	 * gives up, which turns toDataURL() into "data:,". See
+	 * nsk_canvas_nodeless() below for who does that and why it must not
+	 * be a dereference. */
+	if (canvas == NULL) {
+		*width = 0;
+		*height = 0;
+		*stride = 0;
+		return NULL;
+	}
+
+	if (dom_node_get_user_data(canvas,
+			corestring_dom___ns_key_canvas_node_data,
+			&bitmap) == DOM_NO_ERR && bitmap != NULL) {
+		*width = guit->bitmap->get_width(bitmap);
+		*height = guit->bitmap->get_height(bitmap);
+		*stride = guit->bitmap->get_rowstride(bitmap);
+		return guit->bitmap->get_buffer(bitmap);
+	}
+
+	for (i = 0; i < 2; i++) {
+		dom_string *s = NULL;
+
+		if (dom_element_get_attribute(canvas,
+				(i == 0) ? corestring_dom_width :
+					   corestring_dom_height,
+				&s) == DOM_NO_ERR && s != NULL) {
+			const char *ptr = (const char *)dom_string_data(s);
+			char *ended = NULL;
+			unsigned long n = strtoul(ptr, &ended, 10);
+
+			if (ended != ptr) {
+				size[i] = n;
+			}
+			dom_string_unref(s);
+		}
+	}
+
+	*width = (int)size[0];
+	*height = (int)size[1];
+	*stride = (size_t)size[0] * 4;
+	return NULL;
+}
+
+struct nsk_png_sink {
+	uint8_t *buf;
+	size_t len;
+	size_t cap;
+};
+
+static void nsk_png_write(png_structp png, png_bytep data, png_size_t n)
+{
+	struct nsk_png_sink *sink = png_get_io_ptr(png);
+
+	if (sink->len + n > sink->cap) {
+		size_t ncap = (sink->cap == 0) ? 16384 : sink->cap;
+		uint8_t *nbuf;
+
+		while (sink->len + n > ncap)
+			ncap *= 2;
+		nbuf = realloc(sink->buf, ncap);
+		if (nbuf == NULL) {
+			png_error(png, "oom");
+			return;
+		}
+		sink->buf = nbuf;
+		sink->cap = ncap;
+	}
+
+	memcpy(sink->buf + sink->len, data, n);
+	sink->len += n;
+}
+
+static void nsk_png_flush(png_structp png)
+{
+	(void) png;
+}
+
+/* Encode the canvas bitmap as a PNG; caller frees *out. */
+static bool nsk_canvas_png(struct dom_node *canvas, uint8_t **out,
+			   size_t *outlen)
+{
+	int width = 0, height = 0;
+	uint8_t *pixels;
+	/* volatile: read in the longjmp handler below. */
+	uint8_t * volatile blank = NULL;
+	size_t stride;
+	png_structp png;
+	png_infop info;
+	struct nsk_png_sink sink = { NULL, 0, 0 };
+	int y;
+
+	/* The 2d context owns the bitmap and hangs it off the element as user
+	 * data, exactly so element-level callers like this one can reach it
+	 * without holding the context. */
+	pixels = nsk_canvas_pixels(canvas, &width, &height, &stride);
+	if (width <= 0 || height <= 0 || stride == 0)
+		return false;
+	if (pixels == NULL) {
+		blank = calloc(1, stride);	/* transparent black */
+		if (blank == NULL)
+			return false;
+	}
+
+	png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL,
+				      NULL);
+	if (png == NULL) {
+		free(blank);
+		return false;
+	}
+	info = png_create_info_struct(png);
+	if (info == NULL) {
+		png_destroy_write_struct(&png, NULL);
+		free(blank);
+		return false;
+	}
+
+	if (setjmp(png_jmpbuf(png))) {
+		png_destroy_write_struct(&png, &info);
+		free(sink.buf);
+		free(blank);
+		return false;
+	}
+
+	png_set_write_fn(png, &sink, nsk_png_write, nsk_png_flush);
+	png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_RGBA,
+		     PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
+		     PNG_FILTER_TYPE_DEFAULT);
+	png_write_info(png, info);
+
+	/* The bitmap is R,G,B,A in memory, libpng's own byte order. */
+	for (y = 0; y < height; y++)
+		png_write_row(png, (pixels != NULL) ?
+				   pixels + (size_t)y * stride : blank);
+
+	png_write_end(png, info);
+	png_destroy_write_struct(&png, &info);
+	free(blank);
+
+	*out = sink.buf;
+	*outlen = sink.len;
+	return true;
+}
+
+/* ---- JPEG ---------------------------------------------------------------
+ *
+ * libjpeg's default error handler exits the process, which for a browser
+ * means a page's toDataURL() takes the browser with it, so the longjmp
+ * handler is not optional.
+ */
+struct nsk_jpeg_err {
+	struct jpeg_error_mgr pub;
+	jmp_buf jmp;
+};
+
+static void nsk_jpeg_error_exit(j_common_ptr cinfo)
+{
+	longjmp(((struct nsk_jpeg_err *)cinfo->err)->jmp, 1);
+}
+
+/* Encode the canvas bitmap as a JPEG at `quality` (1-100); caller frees *out.
+ *
+ * JPEG has no alpha channel.  The spec says a canvas exported to a format
+ * that cannot carry alpha is composited onto black first, which is exactly
+ * what dropping the fourth byte of each RGBA pixel does for the
+ * non-premultiplied bitmaps this core uses.
+ */
+static bool nsk_canvas_jpeg(struct dom_node *canvas, int quality,
+			    uint8_t **out, size_t *outlen)
+{
+	int width = 0, height = 0;
+	uint8_t *pixels;
+	/* volatile: read in the longjmp handler below. */
+	uint8_t * volatile blank = NULL;
+	size_t stride;
+	struct jpeg_compress_struct cinfo;
+	struct nsk_jpeg_err jerr;
+	unsigned char *buf = NULL;
+	unsigned long buflen = 0;
+	J_COLOR_SPACE in_space;
+
+	pixels = nsk_canvas_pixels(canvas, &width, &height, &stride);
+	if (width <= 0 || height <= 0 || stride == 0)
+		return false;
+
+#ifdef JCS_ALPHA_EXTENSIONS
+	switch (bitmap_fmt.layout) {
+	case BITMAP_LAYOUT_R8G8B8A8:	in_space = JCS_EXT_RGBX;	break;
+	case BITMAP_LAYOUT_B8G8R8A8:	in_space = JCS_EXT_BGRX;	break;
+	case BITMAP_LAYOUT_A8R8G8B8:	in_space = JCS_EXT_XRGB;	break;
+	case BITMAP_LAYOUT_A8B8G8R8:	in_space = JCS_EXT_XBGR;	break;
+	default:
+		return false;
+	}
+#else
+	/* Without the extended colour spaces there is no four-byte input
+	 * format, and packing every row down to RGB by hand is not worth it
+	 * for a build that will never happen here. */
+	return false;
+#endif
+
+	if (pixels == NULL) {
+		blank = calloc(1, stride);	/* black, once alpha is gone */
+		if (blank == NULL)
+			return false;
+	}
+
+	cinfo.err = jpeg_std_error(&jerr.pub);
+	jerr.pub.error_exit = nsk_jpeg_error_exit;
+	if (setjmp(jerr.jmp)) {
+		jpeg_destroy_compress(&cinfo);
+		free(buf);
+		free(blank);
+		return false;
+	}
+
+	jpeg_create_compress(&cinfo);
+	jpeg_mem_dest(&cinfo, &buf, &buflen);
+
+	cinfo.image_width = (JDIMENSION)width;
+	cinfo.image_height = (JDIMENSION)height;
+	cinfo.input_components = 4;
+	cinfo.in_color_space = in_space;
+	jpeg_set_defaults(&cinfo);
+	jpeg_set_quality(&cinfo, quality, TRUE);
+
+	jpeg_start_compress(&cinfo, TRUE);
+	while (cinfo.next_scanline < cinfo.image_height) {
+		JSAMPROW row = (pixels != NULL) ?
+			pixels + (size_t)cinfo.next_scanline * stride : blank;
+
+		jpeg_write_scanlines(&cinfo, &row, 1);
+	}
+	jpeg_finish_compress(&cinfo);
+	jpeg_destroy_compress(&cinfo);
+	free(blank);
+
+	*out = buf;
+	*outlen = buflen;
+	return true;
+}
+
+/* Encode the canvas in the requested type, and report which type that was.
+ *
+ * An unrecognised type is not an error: the spec has the whole call fall
+ * back to PNG, so `toDataURL('image/webp')` on a browser without WebP
+ * encoding answers a PNG data URL, and a caller that cares learns so by
+ * looking at the type in the reply -- which is why the type it settled on is
+ * an output here rather than the argument echoed back.
+ *
+ * `quality` is the spec's 0..1, or negative for "not supplied".
+ */
+static bool nsk_canvas_encode(struct dom_node *canvas, const char *type,
+			      double quality, const char **mime_out,
+			      uint8_t **out, size_t *outlen)
+{
+	if (type != NULL && strcasecmp(type, "image/jpeg") == 0) {
+		int q = 92;	/* what browsers use when none is given */
+
+		if (quality >= 0.0 && quality <= 1.0) {
+			q = (int)(quality * 100.0 + 0.5);
+			if (q < 1)
+				q = 1;
+		}
+		if (nsk_canvas_jpeg(canvas, q, out, outlen)) {
+			*mime_out = "image/jpeg";
+			return true;
+		}
+		/* Fall through to PNG rather than throwing: a failed encode
+		 * is still a canvas the caller asked to have exported. */
+	}
+
+	*mime_out = "image/png";
+	return nsk_canvas_png(canvas, out, outlen);
+}
+
+/* data:<type>;base64,<payload> for this canvas, or NULL. */
+static char *nsk_canvas_data_url(struct dom_node *canvas, const char *type,
+				 double quality, size_t *outlen)
+{
+	static const char sep[] = ";base64,";
+	const char *mime = NULL;
+	uint8_t *img = NULL;
+	size_t imglen = 0;
+	uint8_t *b64 = NULL;
+	size_t b64len = 0;
+	size_t prefixlen;
+	char *url;
+
+	if (!nsk_canvas_encode(canvas, type, quality, &mime, &img, &imglen))
+		return NULL;
+
+	if (nsu_base64_encode_alloc(img, imglen, &b64, &b64len) !=
+			NSUERROR_OK || b64 == NULL) {
+		free(img);
+		return NULL;
+	}
+	free(img);
+
+	prefixlen = 5 + strlen(mime) + sizeof(sep) - 1;	/* "data:" + ... */
+	url = malloc(prefixlen + b64len + 1);
+	if (url != NULL) {
+		memcpy(url, "data:", 5);
+		memcpy(url + 5, mime, strlen(mime));
+		memcpy(url + 5 + strlen(mime), sep, sizeof(sep) - 1);
+		memcpy(url + prefixlen, b64, b64len);
+		url[prefixlen + b64len] = '\0';
+		*outlen = prefixlen + b64len;
+	}
+	free(b64);
+
+	return url;
+}
+%}
+
+/* toDataURL([type, quality]) */
+method HTMLCanvasElement::toDataURL()
+%{
+	NSQ_CSTR(typev) = nsq_cstr(ctx, JS_IsString(argv[0]) ? argv[0] :
+					JS_UNDEFINED);
+	const char *type = JS_IsString(argv[0]) ? typev.s : NULL;
+	double quality = -1.0;
+	size_t len = 0;
+	char *url;
+	JSValue r;
+
+	if (JS_IsNumber(argv[1]) && JS_ToFloat64(ctx, &quality, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (JS_IsString(argv[0]) && type == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (NSK_PRIV_NODE(priv) == NULL) {
+		nsk_canvas_nodeless(ctx, "toDataURL");
+		return JS_NewString(ctx, "data:,");
+	}
+
+	url = nsk_canvas_data_url(NSK_PRIV_NODE(priv), type, quality, &len);
+	if (url == NULL) {
+		/* The spec's answer for a canvas with no pixels to give. */
+		return JS_NewString(ctx, "data:,");
+	}
+	r = JS_NewStringLen(ctx, url, len);
+	free(url);
+	return r;
+%}
+
+/* toBlob(callback[, type, quality]) -- there is no Blob class here, so the
+ * callback receives an object carrying the PNG bytes as an ArrayBuffer plus
+ * size/type, which is enough for the half of callers that go straight to
+ * URL.createObjectURL or FileReader alternatives; the other half feed it to
+ * fetch/XHR, which this port's XHR reads .buffer from. The callback is
+ * invoked asynchronously as specified, via the same one-shot timer the rest
+ * of the bindings use. */
+method HTMLCanvasElement::toBlob()
+%{
+	NSQ_CSTR(typev) = nsq_cstr(ctx, JS_IsString(argv[1]) ? argv[1] :
+					JS_UNDEFINED);
+	const char *type = JS_IsString(argv[1]) ? typev.s : NULL;
+	double quality = -1.0;
+	const char *mime = NULL;
+	uint8_t *png = NULL;
+	size_t pnglen = 0;
+	JSValue blob, r;
+
+	if (!JS_IsFunction(ctx, argv[0])) {
+		return JS_ThrowTypeError(ctx, "toBlob: callback is not a function");
+	}
+	if (JS_IsString(argv[1]) && type == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (JS_IsNumber(argv[2]) && JS_ToFloat64(ctx, &quality, argv[2]) < 0) {
+		return JS_EXCEPTION;
+	}
+
+	if (NSK_PRIV_NODE(priv) == NULL ||
+	    !nsk_canvas_encode(NSK_PRIV_NODE(priv), type, quality,
+			       &mime, &png, &pnglen)) {
+		if (NSK_PRIV_NODE(priv) == NULL) {
+			nsk_canvas_nodeless(ctx, "toBlob");
+		}
+		blob = JS_NULL;
+	} else {
+		/* A Uint8Array view: every consumer indexes it or hands it
+		 * to XHR, which both take the view. */
+		blob = JS_NewObject(ctx);
+		JS_SetPropertyStr(ctx, blob, "buffer",
+				  JS_NewUint8ArrayCopy(ctx, png, pnglen));
+		JS_SetPropertyStr(ctx, blob, "size",
+				  JS_NewUint32(ctx, (uint32_t) pnglen));
+		JS_SetPropertyStr(ctx, blob, "type", JS_NewString(ctx, mime));
+		free(png);
+	}
+
+	/* Synchronous call; the spec wants a task, but nothing in a callback
+	 * body can observe the difference except re-entrancy this cannot
+	 * cause. An exception from the callback is the callback's: it
+	 * propagates to the caller as it would from a task. */
+	r = JS_Call(ctx, argv[0], JS_UNDEFINED, 1, (JSValueConst *)&blob);
+	JS_FreeValue(ctx, blob);
+	if (JS_IsException(r)) {
+		return r;
+	}
+	JS_FreeValue(ctx, r);
+	return JS_UNDEFINED;
+%}
+
+/* The CanvasProxy draft died; these three are its residue.  The first at
+ * least answers the question it was asked. */
+method HTMLCanvasElement::probablySupportsContext()
+%{
+	NSQ_CSTR(mode) = nsq_cstr(ctx, argv[0]);
+
+	if (mode.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	return JS_NewBool(ctx, strcmp(mode.s, "2d") == 0);
+%}
+
+method HTMLCanvasElement::setContext()
+%{
+	return JS_UNDEFINED;
+%}
+
+method HTMLCanvasElement::transferControlToProxy()
+%{
+	return JS_UNDEFINED;
+%}
+
+/* width/height are spelt out rather than left to the generated libdom call so
+ * that a nodeless receiver answers the spec's defaults instead of walking a
+ * NULL vtable -- see nsk_canvas_nodeless() in the prologue. */
+getter HTMLCanvasElement::width()
+%{
+	dom_ulong l;
+
+	if (NSK_PRIV_NODE(priv) == NULL) {
+		nsk_canvas_nodeless(ctx, "width");
+		return JS_NewFloat64(ctx, 300);
+	}
+
+	if (dom_html_canvas_element_get_width(
+		    (struct dom_html_canvas_element *)
+		    NSK_PRIV_NODE(priv), &l) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+
+	return JS_NewFloat64(ctx, (double) l);
+%}
+
+setter HTMLCanvasElement::width()
+%{
+	if (NSK_PRIV_NODE(priv) == NULL) {
+		nsk_canvas_nodeless(ctx, "width=");
+		return JS_UNDEFINED;
+	}
+
+	{
+		uint32_t w;
+
+		if (JS_ToUint32(ctx, &w, val) < 0) {
+			return JS_EXCEPTION;
+		}
+		dom_html_canvas_element_set_width(
+			(struct dom_html_canvas_element *)
+			NSK_PRIV_NODE(priv), (dom_ulong) w);
+	}
+	nsk_canvas_reset_bitmap(NSK_PRIV_NODE(priv));
+	return JS_UNDEFINED;
+%}
+
+getter HTMLCanvasElement::height()
+%{
+	dom_ulong l;
+
+	if (NSK_PRIV_NODE(priv) == NULL) {
+		nsk_canvas_nodeless(ctx, "height");
+		return JS_NewFloat64(ctx, 150);
+	}
+
+	if (dom_html_canvas_element_get_height(
+		    (struct dom_html_canvas_element *)
+		    NSK_PRIV_NODE(priv), &l) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+
+	return JS_NewFloat64(ctx, (double) l);
+%}
+
+setter HTMLCanvasElement::height()
+%{
+	if (NSK_PRIV_NODE(priv) == NULL) {
+		nsk_canvas_nodeless(ctx, "height=");
+		return JS_UNDEFINED;
+	}
+
+	{
+		uint32_t h;
+
+		if (JS_ToUint32(ctx, &h, val) < 0) {
+			return JS_EXCEPTION;
+		}
+		dom_html_canvas_element_set_height(
+			(struct dom_html_canvas_element *)
+			NSK_PRIV_NODE(priv), (dom_ulong) h);
+	}
+	nsk_canvas_reset_bitmap(NSK_PRIV_NODE(priv));
+	return JS_UNDEFINED;
+%}

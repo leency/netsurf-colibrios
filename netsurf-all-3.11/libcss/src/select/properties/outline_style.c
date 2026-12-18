@@ -17,6 +17,16 @@
 css_error css__cascade_outline_style(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
+	/* `auto` (CSS UI 3 section 4.1) is outline-style's own; the border
+	 * cascade underneath does not know it. */
+	if (hasFlagValue(opv) == false && getValue(opv) == OUTLINE_STYLE_AUTO) {
+		if (css__outranks_existing(getOpcode(opv), isImportant(opv),
+				state, getFlagValue(opv))) {
+			return set_outline_style(state->computed,
+					CSS_OUTLINE_STYLE_AUTO);
+		}
+		return CSS_OK;
+	}
 	return css__cascade_border_style(opv, style, state, set_outline_style);
 }
 

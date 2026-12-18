@@ -25,11 +25,15 @@
  */
 
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <setjmp.h>
 
 #include "utils/utils.h"
 #include "utils/log.h"
+
+#include "kolibrios/kolibri_prof.h"
 #include "utils/messages.h"
 #include "netsurf/bitmap.h"
 #include "content/llcache.h"
@@ -49,6 +53,17 @@
  * trying to read header data
  */
 #define MIN_JPEG_SIZE 20
+
+/* Longest-edge cap (px) for decoded JPEG bitmaps that have never been drawn,
+ * or that are drawn no larger than this; bigger images are DCT-scaled down at
+ * decode time to bound heap use on image-heavy pages. An image the page really
+ * does paint larger raises its own cap -- see the decode-scale block below. */
+#define NSJPEG_MAX_DIM 1280
+
+/* Absolute ceiling on a decoded bitmap, whatever size the page paints it at:
+ * 4M px is 16 MB of RGBA. Without it a page that stretches one photograph
+ * across a very wide box could ask for an arbitrarily large decode. */
+#define NSJPEG_MAX_PIXELS (4u * 1024u * 1024u)
 
 #ifndef LIBJPEG_TURBO_VERSION
 #warning Using libjpeg (libjpeg-turbo is recommended)
@@ -251,8 +266,19 @@ static inline void nsjpeg__decode_client_fmt(
 /**
  * create a bitmap from jpeg content.
  */
+static struct bitmap *jpeg_cache_convert_inner(struct content *c);
+
 static struct bitmap *
 jpeg_cache_convert(struct content *c)
+{
+	uint64_t nsk_t0 = nsk_prof_begin();
+	struct bitmap *nsk_r = jpeg_cache_convert_inner(c);
+	nsk_prof_end(NSK_PROF_DEC_JPEG, nsk_t0);
+	return nsk_r;
+}
+
+static struct bitmap *
+jpeg_cache_convert_inner(struct content *c)
 {
 	const uint8_t *source_data; /* Jpeg source data */
 	size_t source_size; /* length of Jpeg source data */
@@ -286,6 +312,10 @@ jpeg_cache_convert(struct content *c)
 
 	/* handler for fatal errors during decompression */
 	if (setjmp(setjmp_buffer)) {
+		{ extern void nsk_log(const char *); char b[160];
+		  snprintf(b, sizeof(b), "JPEGERR %s (src=%u)\n",
+		    nsjpeg_error_buffer, (unsigned)source_size);
+		  nsk_log(b); }
 		jpeg_destroy_decompress(&cinfo);
 		return bitmap;
 	}
@@ -300,6 +330,83 @@ jpeg_cache_convert(struct content *c)
 
 	/* read JPEG header information */
 	jpeg_read_header(&cinfo, TRUE);
+
+	/*
+	 * Downscale oversized photos at decode time using libjpeg's cheap DCT
+	 * scaling (any N/8). A modern CDN hero JPEG is ~3072px wide;
+	 * decoded at native resolution that is a ~21 MB RGBA bitmap, and a news
+	 * front page carries dozens -- on abcnews.com the ColibriOS heap ran to
+	 * ~1.7 GB of bitmaps and page-faulted. The layout always uses the true
+	 * intrinsic size (set from the header in nsjpeg_convert); the plotter
+	 * scales whatever bitmap it is handed to fit the box.
+	 *
+	 * Capping on the intrinsic size alone is wrong whenever the page paints
+	 * the photograph at or near 1:1. apple.com's full-bleed heroes are
+	 * 3008x580 and are laid out 3008px wide (position:absolute, left:50%,
+	 * translateX(-50%), so the viewport crops them): the flat 1280 cap
+	 * decoded them at 752px and the plotter then magnified that 4x with
+	 * nearest-neighbour. Narrow the window and apple's <picture> switches to
+	 * the 1068px _medium asset, which sails under the cap and looks sharp --
+	 * which is exactly why the page got WORSE at a higher resolution.
+	 *
+	 * So the decode is sized from what the image has actually been drawn at,
+	 * which image_cache_redraw() records and image_cache_target_dim() hands
+	 * back -- 0 until the first paint, and 0 again once the image cache is
+	 * over its limit, which is what keeps an abcnews-shaped page on the old
+	 * conservative footing. libjpeg-turbo scales by any N/8, so the bitmap
+	 * lands within an eighth of what is needed instead of overshooting to the
+	 * next power of two, and NSJPEG_MAX_PIXELS caps a single decode outright.
+	 */
+	{
+		unsigned int longest = cinfo.image_width > cinfo.image_height ?
+				cinfo.image_width : cinfo.image_height;
+		int drawn = image_cache_target_dim(c);
+		unsigned int num; /* scale numerator over a denominator of 8 */
+
+		if (drawn > 0) {
+			/* Cover what the page paints, and no more. Rounding up
+			 * to the next eighth is what keeps the bitmap from
+			 * landing just under the box and being magnified. */
+			unsigned int target = (unsigned int) drawn;
+
+			if (target > longest) {
+				target = longest;
+			}
+			num = ((target * 8) + longest - 1) / longest;
+		} else if (longest <= NSJPEG_MAX_DIM) {
+			num = 8;
+		} else {
+			/* Nothing has painted this yet, so stay under the blind
+			 * cap; rounding down keeps that promise. */
+			num = (NSJPEG_MAX_DIM * 8) / longest;
+		}
+
+		if (num < 1) {
+			num = 1;
+		}
+		if (num > 8) {
+			num = 8;
+		}
+
+		/* Heap backstop, which overrides the request. */
+		while (num > 1 &&
+		       ((uint64_t) (cinfo.image_width * num / 8) *
+			(uint64_t) (cinfo.image_height * num / 8)) >
+				NSJPEG_MAX_PIXELS)
+			num--;
+
+		if (num < 8) {
+			cinfo.scale_num = num;
+			cinfo.scale_denom = 8;
+		}
+
+		{ extern void nsk_log(const char *); char b[160];
+		  snprintf(b, sizeof(b),
+		    "JPEGDEC %ux%u scale=%u/8 drawn=%d %s\n",
+		    cinfo.image_width, cinfo.image_height, num, drawn,
+		    nsurl_access_leaf(llcache_handle_get_url(c->llcache)));
+		  nsk_log(b); }
+	}
 
 	/* set output processing parameters */
 	if (cinfo.jpeg_color_space == JCS_CMYK ||
@@ -469,7 +576,7 @@ static nserror nsjpeg_clone(const struct content *old, struct content **newc)
 	/* re-convert if the content is ready */
 	if ((old->status == CONTENT_STATUS_READY) ||
 	    (old->status == CONTENT_STATUS_DONE)) {
-		if (nsjpeg_convert(jpeg_c) == false) {
+		if (content__clone_convert(jpeg_c) == false) {
 			content_destroy(jpeg_c);
 			return NSERROR_CLONE_FAILED;
 		}

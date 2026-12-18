@@ -158,6 +158,10 @@ getter                  return TOK_GETTER;
 setter                  return TOK_SETTER;
 prototype               return TOK_PROTOTYPE;
 
+constructor             return TOK_CONSTRUCTOR;
+
+gcmark                  return TOK_GCMARK;
+
  /* c type terminals */
 
 struct                  return TOK_STRUCT;

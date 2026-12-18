@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>column flex item sized by percentage padding</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.note { color: #666; margin: 0.3em 0 0.6em; }
+
+/* ------------------------------------------------------------------------
+ * A column flex item whose height comes only from a PERCENTAGE PADDING --
+ * the aspect-ratio hack: `height:0; padding-top:56.25%` with the picture
+ * absolutely positioned over it.
+ *
+ * Its max-content width is 0 (nothing in flow has intrinsic width), so
+ * shrink-to-fit gives width 0, the percentage padding resolves to 0 and the
+ * item's height freezes at 0 -- even though `align-self: stretch` (the
+ * initial value) says the item's cross size is the LINE's, i.e. the full
+ * container width. The stretch pass fixes the width afterwards, but the main
+ * sizes were already resolved, so the item stays zero-high and its contents
+ * paint over the item below it.
+ *
+ * bbc.com/sport is this shape: every promo image column collapsed to nothing
+ * and the picture was drawn across the headline underneath.
+ * ---------------------------------------------------------------------- */
+.card { display: flex; flex-direction: column; width: 320px;
+        border: 1px solid #ccc; }
+.imgcol { flex: none; }             /* the collapsing item */
+.inner { position: relative; overflow: hidden; }
+.ph { display: block; position: relative; width: 100%;
+      height: 0; padding-top: 56.25%; background: #8ab; }
+.ph > .fill { position: absolute; top: 0; right: 0; bottom: 0; left: 0;
+              width: 100%; height: 100%; background: #247; }
+.text { flex: 1 0 auto; padding: 12px 0; }
+</style>
+</head>
+<body>
+<h1>column flex item sized by percentage padding</h1>
+<p class="note">320px card. The image column must be 320 &times; 180
+(56.25%), and the headline must start below it, not under it.</p>
+
+<div class="card" id="card">
+  <div class="imgcol" id="imgcol">
+    <div class="inner" id="inner">
+      <div class="ph"><span class="fill"></span></div>
+    </div>
+  </div>
+  <div class="text" id="text">Headline that must not be painted over</div>
+</div>
+
+<div id="verdict">running...</div>
+<div id="out"></div>
+
+<script>
+/* NetSurf defers layout, so measure in onload: at parse time offset* is 0. */
+window.onload = function () {
+	var rows = [], fails = 0;
+
+	function check(name, got, want) {
+		var ok = (got === want);
+		if (!ok) fails++;
+		rows.push('<div class="row ' + (ok ? 'pass' : 'fail') + '">' +
+			(ok ? 'PASS ' : 'FAIL ') + name +
+			': got ' + got + ', want ' + want + '</div>');
+	}
+
+	var imgcol = document.getElementById('imgcol');
+	var inner = document.getElementById('inner');
+	var text = document.getElementById('text');
+
+	/* Measured on BLOCK containers: an inline's own box has width 0, and
+	 * offsetTop is document-absolute here (offsetParent is a stub). */
+	check('imgcol width', imgcol.offsetWidth, 320);
+	check('imgcol height', imgcol.offsetHeight, 180);
+	check('inner height', inner.offsetHeight, 180);
+	check('text below image',
+		text.offsetTop - imgcol.offsetTop, 180);
+
+	document.getElementById('out').innerHTML = rows.join('');
+	var v = document.getElementById('verdict');
+	v.className = fails ? 'fail' : 'pass';
+	v.innerHTML = fails ? (fails + ' FAILED') : 'ALL PASS';
+};
+</script>
+</body>
+</html>

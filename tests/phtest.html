@@ -1,0 +1,13 @@
+<!doctype html>
+<title>::placeholder</title>
+<meta name="ns-sweep" content="visual">
+<style>
+input { width: 260px; height: 40px; font-size: 16px; }
+#a::placeholder { color: #c00000; }
+#b::placeholder { opacity: 0; }
+label { position: absolute; left: 12px; top: 66px; font: 16px sans-serif; }
+.wrap { position: relative; }
+</style>
+<p>1: red placeholder — 2: hidden placeholder under label</p>
+<input id="a" placeholder="red hint">
+<div class="wrap"><label>Floating label</label><input id="b" placeholder="must be invisible"></div>

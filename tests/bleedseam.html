@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>full-bleed seam</title>
+<!-- The graded half of vidhold.html, which is marked "visual" and so never
+     runs in a sweep -- and this seam has now moved a pixel in BOTH directions
+     without anything noticing.
+
+     The idiom (cnn.com's "More from CNN" band, and every site that copied it)
+     is a strip that escapes its padded column and spans the page:
+
+         .bleed { width: 100vw; left: 50%; margin-left: -50vw }
+
+     Inside a wrapper with padding `p` on a viewport `W` wide, that is
+     p - W/2 + (W - 2p)/2, which is EXACTLY 0 for any p and any W. It only
+     comes out as 0 in whole pixels if the offset and the margin are converted
+     the same way: -50vw of 997px is -498.5 and 50% of the 933px container is
+     466.5, so flooring both gives -499 + 466 = -33 (band at x=-1, white seam
+     down the right edge) and rounding the offset while truncating the margin
+     gives -498 + 467 = -31 (band at x=+1, right edge at 998, and the page
+     grows a horizontal scrollbar for one pixel of nothing).
+
+     Odd paddings are here so that at least one row has fractional halves
+     whatever the viewport width turns out to be. -->
+<style>
+  body { margin: 0; font: 13px sans-serif; }
+  .pad31 { padding: 0 31px; }
+  .pad32 { padding: 0 32px; }
+  .pad33 { padding: 0 33px; }
+  .bleed {
+    position: relative;
+    width: 100vw;
+    left: 50%;
+    right: 50%;
+    margin-left: -50vw;
+    margin-right: -50vw;
+    background: #0c0c0c;
+    color: #fff;
+    padding: 6px 0;
+  }
+  .bleed span { margin: 0 32px; }
+  #out { padding: 8px 32px; white-space: pre; }
+  .bad { color: #b00; font-weight: bold; }
+</style>
+</head>
+<body>
+<div class="pad31"><div class="bleed" id="b31"><span>band, 31px wrapper</span></div></div>
+<div class="pad32"><div class="bleed" id="b32"><span>band, 32px wrapper</span></div></div>
+<div class="pad33"><div class="bleed" id="b33"><span>band, 33px wrapper</span></div></div>
+<div id="out">measuring...</div>
+<script>
+(function () {
+	function run() {
+		var de = document.documentElement;
+		var vw = de.clientWidth;
+		var lines = [];
+		var pass = 0, fail = 0;
+
+		function check(label, got, want) {
+			var good = (got === want);
+			if (good) { pass++; } else { fail++; }
+			lines.push((good ? "PASS " : "FAIL ") + label +
+				"  got " + got + "  want " + want);
+		}
+
+		lines.push("viewport client=" + vw +
+			"  inner=" + window.innerWidth +
+			"  scrollWidth=" + de.scrollWidth);
+
+		["b31", "b32", "b33"].forEach(function (id) {
+			var r = document.getElementById(id).getBoundingClientRect();
+			check(id + " left", Math.round(r.left), 0);
+			check(id + " width", Math.round(r.width), vw);
+		});
+
+		/* The seam itself: one pixel of overhang is all it takes for a
+		 * horizontal scrollbar the author never asked for. */
+		check("no horizontal overflow", de.scrollWidth, vw);
+
+		lines.unshift(pass + " pass, " + fail + " fail");
+		document.title = (fail ? "FAIL" : "OK") + " bleedseam " +
+			pass + " pass " + fail + " fail";
+		var out = document.getElementById("out");
+		out.textContent = lines.join("\n");
+		if (fail) { out.className = "bad"; }
+	}
+
+	if (document.readyState === "complete") {
+		run();
+	} else {
+		window.addEventListener("load", run);
+	}
+})();
+</script>
+</body>
+</html>

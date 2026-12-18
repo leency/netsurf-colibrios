@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>hlmask - inline gradient mask over an absolute rule</title>
+<meta name="ns-sweep" content="visual">
+<!--
+hellomagazine.com masks the section rule that runs behind its titles with a
+hard-stop gradient on the heading span:
+
+  .with-line .blTiBl:after { position:absolute; left:0; width:100%; top:3.5rem;
+                             border-bottom:1px solid #000 }
+  .with-line .blTiHe      { background:linear-gradient(180deg,transparent 20%,#fff 0);
+                            display:inline; padding-right:1rem;
+                            position:relative; z-index:1 }
+
+Expected in every case below: the black rule is visible only to the RIGHT of
+the word, never through it.  Each case removes one ingredient so a single
+screenshot says which one NetSurf gets wrong.
+-->
+<style>
+body { background: #fff; font-family: serif; margin: 20px; }
+h1 { font: bold 16px sans-serif; margin: 24px 0 4px; color: #b00; }
+
+.blk { position: relative; display: flex; align-items: flex-end; width: 700px; }
+.blk:after { content: ""; position: absolute; left: 0; width: 100%;
+             top: 56px; border-bottom: 1px solid #000; }
+.ti { flex: 1 0 0; max-width: calc(100% - 20px); }
+.he { color: #000; font: 600 70px/1 serif; word-break: break-word;
+      background: linear-gradient(180deg, transparent 20%, #fff 0);
+      display: inline; padding-right: 16px; position: relative; z-index: 1; }
+.more { display: inline-flex; align-items: center; font: 600 12px/1.2 sans-serif;
+        letter-spacing: 1px; text-transform: uppercase; margin-bottom: 24px;
+        position: relative; z-index: 1; }
+
+/* 2: no z-index on the heading -- does paint order alone hide the rule? */
+.z0 .he { z-index: auto; position: static; }
+/* 3: heading is an inline-block rather than an inline */
+.ib .he { display: inline-block; }
+/* 4: the rule is an in-flow sibling instead of an absolute ::after */
+.flow:after { content: none; }
+.flow .rule { position: absolute; left: 0; width: 100%; top: 56px;
+              border-bottom: 1px solid #000; }
+/* 5: no gradient, a plain white background on the heading */
+.plain .he { background: #fff; }
+/* 6: the gradient alone, over a coloured parent -- is it painted at all? */
+.grad { width: 700px; background: #39c; padding: 4px 0; }
+/* 7: same as 1 but the opaque half of the mask is RED, so the mask is
+ * visible wherever it lands.  A white mask on a white page is invisible:
+ * if it were painted at the wrong place, or on top of the glyphs, case 1
+ * alone could not tell us.  Expect: a red block behind the word, its top
+ * fifth clear, and the rule interrupted across it. */
+.red .he { background: linear-gradient(180deg, transparent 20%, #e00 0); }
+</style>
+
+<h1>1 &mdash; exact hellomagazine shape (gradient + z-index + abs ::after)</h1>
+<div class="blk"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a></div>
+
+<h1>2 &mdash; same, heading not positioned (tests paint order only)</h1>
+<div class="blk z0"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a></div>
+
+<h1>3 &mdash; same as 1, heading display:inline-block</h1>
+<div class="blk ib"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a></div>
+
+<h1>4 &mdash; rule is a real element, not a ::after</h1>
+<div class="blk flow"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a><span class="rule"></span></div>
+
+<h1>5 &mdash; flat white background instead of the gradient</h1>
+<div class="blk plain"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a></div>
+
+<h1>6 &mdash; the gradient by itself (top 20% see-through, rest white)</h1>
+<div class="grad"><span class="he">ROYALTY</span></div>
+
+<h1>7 &mdash; as 1, but the mask is RED so it is visible wherever it lands</h1>
+<div class="blk red"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a></div>

@@ -1,0 +1,153 @@
+/* HTML option element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLOptionElement()
+%{
+#include "html/box.h"
+#include "html/box_construct.h"
+#include "html/form_internal.h"
+%}
+
+init HTMLOptionElement(struct dom_html_element *html_option_element::html_element);
+
+getter HTMLOptionElement::defaultSelected();
+setter HTMLOptionElement::defaultSelected();
+
+getter HTMLOptionElement::disabled();
+setter HTMLOptionElement::disabled();
+
+getter HTMLOptionElement::label();
+setter HTMLOptionElement::label();
+
+getter HTMLOptionElement::selected();
+
+/* Moving one option's selectedness has to reach the rendered widget as well:
+ * the gadget keeps its own copy of which options are current and the text
+ * drawn in the closed box comes from that.  Assigning true to an option of a
+ * single-choice select also deselects its siblings, which is the DOM's job
+ * and not something the gadget can infer, so the DOM is written first and the
+ * gadget re-read from it.
+ */
+setter HTMLOptionElement::selected()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	bool selected = (JS_ToBool(ctx, val) == 1);
+	dom_node *select = NULL;
+	struct box *box;
+
+	dom_html_option_element_set_selected(
+		(struct dom_html_option_element *)node, selected);
+
+	if (dom_node_get_parent_node(node, &select) != DOM_NO_ERR ||
+	    select == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	/* An <optgroup> sits between the option and its select. */
+	for (;;) {
+		dom_string *name = NULL;
+		bool is_select = false;
+		dom_node *up = NULL;
+
+		if (dom_node_get_node_name(select, &name) != DOM_NO_ERR ||
+		    name == NULL) {
+			break;
+		}
+		is_select = dom_string_caseless_lwc_isequal(name,
+				corestring_lwc_select);
+		dom_string_unref(name);
+
+		if (is_select) {
+			break;
+		}
+
+		if (dom_node_get_parent_node(select, &up) != DOM_NO_ERR ||
+		    up == NULL) {
+			dom_node_unref(select);
+			select = NULL;
+			break;
+		}
+		dom_node_unref(select);
+		select = up;
+	}
+
+	if (select == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	if (selected) {
+		/* Deselect the siblings of a single-choice select. */
+		bool multiple = false;
+		int32_t idx = -1;
+
+		if (dom_html_select_element_get_multiple(
+			    (struct dom_html_select_element *)select,
+			    &multiple) == DOM_NO_ERR && multiple == false &&
+		    dom_html_option_element_get_index(
+			    (struct dom_html_option_element *)node,
+			    &idx) == DOM_NO_ERR && idx >= 0) {
+			dom_html_select_element_set_selected_index(
+				(struct dom_html_select_element *)select, idx);
+		}
+	}
+
+	box = box_for_node(select);
+	if (box != NULL && box->gadget != NULL) {
+		form_select_sync_from_dom(box->gadget);
+	}
+
+	dom_node_unref(select);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLOptionElement::text();
+
+getter HTMLOptionElement::value();
+setter HTMLOptionElement::value();
+
+getter HTMLOptionElement::form()
+%{
+	dom_html_form_element *form = NULL;
+
+	if (dom_html_option_element_get_form(
+			(dom_html_option_element *)
+				((node_private_t *)priv)->node,
+			&form) != DOM_NO_ERR || form == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_node_take(ctx, (dom_node *)form);
+%}
+
+getter HTMLOptionElement::index()
+%{
+	int32_t idx = 0;
+
+	if (dom_html_option_element_get_index(
+			(dom_html_option_element *)
+				((node_private_t *)priv)->node,
+			&idx) != DOM_NO_ERR)
+		idx = 0;
+
+	return JS_NewInt32(ctx, idx);
+%}
+
+/* option.text writes the label the user sees; it is the text content. */
+setter HTMLOptionElement::text()
+%{
+	dom_string *text = NULL;
+
+	if (nsq_to_dom_string(ctx, val, &text) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_node_set_text_content(((node_private_t *)priv)->node, text);
+	dom_string_unref(text);
+	return JS_UNDEFINED;
+%}

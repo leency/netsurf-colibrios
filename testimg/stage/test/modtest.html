@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ES module test</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 16px; }
+#tally { font-weight: bold; margin: 0.5em 0; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+#note { color: #666; margin-top: 1em; }
+</style>
+</head>
+<body>
+<h1>ES modules</h1>
+<div id="tally">no module ran</div>
+<div id="out"></div>
+
+<!-- External entry point.  Deferred by definition: this runs after the
+     document has parsed, so #out below already exists by the time the
+     reporter looks for it. -->
+<script type="module" src="modmain.mjs"></script>
+
+<!-- Inline module.  Shares the graph with the file above -- same modreport
+     instance, so its results land in the same tally -- and must run after it,
+     in document order. -->
+<script type="module">
+import { report } from "./modreport.mjs";
+import { TAU } from "./modutil.mjs";
+
+report("inline module", TAU > 6.28);
+report("module scope", typeof TAU !== "undefined" && !("TAU" in window));
+report("document parsed first", document.getElementById("out") !== null);
+</script>
+
+<!-- A classic script alongside them: modules must not have broken the
+     ordinary path, and this must run before the deferred modules do. -->
+<script>
+window.classicRan = true;
+</script>
+
+<script type="module">
+import { report } from "./modreport.mjs";
+report("classic script still runs", window.classicRan === true);
+</script>
+
+<div id="note">
+Expect 13 checks, 0 failed.
+</div>
+</body>
+</html>

@@ -104,6 +104,63 @@ css_error css__cascade_cursor(uint32_t opv, css_style *style,
 		case CURSOR_PROGRESS:
 			value = CSS_CURSOR_PROGRESS;
 			break;
+		case CURSOR_NONE:
+			value = CSS_CURSOR_NONE;
+			break;
+		case CURSOR_CONTEXT_MENU:
+			value = CSS_CURSOR_CONTEXT_MENU;
+			break;
+		case CURSOR_CELL:
+			value = CSS_CURSOR_CELL;
+			break;
+		case CURSOR_VERTICAL_TEXT:
+			value = CSS_CURSOR_VERTICAL_TEXT;
+			break;
+		case CURSOR_ALIAS:
+			value = CSS_CURSOR_ALIAS;
+			break;
+		case CURSOR_COPY:
+			value = CSS_CURSOR_COPY;
+			break;
+		case CURSOR_NO_DROP:
+			value = CSS_CURSOR_NO_DROP;
+			break;
+		case CURSOR_NOT_ALLOWED:
+			value = CSS_CURSOR_NOT_ALLOWED;
+			break;
+		case CURSOR_EW_RESIZE:
+			value = CSS_CURSOR_EW_RESIZE;
+			break;
+		case CURSOR_NS_RESIZE:
+			value = CSS_CURSOR_NS_RESIZE;
+			break;
+		case CURSOR_NESW_RESIZE:
+			value = CSS_CURSOR_NESW_RESIZE;
+			break;
+		case CURSOR_NWSE_RESIZE:
+			value = CSS_CURSOR_NWSE_RESIZE;
+			break;
+		case CURSOR_COL_RESIZE:
+			value = CSS_CURSOR_COL_RESIZE;
+			break;
+		case CURSOR_ROW_RESIZE:
+			value = CSS_CURSOR_ROW_RESIZE;
+			break;
+		case CURSOR_ALL_SCROLL:
+			value = CSS_CURSOR_ALL_SCROLL;
+			break;
+		case CURSOR_GRAB:
+			value = CSS_CURSOR_GRAB;
+			break;
+		case CURSOR_GRABBING:
+			value = CSS_CURSOR_GRABBING;
+			break;
+		case CURSOR_ZOOM_IN:
+			value = CSS_CURSOR_ZOOM_IN;
+			break;
+		case CURSOR_ZOOM_OUT:
+			value = CSS_CURSOR_ZOOM_OUT;
+			break;
 		}
 	}
 

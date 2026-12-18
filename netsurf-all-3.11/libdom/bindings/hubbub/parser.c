@@ -20,6 +20,7 @@
 #include "utils.h"
 
 #include "core/document.h"
+#include "core/element.h"
 #include "core/string.h"
 #include "core/node.h"
 
@@ -335,11 +336,330 @@ static hubbub_error unref_node(void *parser, void *node)
 	return HUBBUB_OK;
 }
 
+/* "Insert a character" per the HTML parsing spec: character data joins the
+ * Text node already at the insertion point, if there is one. Hubbub flushes
+ * its character run at every entity ("BBC&#x27;s" arrives as three tokens),
+ * so appending each token as its own node splits what every real browser
+ * keeps as one Text node. Layout never noticed; React hydration walks
+ * childNodes and treats the extra nodes as a server/client mismatch (its
+ * error #418), throwing bbc.com into a broken client re-render. */
+static bool merge_text_into(struct dom_node *prev, struct dom_node *child,
+		void **result)
+{
+	dom_exception err;
+	dom_node_type type;
+	dom_string *data;
+
+	if (prev == NULL)
+		return false;
+
+	err = dom_node_get_node_type(prev, &type);
+	if (err != DOM_NO_ERR || type != DOM_TEXT_NODE)
+		return false;
+
+	err = dom_characterdata_get_data((dom_characterdata *) child, &data);
+	if (err != DOM_NO_ERR || data == NULL)
+		return false;
+
+	err = dom_characterdata_append_data((dom_characterdata *) prev, data);
+	dom_string_unref(data);
+	if (err != DOM_NO_ERR)
+		return false;
+
+	*result = dom_node_ref(prev);
+	return true;
+}
+
+/**
+ * Whether \a node is an HTML <template> element.
+ *
+ * By local name, because that is all a template is here: libdom has no
+ * HTMLTemplateElement specialisation, so the element is a plain HTMLElement
+ * and the type enum cannot be asked.
+ */
+static bool node_is_template(struct dom_node *node)
+{
+	dom_string *name = NULL;
+	dom_node_type type;
+	bool match;
+
+	if (node == NULL ||
+	    dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_ELEMENT_NODE) {
+		return false;
+	}
+
+	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL) {
+		return false;
+	}
+
+	/* HTML element names come back uppercased; an XML-parsed document
+	 * keeps its source case. Compared by hand rather than with
+	 * strncasecmp(), which is not dependable across this port's libcs. */
+	match = false;
+	if (dom_string_length(name) == 8) {
+		static const char lower[] = "template";
+		const char *s = (const char *) dom_string_data(name);
+		size_t i;
+
+		match = true;
+		for (i = 0; i < 8; i++) {
+			char c = s[i];
+
+			if (c >= 'A' && c <= 'Z') {
+				c = (char) (c - 'A' + 'a');
+			}
+			if (c != lower[i]) {
+				match = false;
+				break;
+			}
+		}
+	}
+	dom_string_unref(name);
+
+	return match;
+}
+
+/**
+ * User-data handler for a template's content fragment: releases it with the
+ * template element, and CARRIES IT ACROSS A DEEP CLONE.
+ *
+ * The clone half is not a nicety. A <template>'s children are not children of
+ * the element -- they live in the content fragment this file parks in a
+ * user-data slot -- so libdom's generic deep clone, which copies
+ * node->first_child downwards, finds a template empty and produces an empty
+ * one. `tpl.cloneNode(true).content` then came back with nothing in it, and
+ * the entire templating idiom (clone the template, fill the copy, insert it)
+ * silently produced blank output.
+ *
+ * chatgpt.com is where that surfaced: its streamed answers arrive as
+ * <template for="..."> frames, and its runtime queues each one as
+ * `e.cloneNode(true)` before applying it. Every frame therefore applied an
+ * EMPTY fragment -- the placeholder between the two marker comments was
+ * removed and nothing put back -- so the answer bubble stayed blank, no
+ * exception was raised anywhere, and the site's own 10s watchdog eventually
+ * painted "Unable to connect".
+ *
+ * Only a DEEP clone copies the content; a shallow one yields an empty
+ * template, which is what browsers do. _dom_node_cloning_deep() is how the
+ * depth reaches here -- the handler is told the source and the copy but not
+ * how the caller asked for it.
+ */
+static void template_content_cleanup(dom_node_operation op, dom_string *key,
+		void *data, struct dom_node *src, struct dom_node *dst)
+{
+	UNUSED(key);
+	UNUSED(src);
+
+	if (op == DOM_NODE_DELETED && data != NULL) {
+		dom_node_unref((struct dom_node *) data);
+		return;
+	}
+
+	if (op == DOM_NODE_CLONED && data != NULL && dst != NULL &&
+	    _dom_node_cloning_deep()) {
+		struct dom_node *frag = (struct dom_node *) data;
+		struct dom_node *copy = NULL;
+		struct dom_node *child = NULL;
+
+		/* Makes the copy's own fragment if it has none yet, and
+		 * registers this handler on it, so a clone of a clone works
+		 * the same way. */
+		if (dom_html_template_get_content(dst, &copy) != DOM_NO_ERR ||
+		    copy == NULL) {
+			return;
+		}
+
+		if (dom_node_get_first_child(frag, &child) != DOM_NO_ERR) {
+			child = NULL;
+		}
+
+		while (child != NULL) {
+			struct dom_node *next = NULL;
+			struct dom_node *dup = NULL;
+
+			/* Deep, so a <template> nested in the content brings
+			 * its own content along -- this handler fires again
+			 * for it. */
+			if (dom_node_clone_node(child, true, &dup) ==
+					DOM_NO_ERR && dup != NULL) {
+				struct dom_node *spare = NULL;
+
+				if (dom_node_append_child(copy, dup,
+						&spare) == DOM_NO_ERR) {
+					dom_node_unref(spare);
+				}
+				dom_node_unref(dup);
+			}
+
+			if (dom_node_get_next_sibling(child, &next) !=
+					DOM_NO_ERR) {
+				next = NULL;
+			}
+			dom_node_unref(child);
+			child = next;
+		}
+
+		dom_node_unref(copy);
+	}
+}
+
+/* Exported interface, documented in bindings/hubbub/parser.h */
+dom_exception dom_html_template_get_content(struct dom_node *tmpl,
+		struct dom_node **content)
+{
+	struct dom_document *doc = NULL;
+	struct dom_string *key = NULL;
+	struct dom_node *frag = NULL;
+	dom_exception err;
+	void *prev = NULL;
+
+	*content = NULL;
+
+	if (!node_is_template(tmpl)) {
+		return DOM_NO_ERR;
+	}
+
+	err = dom_string_create((const uint8_t *) "__ns_template_content", 21,
+				&key);
+	if (err != DOM_NO_ERR) {
+		return err;
+	}
+
+	if (dom_node_get_user_data(tmpl, key, &frag) == DOM_NO_ERR &&
+	    frag != NULL) {
+		dom_string_unref(key);
+		*content = dom_node_ref(frag);
+		return DOM_NO_ERR;
+	}
+
+	err = dom_node_get_owner_document(tmpl, &doc);
+	if (err != DOM_NO_ERR || doc == NULL) {
+		dom_string_unref(key);
+		return err == DOM_NO_ERR ? DOM_NOT_FOUND_ERR : err;
+	}
+
+	err = dom_document_create_document_fragment(doc,
+			(struct dom_document_fragment **) &frag);
+	dom_node_unref(doc);
+	if (err != DOM_NO_ERR || frag == NULL) {
+		dom_string_unref(key);
+		return err == DOM_NO_ERR ? DOM_NO_MEM_ERR : err;
+	}
+
+	/* The reference from create is the one the user-data slot holds; it is
+	 * dropped by the cleanup handler when the template is destroyed. The
+	 * caller gets its own. */
+	err = dom_node_set_user_data(tmpl, key, frag,
+				     template_content_cleanup, &prev);
+	dom_string_unref(key);
+	if (err != DOM_NO_ERR) {
+		dom_node_unref(frag);
+		return err;
+	}
+
+	/* The way back: the fragment records which template owns it, or a
+	 * parent-chain climb that lands on the fragment dead-ends -- a
+	 * fragment has no parent, and worse, it has no ELEMENT vtable, so a
+	 * climber treating it as one calls through garbage. BORROWED pointer:
+	 * the template's user-data slot owns the fragment, so the fragment
+	 * cannot normally outlive it; no cleanup handler on purpose. */
+	err = dom_string_create((const uint8_t *) "__ns_template_element", 21,
+				&key);
+	if (err == DOM_NO_ERR) {
+		(void) dom_node_set_user_data(frag, key, tmpl, NULL, &prev);
+		dom_string_unref(key);
+	}
+
+	*content = dom_node_ref(frag);
+
+	return DOM_NO_ERR;
+}
+
+/* Exported interface, documented in bindings/hubbub/parser.h */
+dom_exception dom_html_template_get_element(struct dom_node *frag,
+		struct dom_node **tmpl)
+{
+	struct dom_string *key = NULL;
+	struct dom_node *t = NULL;
+	dom_node_type type;
+	dom_exception err;
+
+	*tmpl = NULL;
+
+	if (dom_node_get_node_type(frag, &type) != DOM_NO_ERR ||
+	    type != DOM_DOCUMENT_FRAGMENT_NODE) {
+		return DOM_NO_ERR;
+	}
+
+	err = dom_string_create((const uint8_t *) "__ns_template_element", 21,
+				&key);
+	if (err != DOM_NO_ERR) {
+		return err;
+	}
+
+	if (dom_node_get_user_data(frag, key, &t) == DOM_NO_ERR && t != NULL) {
+		*tmpl = dom_node_ref(t);
+	}
+	dom_string_unref(key);
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Where a child of  parent actually goes.
+ *
+ * A template's children belong to its content DocumentFragment, not to the
+ * template element: that is what keeps them out of the rendered tree, out of
+ * selector matching, and out of the script and stylesheet collectors, while
+ * leaving them reachable as `template.content`. Redirecting the insertion
+ * here rather than teaching the tree builder about templates costs one
+ * comparison per append and gets the important half of the behaviour.
+ *
+ * Returns a borrowed pointer: either  parent unchanged, or its fragment,
+ * which the user-data slot keeps alive for as long as the template exists.
+ */
+static struct dom_node *insertion_target(dom_hubbub_parser *dom_parser,
+		struct dom_node *parent)
+{
+	struct dom_node *frag = NULL;
+
+	UNUSED(dom_parser);
+
+	if (dom_html_template_get_content(parent, &frag) != DOM_NO_ERR ||
+	    frag == NULL) {
+		return parent;
+	}
+
+	dom_node_unref(frag);
+
+	return frag;
+}
+
 static hubbub_error append_child(void *parser, void *parent, void *child,
 		void **result)
 {
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
+	dom_node_type ctype;
+
+	parent = insertion_target(dom_parser, (struct dom_node *) parent);
+
+	if (dom_node_get_node_type((struct dom_node *) child, &ctype) ==
+			DOM_NO_ERR && ctype == DOM_TEXT_NODE) {
+		struct dom_node *last = NULL;
+
+		err = dom_node_get_last_child((struct dom_node *) parent,
+				&last);
+		if (err == DOM_NO_ERR && last != NULL) {
+			if (merge_text_into(last, (struct dom_node *) child,
+					result)) {
+				dom_node_unref(last);
+				return HUBBUB_OK;
+			}
+			dom_node_unref(last);
+		}
+	}
 
 	err = dom_node_append_child((struct dom_node *) parent,
 				    (struct dom_node *) child,
@@ -359,6 +679,32 @@ static hubbub_error insert_before(void *parser, void *parent, void *child,
 {
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
+	dom_node_type ctype;
+
+	parent = insertion_target(dom_parser, (struct dom_node *) parent);
+
+	/* Foster-parented character data merges with the Text node it lands
+	 * after, same as the plain append path above. */
+	if (dom_node_get_node_type((struct dom_node *) child, &ctype) ==
+			DOM_NO_ERR && ctype == DOM_TEXT_NODE) {
+		struct dom_node *prev = NULL;
+
+		if (ref_child != NULL)
+			err = dom_node_get_previous_sibling(
+					(struct dom_node *) ref_child, &prev);
+		else
+			err = dom_node_get_last_child(
+					(struct dom_node *) parent, &prev);
+
+		if (err == DOM_NO_ERR && prev != NULL) {
+			if (merge_text_into(prev, (struct dom_node *) child,
+					result)) {
+				dom_node_unref(prev);
+				return HUBBUB_OK;
+			}
+			dom_node_unref(prev);
+		}
+	}
 
 	err = dom_node_insert_before((struct dom_node *) parent,
 			(struct dom_node *) child,
@@ -586,8 +932,13 @@ static hubbub_error add_attributes(void *parser, void *node,
 		}
 
 		if (attributes[i].ns == HUBBUB_NS_NULL) {
-			err = dom_element_set_attribute(
-					(struct dom_element *) node, name,
+			/* Unchecked: the tokeniser is defined to produce names
+			 * the XML Name production rejects -- `<div foo<bar="">`
+			 * really does have an attribute called `foo<bar` -- and
+			 * validating them here dropped the attribute without a
+			 * word. */
+			err = _dom_element_set_attr_unchecked(
+					(struct dom_element *) node, NULL, name,
 					value);
 			dom_string_unref(name);
 			dom_string_unref(value);
@@ -973,6 +1324,70 @@ dom_hubbub_fragment_parser_create(dom_hubbub_parser_params *params,
 	/* set return parameters */
 	*parser = binding;
 	/* fragment is already set up */
+
+	return DOM_HUBBUB_OK;
+}
+
+
+/* exported function documented in bindings/hubbub/parser.h */
+dom_hubbub_error
+dom_hubbub_fragment_parser_create_in_context(dom_hubbub_parser_params *params,
+					     dom_document *document,
+					     dom_string *context_name,
+					     dom_hubbub_parser **parser,
+					     dom_document_fragment **fragment)
+{
+	return dom_hubbub_fragment_parser_create_in_context_ns(params,
+			document, context_name, NULL, parser, fragment);
+}
+
+
+/* exported function documented in bindings/hubbub/parser.h */
+dom_hubbub_error
+dom_hubbub_fragment_parser_create_in_context_ns(
+		dom_hubbub_parser_params *params,
+		dom_document *document,
+		dom_string *context_name,
+		dom_string *context_ns,
+		dom_hubbub_parser **parser,
+		dom_document_fragment **fragment)
+{
+	hubbub_parser_optparams optparams;
+	dom_hubbub_error err;
+	hubbub_error herr;
+
+	err = dom_hubbub_fragment_parser_create(params, document, parser,
+						fragment);
+	if (err != DOM_HUBBUB_OK || context_name == NULL) {
+		return err;
+	}
+
+	/* Must come after the tree handler and document node are set: the
+	 * treebuilder manufactures the root <html> as part of this call. */
+	optparams.fragment_context.name =
+		(const uint8_t *) dom_string_data(context_name);
+	optparams.fragment_context.len =
+		dom_string_byte_length(context_name);
+	optparams.fragment_context.ns = HUBBUB_NS_HTML;
+	if (context_ns != NULL) {
+		if (dom_string_isequal(context_ns,
+				dom_namespaces[DOM_NAMESPACE_SVG]))
+			optparams.fragment_context.ns = HUBBUB_NS_SVG;
+		else if (dom_string_isequal(context_ns,
+				dom_namespaces[DOM_NAMESPACE_MATHML]))
+			optparams.fragment_context.ns = HUBBUB_NS_MATHML;
+	}
+
+	herr = hubbub_parser_setopt((*parser)->parser,
+				    HUBBUB_PARSER_FRAGMENT_CONTEXT,
+				    &optparams);
+	if (herr != HUBBUB_OK) {
+		dom_hubbub_parser_destroy(*parser);
+		*parser = NULL;
+		dom_node_unref(*fragment);
+		*fragment = NULL;
+		return (DOM_HUBBUB_HUBBUB_ERR | herr);
+	}
 
 	return DOM_HUBBUB_OK;
 }

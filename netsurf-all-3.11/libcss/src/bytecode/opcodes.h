@@ -8,33 +8,40 @@
 #ifndef css_bytecode_opcodes_h_
 #define css_bytecode_opcodes_h_
 
+#include <libcss/properties.h>
+
 #include <inttypes.h>
 
 enum op_align_content {
-	ALIGN_CONTENT_STRETCH		= 0x0000,
-	ALIGN_CONTENT_FLEX_START	= 0x0001,
-	ALIGN_CONTENT_FLEX_END		= 0x0002,
-	ALIGN_CONTENT_CENTER		= 0x0003,
-	ALIGN_CONTENT_SPACE_BETWEEN	= 0x0004,
-	ALIGN_CONTENT_SPACE_AROUND	= 0x0005,
-	ALIGN_CONTENT_SPACE_EVENLY	= 0x0006
+	ALIGN_CONTENT_STRETCH		= CSS_ALIGN_CONTENT_STRETCH,
+	ALIGN_CONTENT_FLEX_START	= CSS_ALIGN_CONTENT_FLEX_START,
+	ALIGN_CONTENT_FLEX_END		= CSS_ALIGN_CONTENT_FLEX_END,
+	ALIGN_CONTENT_CENTER		= CSS_ALIGN_CONTENT_CENTER,
+	ALIGN_CONTENT_SPACE_BETWEEN	= CSS_ALIGN_CONTENT_SPACE_BETWEEN,
+	ALIGN_CONTENT_SPACE_AROUND	= CSS_ALIGN_CONTENT_SPACE_AROUND,
+	ALIGN_CONTENT_SPACE_EVENLY	= CSS_ALIGN_CONTENT_SPACE_EVENLY
 };
 
 enum op_align_items {
-	ALIGN_ITEMS_STRETCH		= 0x0000,
-	ALIGN_ITEMS_FLEX_START		= 0x0001,
-	ALIGN_ITEMS_FLEX_END		= 0x0002,
-	ALIGN_ITEMS_CENTER		= 0x0003,
-	ALIGN_ITEMS_BASELINE		= 0x0004
+	/* CSS Box Alignment values are numbered here exactly as
+	 * enum css_align_items_e numbers them, so the cascade needs no
+	 * translation table: the byte the parser emits is the byte the
+	 * computed style stores. The `safe` qualifier rides in the same
+	 * CSS_ALIGN_SAFE bit. */
+	ALIGN_ITEMS_STRETCH		= CSS_ALIGN_ITEMS_STRETCH,
+	ALIGN_ITEMS_FLEX_START		= CSS_ALIGN_ITEMS_FLEX_START,
+	ALIGN_ITEMS_FLEX_END		= CSS_ALIGN_ITEMS_FLEX_END,
+	ALIGN_ITEMS_CENTER		= CSS_ALIGN_ITEMS_CENTER,
+	ALIGN_ITEMS_BASELINE		= CSS_ALIGN_ITEMS_BASELINE
 };
 
 enum op_align_self {
-	ALIGN_SELF_STRETCH		= ALIGN_ITEMS_STRETCH,
-	ALIGN_SELF_FLEX_START		= ALIGN_ITEMS_FLEX_START,
-	ALIGN_SELF_FLEX_END		= ALIGN_ITEMS_FLEX_END,
-	ALIGN_SELF_CENTER		= ALIGN_ITEMS_CENTER,
-	ALIGN_SELF_BASELINE		= ALIGN_ITEMS_BASELINE,
-	ALIGN_SELF_AUTO			= 0x0005
+	ALIGN_SELF_STRETCH		= CSS_ALIGN_SELF_STRETCH,
+	ALIGN_SELF_FLEX_START		= CSS_ALIGN_SELF_FLEX_START,
+	ALIGN_SELF_FLEX_END		= CSS_ALIGN_SELF_FLEX_END,
+	ALIGN_SELF_CENTER		= CSS_ALIGN_SELF_CENTER,
+	ALIGN_SELF_BASELINE		= CSS_ALIGN_SELF_BASELINE,
+	ALIGN_SELF_AUTO			= CSS_ALIGN_SELF_AUTO
 };
 
 enum op_azimuth {
@@ -68,8 +75,52 @@ enum op_background_color {
 
 enum op_background_image {
 	BACKGROUND_IMAGE_URI		= 0x0080,
-	BACKGROUND_IMAGE_NONE		= 0x0000
+	BACKGROUND_IMAGE_NONE		= 0x0000,
+	/* A <gradient>; the operand is its interned index. */
+	BACKGROUND_IMAGE_GRADIENT	= 0x0001
 };
+
+/* TRANSFORM_SET is followed by the function list: one word holding the
+ * function type, one holding its argument count, then that many (value, unit)
+ * word pairs. The list ends with a CSS_TRANSFORM_FN_END type word. */
+enum op_transform {
+	TRANSFORM_NONE			= 0x0000,
+	TRANSFORM_SET			= 0x0080
+};
+
+enum op_mask_image {
+	MASK_IMAGE_URI			= 0x0080,
+	MASK_IMAGE_NONE			= 0x0000
+};
+
+/* BACKGROUND_LAYERS_SET is followed by a word of css_bg_layer_field_e bits
+ * naming the fields the declaration is authoritative for -- ORed with
+ * BACKGROUND_LAYERS_MERGE when it must be folded into whatever layers are
+ * already cascaded rather than replacing them -- then one word holding the
+ * layer count, then that many layer records. A record is a word of
+ * css_bg_layer_field_e bits followed only by the words the bits ask for, in
+ * bit order:
+ *
+ *   IMAGE       1 word (op_background_image value) + 1 string number if URI
+ *   POSITION    4 words (value, unit) x2
+ *   SIZE        1 word (op_background_size value) + 4 words if DIMS
+ *   REPEAT      1 word
+ *   ATTACHMENT  1 word
+ *   CLIP        1 word
+ *
+ * css__make_style_important() walks the same shape; keep the two in step. */
+enum op_background_layers {
+	BACKGROUND_LAYERS_NONE		= 0x0000,
+	BACKGROUND_LAYERS_SET		= 0x0080
+};
+
+/* Set in the field word, never in a layer record's own mask. `background` and
+ * `background-image` hand the cascade a whole layer list and replace what was
+ * there; a comma list written as any other longhand --
+ * `background-position: 86% 90%, 50%` -- says something about its own field
+ * only, and has to leave the images the neighbouring `background-image`
+ * declared alone. */
+#define BACKGROUND_LAYERS_MERGE 0x80000000u
 
 enum op_background_position {
 	BACKGROUND_POSITION_HORZ_SET	= 0x0080,
@@ -83,11 +134,147 @@ enum op_background_position {
 	BACKGROUND_POSITION_VERT_TOP	= 0x0002
 };
 
+/* `transform-origin` reuses background-position's axis encoding wholesale:
+ * the parser below it is the same code parameterised by property. */
+enum op_object_position {
+	OBJECT_POSITION_HORZ_SET	= BACKGROUND_POSITION_HORZ_SET,
+	OBJECT_POSITION_VERT_SET	= BACKGROUND_POSITION_VERT_SET
+};
+
+enum op_transform_origin {
+	TRANSFORM_ORIGIN_HORZ_SET	= BACKGROUND_POSITION_HORZ_SET,
+	TRANSFORM_ORIGIN_VERT_SET	= BACKGROUND_POSITION_VERT_SET
+};
+
+enum op_background_size {
+	BACKGROUND_SIZE_AUTO		= 0x0000,
+	BACKGROUND_SIZE_COVER		= 0x0001,
+	BACKGROUND_SIZE_CONTAIN		= 0x0002,
+	/* followed by 4 words: length_a, unit_a, length_b, unit_b;
+	 * a negative length encodes `auto` for that component */
+	BACKGROUND_SIZE_DIMS		= 0x0003
+};
+
+enum op_object_fit {
+	OBJECT_FIT_FILL			= 0x0000,
+	OBJECT_FIT_CONTAIN		= 0x0001,
+	OBJECT_FIT_COVER		= 0x0002,
+	OBJECT_FIT_NONE			= 0x0003,
+	OBJECT_FIT_SCALE_DOWN		= 0x0004
+};
+
+enum op_grid_column_start {
+	GRID_COLUMN_START_AUTO		= 0x0000,
+	GRID_COLUMN_START_SET		= 0x0080,
+	GRID_COLUMN_START_SPAN		= 0x0081,
+	/* Named line or area: operand is a string number. */
+	GRID_COLUMN_START_NAME		= 0x0082,
+	/* A name together with a line number, and `span` with a name:
+	 * two operands, the string number then the integer. */
+	GRID_COLUMN_START_NAME_SET		= 0x0083,
+	GRID_COLUMN_START_SPAN_NAME		= 0x0084
+};
+
+enum op_grid_column_end {
+	GRID_COLUMN_END_AUTO		= 0x0000,
+	GRID_COLUMN_END_SET		= 0x0080,
+	GRID_COLUMN_END_SPAN		= 0x0081,
+	/* Named line or area: operand is a string number. */
+	GRID_COLUMN_END_NAME		= 0x0082,
+	/* A name together with a line number, and `span` with a name:
+	 * two operands, the string number then the integer. */
+	GRID_COLUMN_END_NAME_SET		= 0x0083,
+	GRID_COLUMN_END_SPAN_NAME		= 0x0084
+};
+
+enum op_grid_row_start {
+	GRID_ROW_START_AUTO		= 0x0000,
+	GRID_ROW_START_SET		= 0x0080,
+	GRID_ROW_START_SPAN		= 0x0081,
+	/* Named line or area: operand is a string number. */
+	GRID_ROW_START_NAME		= 0x0082,
+	/* A name together with a line number, and `span` with a name:
+	 * two operands, the string number then the integer. */
+	GRID_ROW_START_NAME_SET		= 0x0083,
+	GRID_ROW_START_SPAN_NAME		= 0x0084
+};
+
+enum op_grid_row_end {
+	GRID_ROW_END_AUTO		= 0x0000,
+	GRID_ROW_END_SET		= 0x0080,
+	GRID_ROW_END_SPAN		= 0x0081,
+	/* Named line or area: operand is a string number. */
+	GRID_ROW_END_NAME		= 0x0082,
+	/* A name together with a line number, and `span` with a name:
+	 * two operands, the string number then the integer. */
+	GRID_ROW_END_NAME_SET		= 0x0083,
+	GRID_ROW_END_SPAN_NAME		= 0x0084
+};
+
+/* Shared by grid-template-columns/rows and grid-auto-columns/rows.
+ * With _SET the OPV is followed by a sequence of track records:
+ * one word (min_type | max_type << 8 | repeat << 16 | GRID_TRACK_HAS_NAME),
+ * zero-terminated, where a head with GRID_TRACK_HAS_NAME appends the string
+ * number of the line name preceding the track, then LENGTH breadths append
+ * (value, unit) word pairs and FR breadths append a single value word. One
+ * further word follows the zero terminator: the string number naming the
+ * line after the last track, or 0. */
+enum op_grid_template {
+	GRID_TEMPLATE_NONE		= 0x0000,
+	GRID_TEMPLATE_SET		= 0x0080
+};
+
+#define GRID_TRACK_HAS_NAME		0x01000000
+
+/* With _SET the OPV is followed by the row count, the column count, and
+ * then n_rows * n_cols string numbers in row-major order, 0 for a null
+ * cell (`.`). */
+enum op_grid_template_areas {
+	GRID_TEMPLATE_AREAS_NONE	= 0x0000,
+	GRID_TEMPLATE_AREAS_SET		= 0x0080
+};
+
+enum op_grid_auto_flow {
+	GRID_AUTO_FLOW_ROW		= 0x0000,
+	GRID_AUTO_FLOW_COLUMN		= 0x0001,
+	GRID_AUTO_FLOW_ROW_DENSE	= 0x0002,
+	GRID_AUTO_FLOW_COLUMN_DENSE	= 0x0003
+};
+
+/* The single-axis longhands. Their values are the shorthand's, so the
+ * cascade below can hand them straight to the same slot. */
+enum op_background_position_x {
+	BACKGROUND_POSITION_X_SET	= BACKGROUND_POSITION_HORZ_SET,
+	BACKGROUND_POSITION_X_CENTER	= BACKGROUND_POSITION_HORZ_CENTER,
+	BACKGROUND_POSITION_X_RIGHT	= BACKGROUND_POSITION_HORZ_RIGHT,
+	BACKGROUND_POSITION_X_LEFT	= BACKGROUND_POSITION_HORZ_LEFT
+};
+
+enum op_background_position_y {
+	BACKGROUND_POSITION_Y_SET	= BACKGROUND_POSITION_VERT_SET,
+	BACKGROUND_POSITION_Y_CENTER	= BACKGROUND_POSITION_VERT_CENTER,
+	BACKGROUND_POSITION_Y_BOTTOM	= BACKGROUND_POSITION_VERT_BOTTOM,
+	BACKGROUND_POSITION_Y_TOP	= BACKGROUND_POSITION_VERT_TOP
+};
+
+/* The four one-keyword values keep their codes. Any other combination of the
+ * two-value <repeat-style> syntax (CSS Backgrounds 3 section 3.4) is the AXES
+ * form: 0x8 | horizontal << 2 | vertical, each axis a css_bg_repeat_axis_e.
+ * The parser normalises: a pair that has a one-keyword spelling (repeat
+ * no-repeat is repeat-x) is emitted as that keyword, so the AXES form always
+ * involves space or round. The public enum uses the same numbers. */
 enum op_background_repeat {
 	BACKGROUND_REPEAT_NO_REPEAT	= 0x0000,
 	BACKGROUND_REPEAT_REPEAT_X	= 0x0001,
 	BACKGROUND_REPEAT_REPEAT_Y	= 0x0002,
-	BACKGROUND_REPEAT_REPEAT	= 0x0003
+	BACKGROUND_REPEAT_REPEAT	= 0x0003,
+	BACKGROUND_REPEAT_AXES		= 0x0008
+};
+enum op_background_repeat_axis {
+	BG_REPEAT_AXIS_REPEAT		= 0x0,
+	BG_REPEAT_AXIS_NO_REPEAT	= 0x1,
+	BG_REPEAT_AXIS_SPACE		= 0x2,
+	BG_REPEAT_AXIS_ROUND		= 0x3
 };
 
 enum op_border_collapse {
@@ -97,6 +284,11 @@ enum op_border_collapse {
 
 enum op_border_spacing {
 	BORDER_SPACING_SET		= 0x0080
+};
+
+/* One per corner; the value carries a horizontal and a vertical radius. */
+enum op_border_radius {
+	BORDER_RADIUS_SET		= 0x0080
 };
 
 enum op_border_color {
@@ -144,7 +336,11 @@ enum op_break_after {
 	BREAK_AFTER_PAGE		= 0x0005,
 	BREAK_AFTER_COLUMN		= 0x0006,
 	BREAK_AFTER_AVOID_PAGE		= 0x0007,
-	BREAK_AFTER_AVOID_COLUMN	= 0x0008
+	BREAK_AFTER_AVOID_COLUMN	= 0x0008,
+	BREAK_AFTER_RECTO		= 0x0009,
+	BREAK_AFTER_VERSO		= 0x000a,
+	BREAK_AFTER_REGION		= 0x000b,
+	BREAK_AFTER_AVOID_REGION	= 0x000c
 };
 
 enum op_break_before {
@@ -156,14 +352,19 @@ enum op_break_before {
 	BREAK_BEFORE_PAGE		= 0x0005,
 	BREAK_BEFORE_COLUMN		= 0x0006,
 	BREAK_BEFORE_AVOID_PAGE		= 0x0007,
-	BREAK_BEFORE_AVOID_COLUMN	= 0x0008
+	BREAK_BEFORE_AVOID_COLUMN	= 0x0008,
+	BREAK_BEFORE_RECTO		= 0x0009,
+	BREAK_BEFORE_VERSO		= 0x000a,
+	BREAK_BEFORE_REGION		= 0x000b,
+	BREAK_BEFORE_AVOID_REGION	= 0x000c
 };
 
 enum op_break_inside {
 	BREAK_INSIDE_AUTO		= 0x0000,
 	BREAK_INSIDE_AVOID		= 0x0001,
 	BREAK_INSIDE_AVOID_PAGE		= 0x0002,
-	BREAK_INSIDE_AVOID_COLUMN	= 0x0003
+	BREAK_INSIDE_AVOID_COLUMN	= 0x0003,
+	BREAK_INSIDE_AVOID_REGION	= 0x0004
 };
 
 enum op_caption_side {
@@ -196,6 +397,23 @@ enum op_color {
 	COLOR_SET			= 0x0080
 };
 
+/* SVG paint (SVG 1.1 11.3). The colour values share op_color's encoding so
+ * that css__parse_colour_specifier()'s result can be used verbatim; `none` is
+ * the one addition. */
+enum op_fill {
+	FILL_TRANSPARENT		= COLOR_TRANSPARENT,
+	FILL_CURRENT_COLOR		= COLOR_CURRENT_COLOR,
+	FILL_NONE			= 0x0002,
+	FILL_SET			= COLOR_SET
+};
+
+enum op_stroke {
+	STROKE_TRANSPARENT		= COLOR_TRANSPARENT,
+	STROKE_CURRENT_COLOR		= COLOR_CURRENT_COLOR,
+	STROKE_NONE			= 0x0002,
+	STROKE_SET			= COLOR_SET
+};
+
 enum op_column_count {
 	COLUMN_COUNT_AUTO		= 0x0000,
 	COLUMN_COUNT_SET		= 0x0080
@@ -209,6 +427,11 @@ enum op_column_fill {
 enum op_column_gap {
 	COLUMN_GAP_NORMAL		= 0x0000,
 	COLUMN_GAP_SET			= 0x0080
+};
+
+enum op_row_gap {
+	ROW_GAP_NORMAL			= 0x0000,
+	ROW_GAP_SET			= 0x0080
 };
 
 enum op_column_rule_color {
@@ -306,7 +529,26 @@ enum op_cursor {
 	CURSOR_TEXT			= 0x000d,
 	CURSOR_WAIT			= 0x000e,
 	CURSOR_HELP			= 0x000f,
-	CURSOR_PROGRESS			= 0x0010
+	CURSOR_PROGRESS			= 0x0010,
+	CURSOR_NONE			= 0x0011,
+	CURSOR_CONTEXT_MENU		= 0x0012,
+	CURSOR_CELL			= 0x0013,
+	CURSOR_VERTICAL_TEXT		= 0x0014,
+	CURSOR_ALIAS			= 0x0015,
+	CURSOR_COPY			= 0x0016,
+	CURSOR_NO_DROP			= 0x0017,
+	CURSOR_NOT_ALLOWED		= 0x0018,
+	CURSOR_EW_RESIZE		= 0x0019,
+	CURSOR_NS_RESIZE		= 0x001a,
+	CURSOR_NESW_RESIZE		= 0x001b,
+	CURSOR_NWSE_RESIZE		= 0x001c,
+	CURSOR_COL_RESIZE		= 0x001d,
+	CURSOR_ROW_RESIZE		= 0x001e,
+	CURSOR_ALL_SCROLL		= 0x001f,
+	CURSOR_GRAB			= 0x0020,
+	CURSOR_GRABBING			= 0x0021,
+	CURSOR_ZOOM_IN			= 0x0022,
+	CURSOR_ZOOM_OUT			= 0x0023
 };
 
 enum op_direction {
@@ -334,7 +576,9 @@ enum op_display {
 	DISPLAY_FLEX			= 0x0010,
 	DISPLAY_INLINE_FLEX		= 0x0011,
 	DISPLAY_GRID			= 0x0012,
-	DISPLAY_INLINE_GRID		= 0x0013
+	DISPLAY_INLINE_GRID		= 0x0013,
+	DISPLAY_CONTENTS		= 0x0014,
+	DISPLAY_FLOW_ROOT		= 0x0015
 };
 
 enum op_elevation {
@@ -359,7 +603,12 @@ enum op_fill_opacity {
 enum op_flex_basis {
 	FLEX_BASIS_AUTO			= 0x0000,
 	FLEX_BASIS_CONTENT		= 0x0001,
-	FLEX_BASIS_SET			= 0x0080
+	FLEX_BASIS_MIN_CONTENT		= 0x0002,
+	FLEX_BASIS_MAX_CONTENT		= 0x0003,
+	FLEX_BASIS_FIT_CONTENT		= 0x0004,
+	FLEX_BASIS_STRETCH		= 0x0005,
+	FLEX_BASIS_SET			= 0x0080,
+	FLEX_BASIS_FIT_CONTENT_LEN	= 0x0081	/* fit-content(<lp>) */
 };
 
 enum op_flex_direction {
@@ -381,6 +630,12 @@ enum op_flex_wrap {
 	FLEX_WRAP_NOWRAP		= 0x0000,
 	FLEX_WRAP_WRAP			= 0x0001,
 	FLEX_WRAP_WRAP_REVERSE		= 0x0002
+};
+
+enum op_overflow_wrap {
+	OVERFLOW_WRAP_NORMAL		= 0x0000,
+	OVERFLOW_WRAP_BREAK_WORD	= 0x0001,
+	OVERFLOW_WRAP_ANYWHERE		= 0x0002
 };
 
 enum op_float {
@@ -445,16 +700,22 @@ enum op_font_weight {
 
 enum op_height {
 	HEIGHT_SET			= 0x0080,
-	HEIGHT_AUTO			= 0x0000
+	HEIGHT_AUTO			= 0x0000,
+	HEIGHT_FIT_CONTENT              = 0x0001,
+	HEIGHT_MIN_CONTENT              = 0x0002,
+	HEIGHT_MAX_CONTENT              = 0x0003,
+	HEIGHT_STRETCH                  = 0x0004,
+	/* fit-content(<length-percentage>): length + unit follow, as for SET. */
+	HEIGHT_FIT_CONTENT_LEN		= 0x0081
 };
 
 enum op_justify_content {
-	JUSTIFY_CONTENT_FLEX_START	= 0x0000,
-	JUSTIFY_CONTENT_FLEX_END	= 0x0001,
-	JUSTIFY_CONTENT_CENTER		= 0x0002,
-	JUSTIFY_CONTENT_SPACE_BETWEEN	= 0x0003,
-	JUSTIFY_CONTENT_SPACE_AROUND	= 0x0004,
-	JUSTIFY_CONTENT_SPACE_EVENLY	= 0x0005
+	JUSTIFY_CONTENT_FLEX_START	= CSS_JUSTIFY_CONTENT_FLEX_START,
+	JUSTIFY_CONTENT_FLEX_END	= CSS_JUSTIFY_CONTENT_FLEX_END,
+	JUSTIFY_CONTENT_CENTER		= CSS_JUSTIFY_CONTENT_CENTER,
+	JUSTIFY_CONTENT_SPACE_BETWEEN	= CSS_JUSTIFY_CONTENT_SPACE_BETWEEN,
+	JUSTIFY_CONTENT_SPACE_AROUND	= CSS_JUSTIFY_CONTENT_SPACE_AROUND,
+	JUSTIFY_CONTENT_SPACE_EVENLY	= CSS_JUSTIFY_CONTENT_SPACE_EVENLY
 };
 
 enum op_left {
@@ -545,22 +806,46 @@ enum op_margin {
 
 enum op_max_height {
 	MAX_HEIGHT_SET			= 0x0080,
-	MAX_HEIGHT_NONE			= 0x0000
+	MAX_HEIGHT_NONE			= 0x0000,
+	MAX_HEIGHT_FIT_CONTENT          = 0x0001,
+	MAX_HEIGHT_MIN_CONTENT          = 0x0002,
+	MAX_HEIGHT_MAX_CONTENT          = 0x0003,
+	MAX_HEIGHT_STRETCH              = 0x0004,
+	/* fit-content(<length-percentage>): length + unit follow, as for SET. */
+	MAX_HEIGHT_FIT_CONTENT_LEN		= 0x0081
 };
 
 enum op_max_width {
 	MAX_WIDTH_SET			= 0x0080,
-	MAX_WIDTH_NONE			= 0x0000
+	MAX_WIDTH_NONE			= 0x0000,
+	MAX_WIDTH_FIT_CONTENT           = 0x0001,
+	MAX_WIDTH_MIN_CONTENT           = 0x0002,
+	MAX_WIDTH_MAX_CONTENT           = 0x0003,
+	MAX_WIDTH_STRETCH               = 0x0004,
+	/* fit-content(<length-percentage>): length + unit follow, as for SET. */
+	MAX_WIDTH_FIT_CONTENT_LEN		= 0x0081
 };
 
 enum op_min_height {
 	MIN_HEIGHT_SET			= 0x0080,
-	MIN_HEIGHT_AUTO			= 0x0000
+	MIN_HEIGHT_AUTO			= 0x0000,
+	MIN_HEIGHT_FIT_CONTENT          = 0x0001,
+	MIN_HEIGHT_MIN_CONTENT          = 0x0002,
+	MIN_HEIGHT_MAX_CONTENT          = 0x0003,
+	MIN_HEIGHT_STRETCH              = 0x0004,
+	/* fit-content(<length-percentage>): length + unit follow, as for SET. */
+	MIN_HEIGHT_FIT_CONTENT_LEN		= 0x0081
 };
 
 enum op_min_width {
 	MIN_WIDTH_SET			= 0x0080,
-	MIN_WIDTH_AUTO			= 0x0000
+	MIN_WIDTH_AUTO			= 0x0000,
+	MIN_WIDTH_FIT_CONTENT		= 0x0001,
+	MIN_WIDTH_MIN_CONTENT           = 0x0002,
+	MIN_WIDTH_MAX_CONTENT           = 0x0003,
+	MIN_WIDTH_STRETCH               = 0x0004,
+	/* fit-content(<length-percentage>): length + unit follow, as for SET. */
+	MIN_WIDTH_FIT_CONTENT_LEN		= 0x0081
 };
 
 enum op_opacity {
@@ -573,6 +858,13 @@ enum op_order {
 
 enum op_orphans {
 	ORPHANS_SET			= 0x0080
+};
+
+enum op_accent_color {
+	ACCENT_COLOR_AUTO		= 0x0002,
+	ACCENT_COLOR_TRANSPARENT	= COLOR_TRANSPARENT,
+	ACCENT_COLOR_CURRENT_COLOR	= COLOR_CURRENT_COLOR,
+	ACCENT_COLOR_SET		= COLOR_SET
 };
 
 enum op_outline_color {
@@ -592,7 +884,8 @@ enum op_outline_style {
 	OUTLINE_STYLE_GROOVE		= BORDER_STYLE_GROOVE,
 	OUTLINE_STYLE_RIDGE		= BORDER_STYLE_RIDGE,
 	OUTLINE_STYLE_INSET		= BORDER_STYLE_INSET,
-	OUTLINE_STYLE_OUTSET		= BORDER_STYLE_OUTSET
+	OUTLINE_STYLE_OUTSET		= BORDER_STYLE_OUTSET,
+	OUTLINE_STYLE_AUTO		= BORDER_STYLE_OUTSET + 1
 };
 
 enum op_outline_width {
@@ -606,7 +899,8 @@ enum op_overflow {
 	OVERFLOW_VISIBLE		= 0x0000,
 	OVERFLOW_HIDDEN			= 0x0001,
 	OVERFLOW_SCROLL			= 0x0002,
-	OVERFLOW_AUTO			= 0x0003
+	OVERFLOW_AUTO			= 0x0003,
+	OVERFLOW_CLIP			= 0x0004
 };
 
 enum op_padding {
@@ -742,7 +1036,12 @@ enum op_text_align {
 	TEXT_ALIGN_JUSTIFY		= 0x0003,
 	TEXT_ALIGN_LIBCSS_LEFT		= 0x0004,
 	TEXT_ALIGN_LIBCSS_CENTER	= 0x0005,
-	TEXT_ALIGN_LIBCSS_RIGHT		= 0x0006
+	TEXT_ALIGN_LIBCSS_RIGHT		= 0x0006,
+	/* CSS Text 3 logical values. `start` is what `text-align`'s initial
+	 * value already means, so it computes to CSS_TEXT_ALIGN_DEFAULT; only
+	 * `end` needs a value of its own. */
+	TEXT_ALIGN_START		= 0x0007,
+	TEXT_ALIGN_END			= 0x0008
 };
 
 enum op_text_decoration {
@@ -773,7 +1072,10 @@ enum op_top {
 enum op_unicode_bidi {
 	UNICODE_BIDI_NORMAL		= 0x0000,
 	UNICODE_BIDI_EMBED		= 0x0001,
-	UNICODE_BIDI_BIDI_OVERRIDE	= 0x0002
+	UNICODE_BIDI_BIDI_OVERRIDE	= 0x0002,
+	UNICODE_BIDI_ISOLATE		= 0x0003,
+	UNICODE_BIDI_ISOLATE_OVERRIDE	= 0x0004,
+	UNICODE_BIDI_PLAINTEXT		= 0x0005
 };
 
 enum op_vertical_align {
@@ -823,7 +1125,8 @@ enum op_white_space {
 	WHITE_SPACE_PRE			= 0x0001,
 	WHITE_SPACE_NOWRAP		= 0x0002,
 	WHITE_SPACE_PRE_WRAP		= 0x0003,
-	WHITE_SPACE_PRE_LINE		= 0x0004
+	WHITE_SPACE_PRE_LINE		= 0x0004,
+	WHITE_SPACE_BREAK_SPACES	= 0x0005
 };
 
 enum op_widows {
@@ -833,7 +1136,13 @@ enum op_widows {
 enum op_width {
 	WIDTH_SET			= 0x0080,
 
-	WIDTH_AUTO			= 0x0000
+	WIDTH_AUTO			= 0x0000,
+	WIDTH_FIT_CONTENT		= 0x0001,
+	WIDTH_MIN_CONTENT               = 0x0002,
+	WIDTH_MAX_CONTENT               = 0x0003,
+	WIDTH_STRETCH                   = 0x0004,
+	/* fit-content(<length-percentage>): length + unit follow, as for SET. */
+	WIDTH_FIT_CONTENT_LEN		= 0x0081
 };
 
 enum op_word_spacing {
@@ -852,6 +1161,904 @@ enum op_z_index {
 	Z_INDEX_SET			= 0x0080,
 
 	Z_INDEX_AUTO			= 0x0000
+};
+
+enum op_background_clip {
+	BACKGROUND_CLIP_BORDER_BOX	= 0x0000,
+	BACKGROUND_CLIP_PADDING_BOX	= 0x0001,
+	BACKGROUND_CLIP_CONTENT_BOX	= 0x0002,
+	BACKGROUND_CLIP_TEXT		= 0x0003
+};
+
+enum op_line_clamp {
+	LINE_CLAMP_SET			= 0x0080,
+
+	LINE_CLAMP_NONE			= 0x0000
+};
+
+/* One appended word: the longest duration of the declaration, as a css_fixed
+ * count of MILLISECONDS (converted at parse time, so selection never sees a
+ * unit). The delay is a list of its own (transition-delay) and is not folded
+ * in here -- adding the two is the caller's job. */
+enum op_transition_duration {
+	TRANSITION_DURATION_SET		= 0x0080
+};
+
+
+/* scroll-snap-type: axis in the low nibble, strictness in the next one, so
+ * one OPV value carries the whole declaration and no extra bytecode word is
+ * needed (nothing in important.c to skip). */
+enum op_scroll_snap_type {
+	SCROLL_SNAP_TYPE_NONE		= 0x0000,
+	SCROLL_SNAP_TYPE_X		= 0x0001,
+	SCROLL_SNAP_TYPE_Y		= 0x0002,
+	SCROLL_SNAP_TYPE_BLOCK		= 0x0003,
+	SCROLL_SNAP_TYPE_INLINE		= 0x0004,
+	SCROLL_SNAP_TYPE_BOTH		= 0x0005,
+
+	SCROLL_SNAP_TYPE_AXIS_MASK	= 0x000f,
+
+	SCROLL_SNAP_TYPE_PROXIMITY	= 0x0010,
+	SCROLL_SNAP_TYPE_MANDATORY	= 0x0020,
+
+	SCROLL_SNAP_TYPE_STRICT_MASK	= 0x00f0,
+	SCROLL_SNAP_TYPE_STRICT_SHIFT	= 4
+};
+
+/* scroll-snap-align: block alignment in the low nibble, inline in the next */
+enum op_scroll_snap_align {
+	SCROLL_SNAP_ALIGN_NONE		= 0x0000,
+	SCROLL_SNAP_ALIGN_START		= 0x0001,
+	SCROLL_SNAP_ALIGN_END		= 0x0002,
+	SCROLL_SNAP_ALIGN_CENTER	= 0x0003,
+
+	SCROLL_SNAP_ALIGN_MASK		= 0x000f,
+	SCROLL_SNAP_ALIGN_INLINE_SHIFT	= 4
+};
+
+enum op_justify_self {
+	JUSTIFY_SELF_AUTO		= CSS_JUSTIFY_SELF_AUTO,
+	JUSTIFY_SELF_NORMAL		= CSS_JUSTIFY_SELF_NORMAL,
+	JUSTIFY_SELF_STRETCH		= CSS_JUSTIFY_SELF_STRETCH,
+	JUSTIFY_SELF_CENTER		= CSS_JUSTIFY_SELF_CENTER,
+	JUSTIFY_SELF_START		= CSS_JUSTIFY_SELF_START,
+	JUSTIFY_SELF_END		= CSS_JUSTIFY_SELF_END,
+	JUSTIFY_SELF_FLEX_START		= CSS_JUSTIFY_SELF_FLEX_START,
+	JUSTIFY_SELF_FLEX_END		= CSS_JUSTIFY_SELF_FLEX_END
+};
+
+enum op_justify_items {
+	JUSTIFY_ITEMS_NORMAL		= CSS_JUSTIFY_ITEMS_NORMAL,
+	JUSTIFY_ITEMS_STRETCH		= CSS_JUSTIFY_ITEMS_STRETCH,
+	JUSTIFY_ITEMS_CENTER		= CSS_JUSTIFY_ITEMS_CENTER,
+	JUSTIFY_ITEMS_START		= CSS_JUSTIFY_ITEMS_START,
+	JUSTIFY_ITEMS_END		= CSS_JUSTIFY_ITEMS_END,
+	JUSTIFY_ITEMS_FLEX_START	= CSS_JUSTIFY_ITEMS_FLEX_START,
+	JUSTIFY_ITEMS_FLEX_END		= CSS_JUSTIFY_ITEMS_FLEX_END
+};
+
+enum op_pointer_events {
+	POINTER_EVENTS_AUTO		= 0x0000,
+	POINTER_EVENTS_NONE		= 0x0001
+};
+
+/* Shared by mix-blend-mode and background-blend-mode. */
+enum op_blend_mode {
+	BLEND_MODE_NORMAL		= 0x0000,
+	BLEND_MODE_MULTIPLY		= 0x0001,
+	BLEND_MODE_SCREEN		= 0x0002,
+	BLEND_MODE_OVERLAY		= 0x0003,
+	BLEND_MODE_DARKEN		= 0x0004,
+	BLEND_MODE_LIGHTEN		= 0x0005,
+	BLEND_MODE_COLOR_DODGE		= 0x0006,
+	BLEND_MODE_COLOR_BURN		= 0x0007,
+	BLEND_MODE_HARD_LIGHT		= 0x0008,
+	BLEND_MODE_SOFT_LIGHT		= 0x0009,
+	BLEND_MODE_DIFFERENCE		= 0x000a,
+	BLEND_MODE_EXCLUSION		= 0x000b
+};
+
+/* CSS Backgrounds 3, section 5. SET carries one operand word: the interned
+ * shadow list's index. */
+enum op_box_shadow {
+	BOX_SHADOW_SET			= 0x0080,
+
+	BOX_SHADOW_NONE			= 0x0000
+};
+
+/* CSS Backgrounds 3, section 6. GRADIENT carries one operand word: the
+ * interned gradient's index. A url() source parses but stores nothing. */
+enum op_border_image {
+	BORDER_IMAGE_GRADIENT		= 0x0080,
+
+	BORDER_IMAGE_NONE		= 0x0000
+};
+
+enum op_aspect_ratio {
+	ASPECT_RATIO_SET		= 0x0080,
+
+	ASPECT_RATIO_AUTO		= 0x0000
+};
+
+/* CSS Text Decoration 3, section 2.2. Solid is the initial value, so it must
+ * be 0. */
+enum op_text_decoration_style {
+	TEXT_DECORATION_STYLE_SOLID	= 0x0000,
+	TEXT_DECORATION_STYLE_DOUBLE	= 0x0001,
+	TEXT_DECORATION_STYLE_DOTTED	= 0x0002,
+	TEXT_DECORATION_STYLE_DASHED	= 0x0003,
+	TEXT_DECORATION_STYLE_WAVY	= 0x0004
+};
+
+/* CSS Text Decoration 4, section 2.2. Two appended words when SET (length and
+ * unit), so important.c has to know about it. */
+enum op_text_decoration_thickness {
+	TEXT_DECORATION_THICKNESS_SET		= 0x0080,
+
+	TEXT_DECORATION_THICKNESS_AUTO		= 0x0000,
+	TEXT_DECORATION_THICKNESS_FROM_FONT	= 0x0001
+};
+
+/* CSS Text Decoration 3, section 2.3. One appended word when SET, so
+ * important.c has to know about it. */
+enum op_text_decoration_color {
+	TEXT_DECORATION_COLOR_TRANSPARENT	= COLOR_TRANSPARENT,
+	TEXT_DECORATION_COLOR_CURRENT_COLOR	= COLOR_CURRENT_COLOR,
+	TEXT_DECORATION_COLOR_SET		= COLOR_SET
+};
+
+/* CSS Animations 1. Every one of these is a list, so the bytecode is a count
+ * word followed by that many items, and important.c has to skip them:
+ *
+ *   animation-name             count, then 2 words per item (a tag saying
+ *                              whether the item is `none` or a name, and the
+ *                              name's string table index)
+ *   animation-direction        count, then 1 word per item (css_anim_direction)
+ *   animation-fill-mode        count, then 1 word per item (css_anim_fill_mode)
+ *   animation-play-state       count, then 1 word per item (css_anim_play_state)
+ *   animation-iteration-count  count, then 1 css_fixed per item, negative
+ *                              standing for `infinite`
+ */
+enum op_animation_name {
+	ANIMATION_NAME_NONE			= 0x0000,
+	ANIMATION_NAME_SET			= 0x0080
+};
+
+/** Per-item tag inside an animation-name list. */
+enum op_animation_name_item {
+	ANIMATION_NAME_ITEM_NONE		= 0x0000,
+	ANIMATION_NAME_ITEM_IDENT		= 0x0001
+};
+
+enum op_animation_direction {
+	ANIMATION_DIRECTION_SET			= 0x0080
+};
+
+enum op_animation_fill_mode {
+	ANIMATION_FILL_MODE_SET			= 0x0080
+};
+
+enum op_animation_iteration_count {
+	ANIMATION_ITERATION_COUNT_SET		= 0x0080
+};
+
+enum op_animation_play_state {
+	ANIMATION_PLAY_STATE_SET		= 0x0080
+};
+
+/* Added by hosttools/addprops.py. */
+
+enum op_text_align_last {
+	TEXT_ALIGN_LAST_AUTO                    = 0x0000,
+	TEXT_ALIGN_LAST_START                   = 0x0001,
+	TEXT_ALIGN_LAST_END                     = 0x0002,
+	TEXT_ALIGN_LAST_LEFT                    = 0x0003,
+	TEXT_ALIGN_LAST_RIGHT                   = 0x0004,
+	TEXT_ALIGN_LAST_CENTER                  = 0x0005,
+	TEXT_ALIGN_LAST_JUSTIFY                 = 0x0006,
+	TEXT_ALIGN_LAST_MATCH_PARENT            = 0x0007
+};
+
+enum op_word_break {
+	WORD_BREAK_NORMAL                       = 0x0000,
+	WORD_BREAK_KEEP_ALL                     = 0x0001,
+	WORD_BREAK_BREAK_ALL                    = 0x0002,
+	WORD_BREAK_BREAK_WORD                   = 0x0003,
+	WORD_BREAK_MANUAL                       = 0x0004,
+	WORD_BREAK_AUTO_PHRASE                  = 0x0005
+};
+
+enum op_line_break {
+	LINE_BREAK_AUTO                         = 0x0000,
+	LINE_BREAK_LOOSE                        = 0x0001,
+	LINE_BREAK_NORMAL                       = 0x0002,
+	LINE_BREAK_STRICT                       = 0x0003,
+	LINE_BREAK_ANYWHERE                     = 0x0004
+};
+
+enum op_hyphens {
+	HYPHENS_NONE                            = 0x0000,
+	HYPHENS_MANUAL                          = 0x0001,
+	HYPHENS_AUTO                            = 0x0002
+};
+
+enum op_text_wrap_mode {
+	TEXT_WRAP_MODE_WRAP                     = 0x0000,
+	TEXT_WRAP_MODE_NOWRAP                   = 0x0001
+};
+
+enum op_text_wrap_style {
+	TEXT_WRAP_STYLE_AUTO                    = 0x0000,
+	TEXT_WRAP_STYLE_BALANCE                 = 0x0001,
+	TEXT_WRAP_STYLE_STABLE                  = 0x0002,
+	TEXT_WRAP_STYLE_PRETTY                  = 0x0003
+};
+
+enum op_white_space_collapse {
+	WHITE_SPACE_COLLAPSE_COLLAPSE           = 0x0000,
+	WHITE_SPACE_COLLAPSE_DISCARD            = 0x0001,
+	WHITE_SPACE_COLLAPSE_PRESERVE           = 0x0002,
+	WHITE_SPACE_COLLAPSE_PRESERVE_BREAKS    = 0x0003,
+	WHITE_SPACE_COLLAPSE_PRESERVE_SPACES    = 0x0004,
+	WHITE_SPACE_COLLAPSE_BREAK_SPACES       = 0x0005
+};
+
+enum op_text_group_align {
+	TEXT_GROUP_ALIGN_NONE                   = 0x0000,
+	TEXT_GROUP_ALIGN_START                  = 0x0001,
+	TEXT_GROUP_ALIGN_END                    = 0x0002,
+	TEXT_GROUP_ALIGN_LEFT                   = 0x0003,
+	TEXT_GROUP_ALIGN_RIGHT                  = 0x0004,
+	TEXT_GROUP_ALIGN_CENTER                 = 0x0005
+};
+
+enum op_text_decoration_skip_ink {
+	TEXT_DECORATION_SKIP_INK_AUTO           = 0x0000,
+	TEXT_DECORATION_SKIP_INK_NONE           = 0x0001,
+	TEXT_DECORATION_SKIP_INK_ALL            = 0x0002
+};
+
+enum op_text_decoration_skip_box {
+	TEXT_DECORATION_SKIP_BOX_NONE           = 0x0000,
+	TEXT_DECORATION_SKIP_BOX_ALL            = 0x0001
+};
+
+enum op_text_orientation {
+	TEXT_ORIENTATION_MIXED                  = 0x0000,
+	TEXT_ORIENTATION_UPRIGHT                = 0x0001,
+	TEXT_ORIENTATION_SIDEWAYS               = 0x0002
+};
+
+enum op_overflow_block {
+	OVERFLOW_BLOCK_VISIBLE                  = 0x0000,
+	OVERFLOW_BLOCK_HIDDEN                   = 0x0001,
+	OVERFLOW_BLOCK_CLIP                     = 0x0002,
+	OVERFLOW_BLOCK_SCROLL                   = 0x0003,
+	OVERFLOW_BLOCK_AUTO                     = 0x0004
+};
+
+enum op_overflow_inline {
+	OVERFLOW_INLINE_VISIBLE                 = 0x0000,
+	OVERFLOW_INLINE_HIDDEN                  = 0x0001,
+	OVERFLOW_INLINE_CLIP                    = 0x0002,
+	OVERFLOW_INLINE_SCROLL                  = 0x0003,
+	OVERFLOW_INLINE_AUTO                    = 0x0004
+};
+
+enum op_overflow_anchor {
+	OVERFLOW_ANCHOR_AUTO                    = 0x0000,
+	OVERFLOW_ANCHOR_NONE                    = 0x0001
+};
+
+enum op_overscroll_behavior_x {
+	OVERSCROLL_BEHAVIOR_X_AUTO              = 0x0000,
+	OVERSCROLL_BEHAVIOR_X_CONTAIN           = 0x0001,
+	OVERSCROLL_BEHAVIOR_X_NONE              = 0x0002
+};
+
+enum op_overscroll_behavior_y {
+	OVERSCROLL_BEHAVIOR_Y_AUTO              = 0x0000,
+	OVERSCROLL_BEHAVIOR_Y_CONTAIN           = 0x0001,
+	OVERSCROLL_BEHAVIOR_Y_NONE              = 0x0002
+};
+
+enum op_overscroll_behavior_inline {
+	OVERSCROLL_BEHAVIOR_INLINE_AUTO         = 0x0000,
+	OVERSCROLL_BEHAVIOR_INLINE_CONTAIN      = 0x0001,
+	OVERSCROLL_BEHAVIOR_INLINE_NONE         = 0x0002
+};
+
+enum op_overscroll_behavior_block {
+	OVERSCROLL_BEHAVIOR_BLOCK_AUTO          = 0x0000,
+	OVERSCROLL_BEHAVIOR_BLOCK_CONTAIN       = 0x0001,
+	OVERSCROLL_BEHAVIOR_BLOCK_NONE          = 0x0002
+};
+
+enum op_scrollbar_width {
+	SCROLLBAR_WIDTH_AUTO                    = 0x0000,
+	SCROLLBAR_WIDTH_THIN                    = 0x0001,
+	SCROLLBAR_WIDTH_NONE                    = 0x0002
+};
+
+enum op_scroll_snap_stop {
+	SCROLL_SNAP_STOP_NORMAL                 = 0x0000,
+	SCROLL_SNAP_STOP_ALWAYS                 = 0x0001
+};
+
+enum op_isolation {
+	ISOLATION_AUTO                          = 0x0000,
+	ISOLATION_ISOLATE                       = 0x0001
+};
+
+enum op_transform_box {
+	TRANSFORM_BOX_CONTENT_BOX               = 0x0000,
+	TRANSFORM_BOX_BORDER_BOX                = 0x0001,
+	TRANSFORM_BOX_FILL_BOX                  = 0x0002,
+	TRANSFORM_BOX_STROKE_BOX                = 0x0003,
+	TRANSFORM_BOX_VIEW_BOX                  = 0x0004
+};
+
+enum op_transform_style {
+	TRANSFORM_STYLE_FLAT                    = 0x0000,
+	TRANSFORM_STYLE_PRESERVE_3D             = 0x0001
+};
+
+enum op_backface_visibility {
+	BACKFACE_VISIBILITY_VISIBLE             = 0x0000,
+	BACKFACE_VISIBILITY_HIDDEN              = 0x0001
+};
+
+enum op_box_decoration_break {
+	BOX_DECORATION_BREAK_SLICE              = 0x0000,
+	BOX_DECORATION_BREAK_CLONE              = 0x0001
+};
+
+enum op_background_origin {
+	BACKGROUND_ORIGIN_BORDER_BOX            = 0x0000,
+	BACKGROUND_ORIGIN_PADDING_BOX           = 0x0001,
+	BACKGROUND_ORIGIN_CONTENT_BOX           = 0x0002
+};
+
+enum op_font_kerning {
+	FONT_KERNING_AUTO                       = 0x0000,
+	FONT_KERNING_NORMAL                     = 0x0001,
+	FONT_KERNING_NONE                       = 0x0002
+};
+
+enum op_font_variant_caps {
+	FONT_VARIANT_CAPS_NORMAL                = 0x0000,
+	FONT_VARIANT_CAPS_SMALL_CAPS            = 0x0001,
+	FONT_VARIANT_CAPS_ALL_SMALL_CAPS        = 0x0002,
+	FONT_VARIANT_CAPS_PETITE_CAPS           = 0x0003,
+	FONT_VARIANT_CAPS_ALL_PETITE_CAPS       = 0x0004,
+	FONT_VARIANT_CAPS_TITLING_CAPS          = 0x0005,
+	FONT_VARIANT_CAPS_UNICASE               = 0x0006
+};
+
+enum op_font_variant_position {
+	FONT_VARIANT_POSITION_NORMAL            = 0x0000,
+	FONT_VARIANT_POSITION_SUB               = 0x0001,
+	FONT_VARIANT_POSITION_SUPER             = 0x0002
+};
+
+enum op_font_variant_emoji {
+	FONT_VARIANT_EMOJI_NORMAL               = 0x0000,
+	FONT_VARIANT_EMOJI_TEXT                 = 0x0001,
+	FONT_VARIANT_EMOJI_EMOJI                = 0x0002,
+	FONT_VARIANT_EMOJI_UNICODE              = 0x0003
+};
+
+enum op_font_optical_sizing {
+	FONT_OPTICAL_SIZING_AUTO                = 0x0000,
+	FONT_OPTICAL_SIZING_NONE                = 0x0001
+};
+
+enum op_font_synthesis_weight {
+	FONT_SYNTHESIS_WEIGHT_AUTO              = 0x0000,
+	FONT_SYNTHESIS_WEIGHT_NONE              = 0x0001
+};
+
+enum op_font_synthesis_style {
+	FONT_SYNTHESIS_STYLE_AUTO               = 0x0000,
+	FONT_SYNTHESIS_STYLE_NONE               = 0x0001,
+	FONT_SYNTHESIS_STYLE_OBLIQUE_ONLY       = 0x0002
+};
+
+enum op_font_synthesis_small_caps {
+	FONT_SYNTHESIS_SMALL_CAPS_AUTO          = 0x0000,
+	FONT_SYNTHESIS_SMALL_CAPS_NONE          = 0x0001
+};
+
+enum op_font_stretch {
+	FONT_STRETCH_NORMAL                     = 0x0000,
+	FONT_STRETCH_ULTRA_CONDENSED            = 0x0001,
+	FONT_STRETCH_EXTRA_CONDENSED            = 0x0002,
+	FONT_STRETCH_CONDENSED                  = 0x0003,
+	FONT_STRETCH_SEMI_CONDENSED             = 0x0004,
+	FONT_STRETCH_SEMI_EXPANDED              = 0x0005,
+	FONT_STRETCH_EXPANDED                   = 0x0006,
+	FONT_STRETCH_EXTRA_EXPANDED             = 0x0007,
+	FONT_STRETCH_ULTRA_EXPANDED             = 0x0008
+};
+
+enum op_print_color_adjust {
+	PRINT_COLOR_ADJUST_ECONOMY              = 0x0000,
+	PRINT_COLOR_ADJUST_EXACT                = 0x0001
+};
+
+enum op_forced_color_adjust {
+	FORCED_COLOR_ADJUST_AUTO                = 0x0000,
+	FORCED_COLOR_ADJUST_NONE                = 0x0001,
+	FORCED_COLOR_ADJUST_PRESERVE_PARENT_COLOR= 0x0002
+};
+
+enum op_mask_type {
+	MASK_TYPE_LUMINANCE                     = 0x0000,
+	MASK_TYPE_ALPHA                         = 0x0001
+};
+
+enum op_clip_rule {
+	CLIP_RULE_NONZERO                       = 0x0000,
+	CLIP_RULE_EVENODD                       = 0x0001
+};
+
+enum op_fill_rule {
+	FILL_RULE_NONZERO                       = 0x0000,
+	FILL_RULE_EVENODD                       = 0x0001
+};
+
+enum op_text_anchor {
+	TEXT_ANCHOR_START                       = 0x0000,
+	TEXT_ANCHOR_MIDDLE                      = 0x0001,
+	TEXT_ANCHOR_END                         = 0x0002
+};
+
+enum op_dominant_baseline {
+	DOMINANT_BASELINE_AUTO                  = 0x0000,
+	DOMINANT_BASELINE_TEXT_BOTTOM           = 0x0001,
+	DOMINANT_BASELINE_ALPHABETIC            = 0x0002,
+	DOMINANT_BASELINE_IDEOGRAPHIC           = 0x0003,
+	DOMINANT_BASELINE_MIDDLE                = 0x0004,
+	DOMINANT_BASELINE_CENTRAL               = 0x0005,
+	DOMINANT_BASELINE_MATHEMATICAL          = 0x0006,
+	DOMINANT_BASELINE_HANGING               = 0x0007,
+	DOMINANT_BASELINE_TEXT_TOP              = 0x0008
+};
+
+enum op_alignment_baseline {
+	ALIGNMENT_BASELINE_BASELINE             = 0x0000,
+	ALIGNMENT_BASELINE_TEXT_BOTTOM          = 0x0001,
+	ALIGNMENT_BASELINE_ALPHABETIC           = 0x0002,
+	ALIGNMENT_BASELINE_IDEOGRAPHIC          = 0x0003,
+	ALIGNMENT_BASELINE_MIDDLE               = 0x0004,
+	ALIGNMENT_BASELINE_CENTRAL              = 0x0005,
+	ALIGNMENT_BASELINE_MATHEMATICAL         = 0x0006,
+	ALIGNMENT_BASELINE_TEXT_TOP             = 0x0007
+};
+
+enum op_baseline_source {
+	BASELINE_SOURCE_AUTO                    = 0x0000,
+	BASELINE_SOURCE_FIRST                   = 0x0001,
+	BASELINE_SOURCE_LAST                    = 0x0002
+};
+
+enum op_text_box_trim {
+	TEXT_BOX_TRIM_NONE                      = 0x0000,
+	TEXT_BOX_TRIM_TRIM_START                = 0x0001,
+	TEXT_BOX_TRIM_TRIM_END                  = 0x0002,
+	TEXT_BOX_TRIM_TRIM_BOTH                 = 0x0003
+};
+
+enum op_user_select {
+	USER_SELECT_AUTO                        = 0x0000,
+	USER_SELECT_TEXT                        = 0x0001,
+	USER_SELECT_NONE                        = 0x0002,
+	USER_SELECT_CONTAIN                     = 0x0003,
+	USER_SELECT_ALL                         = 0x0004
+};
+
+enum op_resize {
+	RESIZE_NONE                             = 0x0000,
+	RESIZE_BOTH                             = 0x0001,
+	RESIZE_HORIZONTAL                       = 0x0002,
+	RESIZE_VERTICAL                         = 0x0003,
+	RESIZE_BLOCK                            = 0x0004,
+	RESIZE_INLINE                           = 0x0005
+};
+
+enum op_caret_shape {
+	CARET_SHAPE_AUTO                        = 0x0000,
+	CARET_SHAPE_BAR                         = 0x0001,
+	CARET_SHAPE_BLOCK                       = 0x0002,
+	CARET_SHAPE_UNDERSCORE                  = 0x0003
+};
+
+enum op_field_sizing {
+	FIELD_SIZING_FIXED                      = 0x0000,
+	FIELD_SIZING_CONTENT                    = 0x0001
+};
+
+enum op_input_security {
+	INPUT_SECURITY_AUTO                     = 0x0000,
+	INPUT_SECURITY_NONE                     = 0x0001
+};
+
+enum op_appearance {
+	APPEARANCE_NONE                         = 0x0000,
+	APPEARANCE_AUTO                         = 0x0001,
+	APPEARANCE_BASE                         = 0x0002,
+	APPEARANCE_TEXTFIELD                    = 0x0003,
+	APPEARANCE_MENULIST_BUTTON              = 0x0004,
+	APPEARANCE_SEARCHFIELD                  = 0x0005,
+	APPEARANCE_TEXTAREA                     = 0x0006,
+	APPEARANCE_PUSH_BUTTON                  = 0x0007,
+	APPEARANCE_SLIDER_HORIZONTAL            = 0x0008,
+	APPEARANCE_CHECKBOX                     = 0x0009,
+	APPEARANCE_RADIO                        = 0x000a,
+	APPEARANCE_SQUARE_BUTTON                = 0x000b,
+	APPEARANCE_MENULIST                     = 0x000c,
+	APPEARANCE_LISTBOX                      = 0x000d,
+	APPEARANCE_METER                        = 0x000e,
+	APPEARANCE_PROGRESS_BAR                 = 0x000f,
+	APPEARANCE_BUTTON                       = 0x0010
+};
+
+enum op_image_rendering {
+	IMAGE_RENDERING_AUTO                    = 0x0000,
+	IMAGE_RENDERING_SMOOTH                  = 0x0001,
+	IMAGE_RENDERING_HIGH_QUALITY            = 0x0002,
+	IMAGE_RENDERING_CRISP_EDGES             = 0x0003,
+	IMAGE_RENDERING_PIXELATED               = 0x0004
+};
+
+enum op_ruby_align {
+	RUBY_ALIGN_START                        = 0x0000,
+	RUBY_ALIGN_CENTER                       = 0x0001,
+	RUBY_ALIGN_SPACE_BETWEEN                = 0x0002,
+	RUBY_ALIGN_SPACE_AROUND                 = 0x0003
+};
+
+enum op_ruby_overhang {
+	RUBY_OVERHANG_AUTO                      = 0x0000,
+	RUBY_OVERHANG_NONE                      = 0x0001
+};
+
+enum op_ruby_merge {
+	RUBY_MERGE_SEPARATE                     = 0x0000,
+	RUBY_MERGE_COLLAPSE                     = 0x0001,
+	RUBY_MERGE_AUTO                         = 0x0002
+};
+
+enum op_marker_side {
+	MARKER_SIDE_MATCH_SELF                  = 0x0000,
+	MARKER_SIDE_MATCH_PARENT                = 0x0001
+};
+
+enum op_math_style {
+	MATH_STYLE_NORMAL                       = 0x0000,
+	MATH_STYLE_COMPACT                      = 0x0001
+};
+
+enum op_math_shift {
+	MATH_SHIFT_NORMAL                       = 0x0000,
+	MATH_SHIFT_COMPACT                      = 0x0001
+};
+
+/* CSS Scroll Snap 1 (parse/properties/scroll.c). */
+enum op_scroll_margin {
+	SCROLL_MARGIN_SET			= 0x0080
+};
+
+enum op_scroll_padding {
+	SCROLL_PADDING_AUTO			= 0x0000,
+	SCROLL_PADDING_SET			= 0x0080
+};
+
+/* CSS Masking 1 (parse/properties/mask.c). Every mask longhand is a list:
+ * the OPV carries MASK_LIST_SET, then the item count and the items. */
+enum op_mask_list {
+	MASK_LIST_SET				= 0x0080
+};
+
+enum op_mask_mode {
+	MASK_MODE_MATCH_SOURCE			= 0x0000,
+	MASK_MODE_ALPHA				= 0x0001,
+	MASK_MODE_LUMINANCE			= 0x0002
+};
+
+enum op_mask_composite {
+	MASK_COMPOSITE_ADD			= 0x0000,
+	MASK_COMPOSITE_SUBTRACT			= 0x0001,
+	MASK_COMPOSITE_INTERSECT		= 0x0002,
+	MASK_COMPOSITE_EXCLUDE			= 0x0003
+};
+
+/* <geometry-box> for mask-clip, mask-origin and clip-path; NONE marks
+ * "not given" in a clip-path declaration. */
+enum op_mask_box {
+	MASK_BOX_CONTENT			= 0x0000,
+	MASK_BOX_PADDING			= 0x0001,
+	MASK_BOX_BORDER				= 0x0002,
+	MASK_BOX_MARGIN				= 0x0003,
+	MASK_BOX_FILL				= 0x0004,
+	MASK_BOX_STROKE				= 0x0005,
+	MASK_BOX_VIEW				= 0x0006,
+	MASK_BOX_NO_CLIP			= 0x0007,
+	MASK_BOX_NONE				= 0x00ff
+};
+
+/* clip-path: the value names the shape; a <geometry-box> word follows
+ * every non-NONE, non-URI value, then the shape's own words. */
+enum op_clip_path {
+	CLIP_PATH_NONE				= 0x0000,
+	CLIP_PATH_URI				= 0x0080,
+	CLIP_PATH_INSET				= 0x0081,
+	CLIP_PATH_CIRCLE			= 0x0082,
+	CLIP_PATH_ELLIPSE			= 0x0083,
+	CLIP_PATH_POLYGON			= 0x0084,
+	CLIP_PATH_PATH				= 0x0085,
+	CLIP_PATH_BOX				= 0x0086
+};
+
+enum op_clip_radius {
+	CLIP_RADIUS_CLOSEST_SIDE		= 0x0000,
+	CLIP_RADIUS_FARTHEST_SIDE		= 0x0001,
+	CLIP_RADIUS_LENGTH			= 0x0002
+};
+
+enum op_clip_fill {
+	CLIP_FILL_NONZERO			= 0x0000,
+	CLIP_FILL_EVENODD			= 0x0001
+};
+
+/* CSS Fonts 3/4 (parse/properties/fonts.c). The three keyword-set
+ * longhands (ligatures, numeric, east-asian) carry their bits in the OPV
+ * value as css_font_variant_*_e; no words follow. */
+enum op_font_size_adjust {
+	FONT_SIZE_ADJUST_NONE			= 0x0000,
+	/* SET | [FROM_FONT] | metric (0..4); a number word follows unless
+	 * FROM_FONT. */
+	FONT_SIZE_ADJUST_FROM_FONT		= 0x0040,
+	FONT_SIZE_ADJUST_SET			= 0x0080
+};
+
+enum op_font_variant_alternates {
+	FONT_VARIANT_ALTERNATES_NORMAL		= 0x0000,
+	/* flags, n, then n x (kind, count, count string indices) */
+	FONT_VARIANT_ALTERNATES_SET		= 0x0080
+};
+
+/* font-feature-settings and font-variation-settings: n, then n x (tag,
+ * value) -- the value an integer or a css_fixed respectively. */
+enum op_font_settings {
+	FONT_SETTINGS_NORMAL			= 0x0000,
+	FONT_SETTINGS_SET			= 0x0080
+};
+
+enum op_font_language_override {
+	FONT_LANGUAGE_OVERRIDE_NORMAL		= 0x0000,
+	FONT_LANGUAGE_OVERRIDE_SET		= 0x0080	/* string index */
+};
+
+enum op_font_palette {
+	FONT_PALETTE_NORMAL			= 0x0000,
+	FONT_PALETTE_LIGHT			= 0x0001,
+	FONT_PALETTE_DARK			= 0x0002,
+	FONT_PALETTE_SET			= 0x0080	/* string index */
+};
+
+/* ---- addmisc.py: CSS UI 3/4, Text 3, Containment, Images 3, Backgrounds 3
+ * longhands, Transitions/Animations timing, Transforms 2 -------------------- */
+
+/* text-overflow: the value holds the start end in bits 0-2 and the end end
+ * in bits 3-5 (css_text_overflow_end_e); a string word follows each STRING
+ * end, and a length+unit pair follows each FADE_LENGTH end, start first. */
+enum op_text_overflow {
+	TEXT_OVERFLOW_CLIP			= 0x0000,
+	TEXT_OVERFLOW_ELLIPSIS			= 0x0001,
+	TEXT_OVERFLOW_STRING			= 0x0002,
+	TEXT_OVERFLOW_FADE			= 0x0003,
+	TEXT_OVERFLOW_FADE_LENGTH		= 0x0004,
+	TEXT_OVERFLOW_END_SHIFT			= 3,
+	TEXT_OVERFLOW_END_MASK			= 0x0007
+};
+
+enum op_outline_offset {
+	OUTLINE_OFFSET_SET			= 0x0000	/* length, unit */
+};
+
+enum op_caret_color {
+	CARET_COLOR_AUTO			= 0x0000,
+	CARET_COLOR_TRANSPARENT			= 0x0001,
+	CARET_COLOR_CURRENT_COLOR		= 0x0002,
+	CARET_COLOR_SET				= 0x0080	/* colour word */
+};
+
+/* will-change: AUTO, or SET followed by n, then n x (kind, string) where the
+ * string word is meaningful for IDENT kinds only. */
+enum op_will_change {
+	WILL_CHANGE_AUTO			= 0x0000,
+	WILL_CHANGE_SET				= 0x0080
+};
+enum op_will_change_item {
+	WILL_CHANGE_ITEM_SCROLL_POSITION	= 0x0000,
+	WILL_CHANGE_ITEM_CONTENTS		= 0x0001,
+	WILL_CHANGE_ITEM_IDENT			= 0x0002
+};
+
+/* contain: the value carries the css_contain_e bits; no words follow. */
+enum op_contain {
+	CONTAIN_NONE				= 0x0000
+};
+
+enum op_content_visibility {
+	CONTENT_VISIBILITY_VISIBLE		= 0x0000,
+	CONTENT_VISIBILITY_AUTO			= 0x0001,
+	CONTENT_VISIBILITY_HIDDEN		= 0x0002
+};
+
+enum op_tab_size {
+	TAB_SIZE_NUMBER				= 0x0000,	/* number word */
+	TAB_SIZE_LENGTH				= 0x0001	/* length, unit */
+};
+
+enum op_image_orientation {
+	IMAGE_ORIENTATION_FROM_IMAGE		= 0x0000,
+	IMAGE_ORIENTATION_NONE			= 0x0001,
+	IMAGE_ORIENTATION_ANGLE			= 0x0002,	/* angle, unit */
+	IMAGE_ORIENTATION_ANGLE_FLIP		= 0x0003	/* angle, unit */
+};
+
+/* font-style: the generated three, plus oblique with an angle. */
+enum op_font_style_angle {
+	FONT_STYLE_OBLIQUE_ANGLE		= 0x0003	/* angle, unit */
+};
+
+enum op_counter_set {
+	COUNTER_SET_NAMED			= 0x0080,
+	COUNTER_SET_NONE			= 0x0000
+};
+
+/* border-image-source: NONE; URI (string word); GRADIENT (gradient index). */
+enum op_border_image_source {
+	BORDER_IMAGE_SOURCE_NONE		= 0x0000,
+	BORDER_IMAGE_SOURCE_URI			= 0x0080,
+	BORDER_IMAGE_SOURCE_GRADIENT		= 0x0081
+};
+/* border-image-slice: bit 0x40 = fill; then four (value, kind) pairs where
+ * kind is 0 for a number and 1 for a percentage. */
+enum op_border_image_slice {
+	BORDER_IMAGE_SLICE_SET			= 0x0080,
+	BORDER_IMAGE_SLICE_FILL			= 0x0040
+};
+/* border-image-width / -outset: four (kind, value, unit) triples; kind is
+ * css_border_image_width_kind_e (auto carries a 0 value). */
+enum op_border_image_width {
+	BORDER_IMAGE_WIDTH_SET			= 0x0080
+};
+enum op_border_image_outset {
+	BORDER_IMAGE_OUTSET_SET			= 0x0080
+};
+/* border-image-repeat: horizontal in bits 0-1, vertical in bits 2-3
+ * (css_border_image_repeat_e). */
+enum op_border_image_repeat {
+	BORDER_IMAGE_REPEAT_SET			= 0x0000
+};
+
+/* transition-property: NONE, ALL, or SET followed by n and n string words.
+ * `all` inside a list is the string "all"; the cascade keeps it as such. */
+enum op_transition_property {
+	TRANSITION_PROPERTY_NONE		= 0x0000,
+	TRANSITION_PROPERTY_ALL			= 0x0001,
+	TRANSITION_PROPERTY_SET			= 0x0080
+};
+/* The timing-function lists (transition- and animation-): n, then per
+ * item a css_timing_function_type_e word, followed by four css_fixed for
+ * CUBIC_BEZIER or (count, css_step_position_e) for STEPS. */
+enum op_timing_function {
+	TIMING_FUNCTION_SET			= 0x0080
+};
+/* The time lists (transition-delay, animation-duration, animation-delay):
+ * n, then n milliseconds as css_fixed. */
+enum op_time_list {
+	TIME_LIST_SET				= 0x0080
+};
+
+/* translate: NONE, or SET then three (length, unit) pairs, z included. */
+enum op_translate {
+	TRANSLATE_NONE				= 0x0000,
+	TRANSLATE_SET				= 0x0080
+};
+/* scale: NONE, or SET then three numbers. */
+enum op_scale {
+	SCALE_NONE				= 0x0000,
+	SCALE_SET				= 0x0080
+};
+/* rotate: NONE, or SET then axis x, y, z (numbers) and the angle + unit. */
+enum op_rotate {
+	ROTATE_NONE				= 0x0000,
+	ROTATE_SET				= 0x0080
+};
+enum op_perspective {
+	PERSPECTIVE_NONE			= 0x0000,
+	PERSPECTIVE_SET				= 0x0080	/* length, unit */
+};
+/* perspective-origin uses the background-position encoding. */
+
+/* ---- addbatch3.py ------------------------------------------------------ */
+
+/* text-underline-position: AUTO, or the bits of css_text_underline_position_e
+ * (under, left, right, from-font) in the value. */
+enum op_text_underline_position {
+	TEXT_UNDERLINE_POSITION_AUTO		= 0x0000,
+	TEXT_UNDERLINE_POSITION_UNDER		= 0x0001,
+	TEXT_UNDERLINE_POSITION_LEFT		= 0x0002,
+	TEXT_UNDERLINE_POSITION_RIGHT		= 0x0004,
+	TEXT_UNDERLINE_POSITION_FROM_FONT	= 0x0008
+};
+
+/* text-emphasis-style: NONE; KEYWORD | fill << 1 | shape << 2 (shape 0 when
+ * only filled/open was written); STRING followed by one string word. */
+enum op_text_emphasis_style {
+	TEXT_EMPHASIS_STYLE_NONE		= 0x0000,
+	TEXT_EMPHASIS_STYLE_KEYWORD		= 0x0001,
+	TEXT_EMPHASIS_STYLE_STRING		= 0x0040
+};
+#define TEXT_EMPHASIS_STYLE_FILL_SHIFT	1
+#define TEXT_EMPHASIS_STYLE_SHAPE_SHIFT	2
+#define TEXT_EMPHASIS_STYLE_SHAPE_MASK	0x7
+
+enum op_text_emphasis_color {
+	TEXT_EMPHASIS_COLOR_CURRENT_COLOR	= 0x0000,
+	TEXT_EMPHASIS_COLOR_TRANSPARENT		= 0x0001,
+	TEXT_EMPHASIS_COLOR_SET			= 0x0080	/* colour word */
+};
+
+/* text-emphasis-position: bits; over right (the initial value) is 0. */
+enum op_text_emphasis_position {
+	TEXT_EMPHASIS_POSITION_UNDER		= 0x0001,
+	TEXT_EMPHASIS_POSITION_LEFT		= 0x0002
+};
+
+/* touch-action: AUTO, NONE, or the bits of css_touch_action_e. */
+enum op_touch_action {
+	TOUCH_ACTION_AUTO			= 0x0000,
+	TOUCH_ACTION_NONE			= 0x0001,
+	TOUCH_ACTION_PAN_X			= 0x0002,
+	TOUCH_ACTION_PAN_LEFT			= 0x0004,
+	TOUCH_ACTION_PAN_RIGHT			= 0x0008,
+	TOUCH_ACTION_PAN_Y			= 0x0010,
+	TOUCH_ACTION_PAN_UP			= 0x0020,
+	TOUCH_ACTION_PAN_DOWN			= 0x0040,
+	TOUCH_ACTION_PINCH_ZOOM			= 0x0080,
+	TOUCH_ACTION_MANIPULATION		= 0x0100
+};
+
+/* color-scheme: NORMAL, or SET | bits, then a count n and n string words for
+ * the custom idents (in source order, light/dark excluded). */
+enum op_color_scheme {
+	COLOR_SCHEME_NORMAL			= 0x0000,
+	COLOR_SCHEME_LIGHT			= 0x0001,
+	COLOR_SCHEME_DARK			= 0x0002,
+	COLOR_SCHEME_ONLY			= 0x0004,
+	COLOR_SCHEME_SET			= 0x0080
+};
+
+/* scrollbar-color: AUTO, or SET then thumb and track, each as a colour type
+ * word (TEXT_EMPHASIS_COLOR_* numbering) followed by a colour word. */
+enum op_scrollbar_color {
+	SCROLLBAR_COLOR_AUTO			= 0x0000,
+	SCROLLBAR_COLOR_SET			= 0x0080
+};
+
+/* Added by hosttools/addprops.py. */
+
+enum op_text_justify {
+	TEXT_JUSTIFY_AUTO                       = 0x0000,
+	TEXT_JUSTIFY_INTER_WORD                 = 0x0001,
+	TEXT_JUSTIFY_INTER_CHARACTER            = 0x0002,
+	TEXT_JUSTIFY_NONE                       = 0x0003,
+	TEXT_JUSTIFY_DISTRIBUTE                 = 0x0004
 };
 
 #endif

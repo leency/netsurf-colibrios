@@ -38,8 +38,27 @@ nserror image_init(void);
  * provided for image content handlers redraw callback.
  */
 bool image_bitmap_plot(struct bitmap *bitmap,
-		       struct content_redraw_data *data, 
+		       struct content_redraw_data *data,
 		       const struct rect *clip,
+		       const struct redraw_context *ctx);
+
+/** Paint a "this format is not being shown" panel.
+ *
+ * The quiet tinted slab a poster-less <video> gets, reused for the image
+ * formats the user has switched off (SVG, WebP). The badge -- a play
+ * triangle -- is only wanted for video; the others carry the label alone.
+ *
+ * \param label       one-line caption, drawn centred when it fits
+ * \param play_badge  draw the round play badge above the caption
+ * \param x           left of the box, device pixels
+ * \param y           top of the box, device pixels
+ * \param width       box width, device pixels
+ * \param height      box height, device pixels
+ * \param ctx         redraw context
+ * \return true on success, false to abort the redraw
+ */
+bool image_plot_holder(const char *label, bool play_badge,
+		       int x, int y, int width, int height,
 		       const struct redraw_context *ctx);
 
 #endif

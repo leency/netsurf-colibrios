@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>bisect header</title>
+<style>
+*,:after,:before{box-sizing:border-box}
+body{margin:8px;font-family:sans-serif}
+img{vertical-align:middle;border-style:none}
+img{max-width:100%}
+
+/* J: menu grid conversion only, minimal children */
+.j.menu{display:grid;grid-auto-flow:column;place-items:center}
+.j .lg{flex:1 1;display:flex;align-items:center}
+.j .ct{width:100%}
+
+/* K: + max-width/margin/padding/align-content on menu */
+.k.menu{height:100%;width:100%;max-width:1000px;padding:0 0 0 1rem;margin:0 auto;align-content:space-evenly;display:grid;grid-auto-flow:column;place-items:center}
+.k.menu{align-items:center;justify-content:space-between}
+.k .lg{width:400px;height:60px;justify-self:left;padding:0}
+.k .lg{flex:1 1;display:flex;align-items:center;justify-content:flex-start;padding:0;width:auto}
+.k .lg a{width:100%;height:100%;display:flex;align-items:center}
+.k .lg a{margin:auto;padding:0;text-align:center}
+.k .lg .logo{max-width:200px;margin-right:.75rem}
+.k .ct{display:grid;grid-auto-columns:minmax(min-content,auto);grid-auto-flow:column;grid-gap:0;place-items:center;width:100%;height:100%;align-items:center;align-content:center}
+.k .ct{margin-left:auto}
+</style></head>
+<body>
+<p>J: converted grid, minimal</p>
+<nav class="j menu" style="background:#eef">
+<div class="lg"><a href="/"><img src="cprlogo.svg" width="300" height="47" style="max-width:200px" alt="LOGO-J"></a></div>
+<div class="ct"><span>NAV-J</span></div>
+</nav>
+<p>K: full menu rules</p>
+<nav class="k menu" style="background:#efe">
+<div class="lg"><a href="/"><img src="cprlogo.svg" width="300" height="47" class="logo" alt="LOGO-K"></a></div>
+<div class="ct"><span>NAV-K</span></div>
+</nav>
+<p>end2</p>
+</body></html>

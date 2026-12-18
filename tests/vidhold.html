@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<meta name="ns-sweep" content="visual">
+<!-- Two regressions from cnn.com 2026-08-09:
+     1. full-bleed band (width:100vw; margin:0 -50vw; left:50%; right:50%)
+        must span the page exactly: no 1px seam at the right edge.
+        The .pad wrapper gives the band an odd-width containing block so the
+        50% halves are fractional, which is what exposed the flooring.
+     2. <video> with no poster and no fallback draws the placeholder.
+        F8 boxdump: .bleed must be at x=0 w=viewport; VIDEO box w320 h180. -->
+<html>
+<head>
+<style>
+  body { margin: 0; }
+  .pad { padding: 0 32px; }
+  .bleed {
+    position: relative;
+    width: 100vw;
+    left: 50%;
+    right: 50%;
+    margin-left: -50vw;
+    margin-right: -50vw;
+    background: #0c0c0c;
+    color: #fff;
+    padding: 24px 0;
+  }
+  .bleed h2 { margin: 0 32px; }
+  video { width: 320px; height: 180px; }
+</style>
+</head>
+<body>
+<div class="pad">
+  <p>Content above the band.</p>
+  <div class="bleed"><h2>More from TEST</h2></div>
+  <p>A poster-less video with only a source child:</p>
+  <video loop muted autoplay>
+    <source src="nonexistent.mp4" type="video/mp4">
+  </video>
+  <p>A small one (badge only, no caption):</p>
+  <video loop muted autoplay style="width:120px;height:68px">
+    <source src="nonexistent.mp4" type="video/mp4">
+  </video>
+  <p>One WITH real fallback (must show the link, not the placeholder):</p>
+  <video loop muted autoplay>
+    <source src="nonexistent.mp4" type="video/mp4">
+    <a href="nonexistent.mp4">Download the clip</a>
+  </video>
+</div>
+</body>
+</html>

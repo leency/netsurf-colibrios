@@ -124,13 +124,17 @@ copy_symbol(char *buf, const size_t buflen, size_t pos, const symbol_t symbol)
  * \param alen The number of values in \a alen
  * \param symtab The symbol table
  * \param symtablen The number of symbols in \a symtab
+ * \param with_suffix Whether to append the style's suffix. List markers take
+ *                    it ("1." for decimal); the counter() function does not
+ *                    (CSS 2.1 12.2), so `counter(n, decimal)` is "1".
  * \return The number of bytes needed in the output buffer whichmay be
  *         larger than \a buflen but the buffer will not be overrun
  */
 static size_t
 nval_to_symbols(struct numeric *nval,
 		const struct list_counter_style *cstyle,
-		char *buf, const size_t buflen)
+		char *buf, const size_t buflen,
+		bool with_suffix)
 {
 	size_t oidx = 0;
 	size_t aidx; /* numeral index */
@@ -171,10 +175,12 @@ nval_to_symbols(struct numeric *nval,
 	}
 
 	/* suffix */
-	if (cstyle->suffix != NULL) {
-		suffix = cstyle->suffix;
+	if (with_suffix) {
+		if (cstyle->suffix != NULL) {
+			suffix = cstyle->suffix;
+		}
+		oidx += copy_string(buf, buflen, oidx, suffix);
 	}
-	oidx += copy_string(buf, buflen, oidx, suffix);
 
 	return oidx;
 }
@@ -1080,9 +1086,9 @@ static const struct list_counter_style lcs_korean_hanja_formal = {
 
 
 static const struct list_counter_style *
-counter_style_from_computed_style(const css_computed_style *style)
+counter_style_from_type(uint8_t list_style_type)
 {
-	switch (get_list_style_type(style)) {
+	switch (list_style_type) {
 	case CSS_LIST_STYLE_TYPE_DISC:
 		return &lcs_disc;
 	case CSS_LIST_STYLE_TYPE_CIRCLE:
@@ -1188,16 +1194,27 @@ counter_style_from_computed_style(const css_computed_style *style)
 }
 
 
-/* exported interface defined in select.h */
-css_error css_computed_format_list_style(
-		const css_computed_style *style,
+/**
+ * Format a value with an already resolved counter style.
+ *
+ * \param cstyle       Counter style to use, may be NULL (list-style-type:none)
+ * \param value        Value to format
+ * \param with_suffix  Whether the style's suffix is part of the result
+ * \param buffer       Buffer to receive the formatted result
+ * \param buffer_length Length of \a buffer
+ * \param format_length Updated to the complete length of the result, which may
+ *                      exceed \a buffer_length
+ * \return CSS_OK on success
+ */
+static css_error format_with_counter_style(
+		const struct list_counter_style *cstyle,
 		int value,
+		bool with_suffix,
 		char *buffer,
 		size_t buffer_length,
 		size_t *format_length)
 {
 	css_error res = CSS_INVALID;
-	const struct list_counter_style *cstyle;
 	uint8_t aval[20];
 	struct numeric nval = {
 		.val = aval,
@@ -1207,7 +1224,6 @@ css_error css_computed_format_list_style(
 	};
 
 
-	cstyle = counter_style_from_computed_style(style);
 	while (cstyle != NULL) {
 		res = cstyle->system(value, cstyle, &nval);
 
@@ -1217,7 +1233,8 @@ css_error css_computed_format_list_style(
 			*format_length = nval_to_symbols(&nval,
 							 cstyle,
 							 buffer,
-							 buffer_length);
+							 buffer_length,
+							 with_suffix);
 			break;
 		}
 
@@ -1226,4 +1243,42 @@ css_error css_computed_format_list_style(
 	}
 
 	return res;
+}
+
+
+/* exported interface defined in libcss/computed.h */
+css_error css_computed_format_list_style(
+		const css_computed_style *style,
+		int value,
+		char *buffer,
+		size_t buffer_length,
+		size_t *format_length)
+{
+	return format_with_counter_style(
+			counter_style_from_type(get_list_style_type(style)),
+			value, true, buffer, buffer_length, format_length);
+}
+
+
+/* exported interface defined in libcss/computed.h */
+css_error css_format_counter_style(
+		uint8_t list_style_type,
+		int value,
+		char *buffer,
+		size_t buffer_length,
+		size_t *format_length)
+{
+	const struct list_counter_style *cstyle;
+
+	cstyle = counter_style_from_type(list_style_type);
+	if (cstyle == NULL) {
+		/* list-style-type: none formats as the empty string rather
+		 * than failing: `counter(n, none)` is legal and contributes
+		 * nothing. */
+		*format_length = 0;
+		return CSS_OK;
+	}
+
+	return format_with_counter_style(cstyle, value, false,
+			buffer, buffer_length, format_length);
 }

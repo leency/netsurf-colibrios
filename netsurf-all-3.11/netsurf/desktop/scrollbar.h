@@ -29,6 +29,8 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#include "netsurf/types.h"
+
 #define SCROLLBAR_WIDTH 16
 
 /* Region dependent values for scrollbar_scroll function */
@@ -160,6 +162,19 @@ bool scrollbar_scroll(struct scrollbar *s, int change);
  * \return current scroll offset
  */
 int scrollbar_get_offset(struct scrollbar *s);
+
+/**
+ * Set the colours a scrollbar is drawn in (CSS Scrollbars 1,
+ * `scrollbar-color`), or return it to the system colours.
+ *
+ * \param s       the scrollbar
+ * \param custom  true to draw in \a thumb and \a track, false for the
+ *                system colours
+ * \param thumb   colour of the thumb and the buttons
+ * \param track   colour of the track
+ */
+void scrollbar_set_colours(struct scrollbar *s, bool custom, colour thumb,
+		colour track);
 
 /**
  * Set the length of the scrollbar widget, the size of the visible area, and the

@@ -67,9 +67,13 @@ NETSURF_USE_VIDEO := NO
 # Valid options: YES, NO, AUTO
 NETSURF_USE_WEBP := AUTO
 
-# Enable NetSurf's use of duktape for javascript
+# Enable NetSurf's use of libavif for displaying AVIFs.
+# Valid options: YES, NO, AUTO
+NETSURF_USE_AVIF := AUTO
+
+# Use QuickJS for javascript (content/handlers/javascript/quickjs).
 # Valid options: YES, NO
-NETSURF_USE_DUKTAPE := YES
+NETSURF_USE_QUICKJS := NO
 
 # Enable NetSurf's use of libharu for PDF export and GTK printing support.
 # There is no auto-detection available for this, as it does not have a

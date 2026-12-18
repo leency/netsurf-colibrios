@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<title>a class write costs only what it actually changes</title>
+<style>
+/* Token-based selectors. Blind to spacing, order and repetition. */
+.box  { width: 180px; height: 34px; background: #cde; }
+.lit  { background: #8c8; }
+[class~="lit"] { border: 2px solid #060; }
+
+/*
+ * The selector this whole test exists for: a [class...] on the LEFT of a
+ * sibling combinator. One of these in apple.com's sheet put the bare name
+ * `class` into the feature set's sibling bucket, after which EVERY class
+ * change in the document was treated as able to move a later sibling's
+ * match -- which sends the re-box note up to the mutated element's parent.
+ *
+ * It must keep working (row 3 below), while a class change that cannot
+ * affect it must stop paying for it.
+ */
+[class*="eyebrow"] + .after-eyebrow { outline: 3px solid #c33; }
+
+/* A raw-text match, to keep the respacing question honest: this one CAN
+ * see a trailing space, and the engine must not assume otherwise. */
+[class$="tail"] { text-decoration: underline; }
+
+#out { font: 12px monospace; white-space: pre; }
+.row { margin: 3px 0; }
+</style>
+
+<div class="row"><div id="a" class="box lit">A</div></div>
+<div class="row"><div id="b" class="box">B</div></div>
+<div class="row">
+  <span id="eb" class="box">eyebrow carrier</span>
+  <span id="sib" class="after-eyebrow box">sibling</span>
+</div>
+<div class="row"><div id="t" class="box">T</div></div>
+
+<p id="out">running...</p>
+
+<script>
+/*
+ * Five rounds. The first two must be free (nothing in the document matches
+ * differently); the last three must actually restyle. The assertion is on
+ * the RESULT, not on timing -- a gate that is too eager shows up as a
+ * missing style, one that never fires shows up in the F12 dump as
+ * `class-inert=0`.
+ */
+var out = document.getElementById('out');
+var log = [], pass = true;
+
+function cs(el, prop) { return getComputedStyle(el)[prop]; }
+
+function check(what, ok) {
+	log.push((ok ? 'PASS ' : 'FAIL ') + what);
+	if (!ok) pass = false;
+}
+function same(what, el, prop, want) {
+	var got = cs(el, prop);
+	check(what + ' (' + prop + '=' + got + ')', got === want);
+}
+
+window.onload = function () {
+	var a = document.getElementById('a');
+	var b = document.getElementById('b');
+	var eb = document.getElementById('eb');
+	var sib = document.getElementById('sib');
+	var t = document.getElementById('t');
+	var i;
+
+	var litBg = cs(a, 'backgroundColor'), litBd = cs(a, 'borderTopWidth');
+	var plainBg = cs(b, 'backgroundColor'), plainBd = cs(b, 'borderTopWidth');
+	var noOutline = cs(sib, 'outlineStyle');
+
+	check('baseline: A lit, B plain, sibling un-outlined',
+	      litBg !== plainBg && noOutline === 'none');
+
+	/* 1. respacing: identical tokens, four spellings. Must be inert. */
+	for (i = 0; i < 200; i++) {
+		a.className = ['box lit', 'box lit ', ' box  lit',
+			       'box\tlit\n'][i % 4];
+	}
+	same('200 respaces leave A alone', a, 'backgroundColor', litBg);
+	same('...and its border', a, 'borderTopWidth', litBd);
+
+	/* 2. reordering: same set, other order. Also inert -- nothing on this
+	 *    page reads class as raw text except [class$=tail], whose answer
+	 *    does not move for these values. */
+	for (i = 0; i < 200; i++) {
+		a.className = (i % 2) ? 'lit box' : 'box lit';
+	}
+	same('200 reorders leave A alone', a, 'backgroundColor', litBg);
+
+	/* 3. a real token change on a class no selector uses off the subject. */
+	for (i = 0; i < 200; i++) {
+		b.className = (i % 2) ? 'box lit' : 'box';
+	}
+	b.className = 'box lit';
+	same('real add styles B', b, 'backgroundColor', litBg);
+	b.className = 'box';
+	same('real remove un-styles B', b, 'backgroundColor', plainBg);
+
+	/* 4. THE sibling case: the carrier gains a class the [class*=eyebrow]
+	 *    selector matches, and the NEXT SIBLING must pick up the outline.
+	 *    This is the half that must not regress -- it is the only reason
+	 *    the coarse sibling answer existed. */
+	eb.className = 'box typography-eyebrow';
+	same('sibling outlined once the carrier matches [class*=eyebrow]',
+	     sib, 'outlineStyle', 'solid');
+	eb.className = 'box';
+	same('...and un-outlined when it stops', sib, 'outlineStyle', 'none');
+
+	/* 5. a raw-text match that a trailing space really does move. */
+	t.className = 'box tail';
+	same('[class$=tail] applies', t, 'textDecorationLine', 'underline');
+	t.className = 'box tail ';     /* trailing space: no longer a suffix */
+	same('...and drops when a space follows it',
+	     t, 'textDecorationLine', 'none');
+
+	log.unshift(pass ? 'ALL PASS' : 'FAILURES ABOVE');
+	out.textContent = log.join('\n');
+	console.log('classrespace: ' + (pass ? 'ALL PASS' : 'FAIL'));
+};
+</script>

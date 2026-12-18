@@ -62,7 +62,7 @@ plot_style_t const * const plot_style_padding_edge =
 
 static const plot_style_t plot_style_margin_edge_static = {
 	.stroke_type = PLOT_OP_TYPE_SOLID,
-	.stroke_colour = 0x0000ffff,
+	.stroke_colour = 0x0000ff00,
 	.stroke_width = plot_style_int_to_fixed(1),
 };
 plot_style_t const * const plot_style_margin_edge =

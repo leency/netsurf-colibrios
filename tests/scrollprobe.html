@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>scrollbar probe + ellipsis padding</title>
+<meta name="ns-sweep" content="visual">
+<style>
+*{box-sizing:border-box}
+body{font-family:sans-serif;background:#f0f0f0;margin:0;padding:10px}
+h2{font-size:15px;margin:14px 0 6px}
+.out{font-family:monospace;font-size:13px;background:#fff;padding:3px 6px;
+	white-space:pre}
+.bad{background:#fcc}
+.good{background:#cfc}
+
+/* --- 1. text-overflow: the marker belongs at the CONTENT edge --------- */
+ul.crumbs{list-style:none;margin:0;padding:0;background:#fff}
+ul.crumbs>li{float:left;font-size:13px}
+ul.crumbs>li>a{display:inline-block;padding:2px 5px;margin:-2px -5px;
+	max-width:300px;overflow:hidden;white-space:nowrap;
+	text-overflow:ellipsis;background:#ffe;color:#06c}
+ul.crumbs:after{content:"";display:block;clear:both}
+.wide a{padding:2px 24px !important;margin:-2px -24px !important}
+.narrow{width:40px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+	padding:2px 20px;background:#ffe}
+
+/* --- 2. scrollbar geometry ------------------------------------------- */
+.ctl{width:200px;height:60px;overflow-x:scroll;background:#eef}
+.ctl>i{display:block;width:600px;height:20px;background:#99f}
+
+/* --- 3. the XenForo nav shape ---------------------------------------- */
+.nav{background:#0f578a;color:#a3d4f5}
+.nav-inner{display:flex;align-items:flex-end}
+.scroller{overflow-y:hidden;position:relative;margin-right:auto;max-width:100%}
+.scroll{display:block;white-space:nowrap;overflow-x:hidden}
+/* ...supplied by a CLASS the script adds, the way XenForo does it, so the
+   margin has to be read back through a cascade that changed this tick. */
+.scroll.is-calculated{overflow-x:scroll;padding-bottom:30px;
+	margin-bottom:-30px}
+.scroll>span{display:inline-block;padding:8px 15px;font-size:15px}
+.opposite{margin-left:auto;flex-shrink:0}
+.opposite a{float:left;padding:8px 10px;background:rgba(0,0,0,.15);color:#fff}
+.opposite:after{content:"";display:block;clear:both}
+</style></head>
+<body>
+
+<h2>1. ellipsis marker sits at the content edge (no word should be cut)</h2>
+<ul class="crumbs"><li><a href="#">Home</a></li></ul>
+<ul class="crumbs wide"><li><a href="#">Home</a></li></ul>
+<p>genuinely too narrow, must still ellipsise:</p>
+<div class="narrow">Home sweet home</div>
+
+<h2>2. scrollbar size, measured at three moments</h2>
+<div class="out" id="rows">(no script)</div>
+<p>control, a 200x60 overflow-x:scroll box with a 600px child:</p>
+<div class="ctl"><i></i></div>
+
+<h2>3. the nav strip that compensates with the measured size</h2>
+<div class="nav"><div class="nav-inner">
+  <div class="scroller"><div class="scroll" id="strip">
+    <span>Home</span><span>Forums</span><span>What's new</span>
+    <span>Linux Tutorials</span><span>Members</span><span>Download Linux</span>
+    <span>Linux Answers</span><span>Blogs</span>
+  </div></div>
+  <div class="opposite"><a href="#">Log in</a><a href="#">Register</a></div>
+</div></div>
+<div class="out" id="align">align: (no script)</div>
+
+<h2>4. the same, done LATE — after the document has been laid out</h2>
+<div class="nav"><div class="nav-inner">
+  <div class="scroller"><div class="scroll" id="strip2">
+    <span>Home</span><span>Forums</span><span>What's new</span>
+    <span>Linux Tutorials</span><span>Members</span><span>Download Linux</span>
+    <span>Linux Answers</span><span>Blogs</span>
+  </div></div>
+  <div class="opposite"><a href="#">Log in</a><a href="#">Register</a></div>
+</div></div>
+<div class="out" id="align2">late: (no script)</div>
+
+<script>
+var rows = document.getElementById('rows'), lines = [];
+
+/* The measurement every framework makes: an empty offscreen overflow:scroll
+ * div, whose border box minus its padding box is the scrollbar. Taken at
+ * three moments, because a geometry read before the first layout answers
+ * about a box that is not placed yet. */
+function probe(when) {
+	var m = document.createElement('div');
+	m.style.cssText = 'position:absolute;top:-1000px;width:100px;' +
+		'height:100px;overflow:scroll;visibility:hidden';
+	document.body.appendChild(m);
+	var r = {ow: m.offsetWidth, cw: m.clientWidth,
+		 oh: m.offsetHeight, ch: m.clientHeight};
+	m.parentNode.removeChild(m);
+	lines.push(when + ': off=' + r.ow + 'x' + r.oh +
+		' client=' + r.cw + 'x' + r.ch +
+		'  bar w=' + (r.ow - r.cw) + ' h=' + (r.oh - r.ch));
+	rows.textContent = lines.join('\n');
+	return r.oh - r.ch;
+}
+
+probe('parse ');
+
+/* XenForo does this on DOM ready: measure, add the class that carries the
+ * padding/margin pair, read the margin back THROUGH THE CASCADE IT JUST
+ * CHANGED, and write the compensated total. Every step in the same tick. */
+document.addEventListener('DOMContentLoaded', function () {
+	var sh = probe('domcl ');
+	var strip = document.getElementById('strip');
+
+	strip.classList.add('is-calculated');
+	var read = window.getComputedStyle(strip).marginBottom;
+	lines.push('after class: computed margin-bottom=' + read +
+		'   (must be -30px)');
+	rows.textContent = lines.join('\n');
+
+	if (sh !== 0) {
+		strip.style.marginBottom = (parseInt(read, 10) - sh) + 'px';
+	}
+});
+
+window.addEventListener('load', function () {
+	var sh = probe('load  ');
+
+	var c = document.querySelector('.ctl');
+	lines.push('control: off=' + c.offsetWidth + 'x' + c.offsetHeight +
+		' client=' + c.clientWidth + 'x' + c.clientHeight +
+		'  bar h=' + (c.offsetHeight - c.clientHeight));
+	rows.textContent = lines.join('\n');
+	rows.className = 'out ' + (sh === 0 ? 'bad' : 'good');
+
+	var strip = document.getElementById('strip');
+	var a = document.getElementById('align');
+	var t1 = document.querySelector('.scroll > span')
+			.getBoundingClientRect().top;
+	var t2 = document.querySelector('.opposite a')
+			.getBoundingClientRect().top;
+	a.textContent = 'align: menu top=' + Math.round(t1) +
+		'  Log in top=' + Math.round(t2) +
+		'  delta=' + Math.round(t2 - t1) +
+		'  strip pad-bottom=' +
+		window.getComputedStyle(strip).paddingBottom +
+		' margin-bottom=' +
+		window.getComputedStyle(strip).marginBottom;
+	a.className = 'out ' +
+		(t1 > 0 && Math.abs(t2 - t1) <= 1 ? 'good' : 'bad');
+
+	/* Section 4: the same dance, but half a second after `load`, so the
+	 * document is laid out and the boxes carry used values. That is where
+	 * linux.org's copy of this code actually runs. */
+	setTimeout(function () {
+		var s2 = document.getElementById('strip2');
+		var b2 = document.getElementById('align2');
+
+		s2.classList.add('is-calculated');
+		var read2 = window.getComputedStyle(s2).marginBottom;
+		if (sh !== 0) {
+			s2.style.marginBottom = (parseInt(read2, 10) - sh) +
+				'px';
+		}
+
+		var u1 = document.querySelector('#strip2 > span')
+				.getBoundingClientRect().top;
+		var u2 = document.querySelectorAll('.opposite')[1]
+				.querySelector('a').getBoundingClientRect().top;
+		b2.textContent = 'late: computed margin-bottom=' + read2 +
+			' (must be -30px)   menu top=' + Math.round(u1) +
+			'  Log in top=' + Math.round(u2) +
+			'  delta=' + Math.round(u2 - u1);
+		b2.className = 'out ' +
+			(read2 === '-30px' && Math.abs(u2 - u1) <= 1 ?
+				'good' : 'bad');
+	}, 500);
+});
+</script>
+</body></html>

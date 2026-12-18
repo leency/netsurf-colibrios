@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SVG stroke-dasharray, clip-path, mask</title>
+<!-- Visual fixture for the three SVG features added on top of libsvgtiny:
+     `stroke-dasharray`/`stroke-dashoffset`, `clip-path` and `mask`.
+
+     What the port can and cannot do, because it decides what these sections
+     are allowed to look like:
+
+     - Dashes are real: the pattern is parsed in user units, scaled by the
+       element's transform, and handed to plutovg's stroker. An odd-length
+       list is doubled at parse time, per SVG 1.1 11.4. A pattern finer than
+       about one device pixel is drawn SOLID on purpose -- dashing it turns
+       the line into sub-pixel grit that reads as a rendering fault.
+
+     - svgtiny flattens the document to a list of independently painted
+       shapes, so there is no group buffer to composite. `clip-path` is
+       therefore carried per shape as a set of regions, intersected at draw
+       time; a clip on a <g> reaches every shape under it because the parse
+       state is copied by value into the subtree.
+
+     - `mask` has no general answer in that model: a real mask is a greyscale
+       image and a gradient in one is a fade no region set can express. The
+       cut-out case IS expressible and is what page art actually uses, so a
+       mask's light shapes become the kept region and its dark shapes become
+       holes. A mask with no light shape at all (a pure gradient fade) is
+       DROPPED and the content painted whole -- showing it is a smaller error
+       than hiding it.
+
+     Every section says what it should look like. Compare against a desktop
+     browser; the differences called out below are expected, anything else
+     is a bug. -->
+<style>
+body { background: #fff; color: #111; font: 14px sans-serif;
+       margin: 16px; max-width: 860px; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+h2 { font-size: 14px; font-weight: bold; color: #036; margin: 24px 0 4px; }
+p.note { color: #666; font-size: 12px; margin: 2px 0 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.cell { border: 1px solid #ddd; padding: 6px; }
+.cell b { display: block; font-size: 11px; font-weight: normal;
+          color: #666; margin-top: 4px; }
+svg { display: block; background: #f6f6f6; }
+</style>
+</head>
+<body>
+
+<h1>SVG: stroke-dasharray, clip-path, mask</h1>
+<p class="note">Each cell states what it should look like.</p>
+
+<h2>1. stroke-dasharray, as a presentation attribute</h2>
+<p class="note">Six dashed strokes. The last one is a pattern too fine to
+resolve and is deliberately drawn solid.</p>
+<div class="row">
+<div class="cell">
+<svg width="220" height="120" viewBox="0 0 220 120">
+  <line x1="10" y1="12" x2="210" y2="12" stroke="#c00" stroke-width="3"
+        stroke-dasharray="12 6"/>
+  <line x1="10" y1="32" x2="210" y2="32" stroke="#c00" stroke-width="3"
+        stroke-dasharray="2 6"/>
+  <line x1="10" y1="52" x2="210" y2="52" stroke="#c00" stroke-width="3"
+        stroke-dasharray="20 4 4 4"/>
+  <line x1="10" y1="72" x2="210" y2="72" stroke="#c00" stroke-width="3"
+        stroke-dasharray="12"/>
+  <line x1="10" y1="92" x2="210" y2="92" stroke="#c00" stroke-width="3"
+        stroke-dasharray="9 5 3"/>
+  <line x1="10" y1="112" x2="210" y2="112" stroke="#c00" stroke-width="3"
+        stroke-dasharray="0.05 0.05"/>
+</svg>
+<b>12/6 &middot; 2/6 dotty &middot; dash-dot &middot; "12" = 12 on 12 off
+&middot; odd list 9,5,3 doubles to 9,5,3,9,5,3 &middot; last: SOLID</b>
+</div>
+</div>
+
+<h2>2. stroke-dashoffset</h2>
+<p class="note">Same 10/10 pattern shifted by 0, 5, 10 and 15 units. The period
+is 20, so row 3 (offset 10) is a half period along and comes out in antiphase
+to row 1: it must START WITH A GAP. Rows 2 and 4 start with a half dash and a
+half gap.</p>
+<div class="row">
+<div class="cell">
+<svg width="220" height="90" viewBox="0 0 220 90">
+  <line x1="10" y1="15" x2="210" y2="15" stroke="#06c" stroke-width="4"
+        stroke-dasharray="10 10" stroke-dashoffset="0"/>
+  <line x1="10" y1="35" x2="210" y2="35" stroke="#06c" stroke-width="4"
+        stroke-dasharray="10 10" stroke-dashoffset="5"/>
+  <line x1="10" y1="55" x2="210" y2="55" stroke="#06c" stroke-width="4"
+        stroke-dasharray="10 10" stroke-dashoffset="10"/>
+  <line x1="10" y1="75" x2="210" y2="75" stroke="#06c" stroke-width="4"
+        stroke-dasharray="10 10" stroke-dashoffset="15"/>
+</svg>
+<b>row 1 starts with a dash, row 3 with a gap; rows 2 and 4 start half way
+through one</b>
+</div>
+</div>
+
+<h2>3. Where the dash pattern can come from</h2>
+<p class="note">Presentation attribute, inline <code>style</code>, a
+<code>&lt;style&gt;</code> rule and an inherited value on a
+<code>&lt;g&gt;</code> must all give the same dashed square. The fifth is
+<code>none</code> and must be solid.</p>
+<div class="row">
+<div class="cell">
+<svg width="440" height="70" viewBox="0 0 440 70">
+  <style>.dashed { stroke-dasharray: 8 4; }</style>
+  <rect x="10" y="10" width="50" height="50" fill="none" stroke="#080"
+        stroke-width="3" stroke-dasharray="8 4"/>
+  <rect x="80" y="10" width="50" height="50" fill="none" stroke="#080"
+        stroke-width="3" style="stroke-dasharray:8 4"/>
+  <rect x="150" y="10" width="50" height="50" fill="none" stroke="#080"
+        stroke-width="3" class="dashed"/>
+  <g stroke-dasharray="8 4">
+    <rect x="220" y="10" width="50" height="50" fill="none" stroke="#080"
+          stroke-width="3"/>
+  </g>
+  <rect x="290" y="10" width="50" height="50" fill="none" stroke="#080"
+        stroke-width="3" stroke-dasharray="none"/>
+  <g stroke-dasharray="8 4">
+    <rect x="360" y="10" width="50" height="50" fill="none" stroke="#080"
+          stroke-width="3" stroke-dasharray="none"/>
+  </g>
+</svg>
+<b>four identical dashed squares, then two solid ones (the last overrides
+the inherited pattern)</b>
+</div>
+</div>
+
+<h2>4. The dash pattern goes through the transform</h2>
+<p class="note">The same "6 3" pattern at scale 1, 2 and 0.5. The dashes must
+scale with the drawing, so all three squares show the same NUMBER of dashes
+per side, not the same dash length.</p>
+<div class="row">
+<div class="cell">
+<svg width="300" height="120" viewBox="0 0 300 120">
+  <g stroke="#630" stroke-width="2" fill="none" stroke-dasharray="6 3">
+    <rect x="10" y="10" width="40" height="40"/>
+    <g transform="translate(70,10) scale(2)">
+      <rect x="0" y="0" width="40" height="40"/>
+    </g>
+    <g transform="translate(240,10) scale(0.5)">
+      <rect x="0" y="0" width="40" height="40"/>
+    </g>
+  </g>
+</svg>
+<b>same dash COUNT per side at three sizes</b>
+</div>
+</div>
+
+<h2>5. clip-path</h2>
+<p class="note">A full-size square clipped by various shapes. The clip is
+geometry, so a circle clip gives a hard-edged circle, not a soft one.</p>
+<div class="row">
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><clipPath id="cCircle"><circle cx="60" cy="60" r="45"/></clipPath></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#c30"
+        clip-path="url(#cCircle)"/>
+</svg>
+<b>solid orange disc</b>
+</div>
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><clipPath id="cPoly">
+    <polygon points="60,8 112,45 92,110 28,110 8,45"/>
+  </clipPath></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#036"
+        clip-path="url(#cPoly)"/>
+</svg>
+<b>pentagon</b>
+</div>
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><clipPath id="cTwo">
+    <rect x="10" y="10" width="45" height="100"/>
+    <circle cx="88" cy="60" r="28"/>
+  </clipPath></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#093"
+        clip-path="url(#cTwo)"/>
+</svg>
+<b>two shapes in one clipPath: bar AND disc (their union)</b>
+</div>
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><clipPath id="cText"><path d="M10 60 L110 10 L110 110 Z"/></clipPath></defs>
+  <circle cx="60" cy="60" r="55" fill="#909" clip-path="url(#cText)"/>
+</svg>
+<b>circle clipped to a triangle: a wedge with two straight and one curved
+edge</b>
+</div>
+</div>
+
+<h2>6. clip-path on a group, and nesting</h2>
+<p class="note">The clip on the <code>&lt;g&gt;</code> must reach both
+children. The left child carries a second clip of its own, and both apply --
+only the intersection is painted.</p>
+<div class="row">
+<div class="cell">
+<svg width="240" height="120" viewBox="0 0 240 120">
+  <defs>
+    <clipPath id="gBand"><rect x="0" y="30" width="240" height="60"/></clipPath>
+    <clipPath id="gDisc"><circle cx="60" cy="60" r="40"/></clipPath>
+  </defs>
+  <g clip-path="url(#gBand)">
+    <rect x="10" y="0" width="100" height="120" fill="#c00"
+          clip-path="url(#gDisc)"/>
+    <rect x="130" y="0" width="100" height="120" fill="#06c"/>
+  </g>
+</svg>
+<b>left: the disc with its top and bottom sliced off &middot; right: a plain
+60-tall blue band</b>
+</div>
+</div>
+
+<h2>7. clip-path under a transform</h2>
+<p class="note">The clip is read in the user space the element is in, so it
+moves and scales with the group. Both cells must look the same apart from
+position and size.</p>
+<div class="row">
+<div class="cell">
+<svg width="260" height="120" viewBox="0 0 260 120">
+  <defs><clipPath id="tClip"><circle cx="30" cy="30" r="25"/></clipPath></defs>
+  <g><rect x="0" y="0" width="60" height="60" fill="#630"
+           clip-path="url(#tClip)"/></g>
+  <g transform="translate(80,10)">
+    <rect x="0" y="0" width="60" height="60" fill="#630"
+          clip-path="url(#tClip)"/>
+  </g>
+  <g transform="translate(170,5) scale(1.6)">
+    <rect x="0" y="0" width="60" height="60" fill="#630"
+          clip-path="url(#tClip)"/>
+  </g>
+</svg>
+<b>three discs: same shape, moved and enlarged &mdash; never a clip left
+behind at the origin</b>
+</div>
+</div>
+
+<h2>8. mask as a cut-out</h2>
+<p class="note">A white region keeps, black shapes punch holes. This is the
+case the port implements exactly.</p>
+<div class="row">
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><mask id="mHole">
+    <rect x="0" y="0" width="120" height="120" fill="#fff"/>
+    <circle cx="60" cy="60" r="30" fill="#000"/>
+  </mask></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#c30" mask="url(#mHole)"/>
+</svg>
+<b>orange square with a round hole through it</b>
+</div>
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><mask id="mRing">
+    <circle cx="60" cy="60" r="52" fill="#fff"/>
+    <circle cx="60" cy="60" r="26" fill="#000"/>
+  </mask></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#036" mask="url(#mRing)"/>
+</svg>
+<b>a ring (annulus)</b>
+</div>
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><mask id="mTwoHoles">
+    <rect x="8" y="8" width="104" height="104" fill="#fff"/>
+    <circle cx="42" cy="42" r="16" fill="#000"/>
+    <circle cx="84" cy="84" r="16" fill="#000"/>
+  </mask></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#093" mask="url(#mTwoHoles)"/>
+</svg>
+<b>two separate holes &mdash; each is cut on its own</b>
+</div>
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><mask id="mShape">
+    <path d="M60 10 L110 110 L10 110 Z" fill="#fff"/>
+  </mask></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#909" mask="url(#mShape)"/>
+</svg>
+<b>white-only mask: just the triangle shows</b>
+</div>
+</div>
+
+<h2>9. mask cases the port does NOT implement</h2>
+<p class="note">Both of these are drawn WHOLE and unmasked, on purpose. In a
+desktop browser the first fades out to the right and the second is a
+half-transparent square; here both are flat and fully opaque. That is the
+intended degradation, not a bug &mdash; the failure to avoid is the content
+vanishing.</p>
+<div class="row">
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs>
+    <linearGradient id="fade" x1="0" y1="0" x2="120" y2="0">
+      <stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
+    </linearGradient>
+    <mask id="mFade">
+      <rect x="0" y="0" width="120" height="120" fill="url(#fade)"/>
+    </mask>
+  </defs>
+  <rect x="0" y="0" width="120" height="120" fill="#06c" mask="url(#mFade)"/>
+</svg>
+<b>gradient mask &rarr; drawn whole (browser: fades to the right)</b>
+</div>
+<div class="cell">
+<svg width="120" height="120" viewBox="0 0 120 120">
+  <defs><mask id="mGrey">
+    <rect x="0" y="0" width="120" height="120" fill="#808080"/>
+  </mask></defs>
+  <rect x="0" y="0" width="120" height="120" fill="#06c" mask="url(#mGrey)"/>
+</svg>
+<b>mid-grey mask &rarr; drawn whole (browser: 50% transparent)</b>
+</div>
+</div>
+
+<h2>10. Degenerate references</h2>
+<p class="note">None of these may make the shape disappear or the diagram
+fail to parse. The middle square is the one exception to "identical": only
+<code>url(#id)</code> is resolved, so the CSS basic shape
+<code>inset(10px)</code> is ignored and the square is drawn full size. A
+desktop browser honours it and draws that one 30&times;30 inside its
+50&times;50 box &mdash; the difference is expected.</p>
+<div class="row">
+<div class="cell">
+<svg width="330" height="70" viewBox="0 0 330 70">
+  <defs><clipPath id="ok"><rect x="0" y="0" width="330" height="70"/></clipPath></defs>
+  <rect x="10" y="10" width="50" height="50" fill="#333"
+        clip-path="url(#missing)"/>
+  <rect x="70" y="10" width="50" height="50" fill="#333" clip-path="none"/>
+  <rect x="130" y="10" width="50" height="50" fill="#333"
+        clip-path="inset(10px)"/>
+  <rect x="190" y="10" width="50" height="50" fill="#333"
+        mask="url(#ok)"/>
+  <rect x="250" y="10" width="50" height="50" fill="#333"
+        clip-path="url(#ok)"/>
+</svg>
+<b>missing id &middot; none &middot; a CSS basic shape we do not honour (full
+size here, SMALLER in a desktop browser) &middot; a mask pointing at a
+clipPath &middot; a clip that covers everything &mdash; all full size but the
+third, which differs by browser</b>
+</div>
+</div>
+
+<h2>11. All three together</h2>
+<p class="note">A dashed stroke inside a clip, over a masked fill &mdash; the
+combination a real icon uses.</p>
+<div class="row">
+<div class="cell">
+<svg width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <clipPath id="xClip"><circle cx="100" cy="100" r="85"/></clipPath>
+    <mask id="xMask">
+      <rect x="0" y="0" width="200" height="200" fill="#fff"/>
+      <circle cx="100" cy="100" r="40" fill="#000"/>
+    </mask>
+  </defs>
+  <g clip-path="url(#xClip)">
+    <rect x="0" y="0" width="200" height="200" fill="#cde" mask="url(#xMask)"/>
+    <g stroke="#036" stroke-width="3" fill="none" stroke-dasharray="10 6">
+      <circle cx="100" cy="100" r="60"/>
+      <circle cx="100" cy="100" r="80"/>
+      <path d="M0 100 H200 M100 0 V200"/>
+    </g>
+  </g>
+</svg>
+<b>a pale disc with a clear round hole, two dashed rings and a dashed cross,
+everything cut off at the outer circle</b>
+</div>
+</div>
+
+</body>
+</html>

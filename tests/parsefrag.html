@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>innerHTML fragment parsing</title>
+<style>
+body { font: 14px sans-serif; }
+.pass { color: #060; } .fail { color: #b00; font-weight: bold; }
+li { font-family: monospace; }
+h2 { font-size: 15px; margin: 1em 0 0.3em; }
+</style>
+
+<h1>innerHTML parses in a context</h1>
+
+<p>html5test's five "Parsing rules" points sit in two tests, each a long chain
+of <code>result &amp;= ...</code> over <code>innerHTML</code>. One broken link
+answers No for the whole thing and names nothing, so this runs every assertion
+on its own. The host harness <code>hosttools/fragtest.exe</code> runs the same
+list straight against libhubbub and libdom.</p>
+
+<ul id="out"></ul>
+
+<script>
+var fails = 0, total = 0;
+function check(name, ok, detail) {
+	total++;
+	if (!ok) { fails++; }
+	var li = document.createElement('li');
+	li.className = ok ? 'pass' : 'fail';
+	li.textContent = (ok ? 'PASS ' : 'FAIL ') + name +
+			 (detail === undefined || detail === null || detail === ''
+			  ? '' : ' -- ' + detail);
+	document.getElementById('out').appendChild(li);
+}
+function head(text) {
+	var h = document.createElement('h2');
+	h.textContent = text;
+	document.getElementById('out').appendChild(h);
+}
+function el(tag) { return document.createElement(tag); }
+
+window.onload = function () {
+	var e = el('div');
+
+	head('tokenizer');
+
+	e.innerHTML = "<div<div>";
+	check('<div<div> is one tag named DIV<DIV',
+	      e.firstChild && e.firstChild.nodeName === 'DIV<DIV',
+	      e.firstChild && e.firstChild.nodeName);
+
+	e.innerHTML = "<div foo<bar=''>";
+	check('an attribute name may contain <',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      (e.firstChild.attributes[0].nodeName === 'foo<bar' ||
+	       e.firstChild.attributes[0].name === 'foo<bar'),
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      (e.firstChild.attributes[0].nodeName + '/' +
+	       e.firstChild.attributes[0].name));
+
+	e.innerHTML = "<div foo=`bar`>";
+	check('backticks are not quotes',
+	      e.firstChild && e.firstChild.getAttribute('foo') === '`bar`',
+	      e.firstChild && e.firstChild.getAttribute('foo'));
+
+	e.innerHTML = "<div \"foo=''>";
+	check('a bare " starts an attribute name',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      (e.firstChild.attributes[0].nodeName === '"foo' ||
+	       e.firstChild.attributes[0].name === '"foo'),
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      (e.firstChild.attributes[0].nodeName + '/' +
+	       e.firstChild.attributes[0].name));
+
+	/* Controls for the NamedNodeMap itself. Both odd-name checks above go
+	 * through it, so without these a broken Attr binding reads as a broken
+	 * parser -- which is exactly how it read the first time round. */
+	e.innerHTML = "<div foo='bar'>";
+	check('[control] attributes.length',
+	      e.firstChild && e.firstChild.attributes &&
+	      e.firstChild.attributes.length === 1,
+	      e.firstChild && e.firstChild.attributes &&
+	      e.firstChild.attributes.length);
+	check('[control] attributes[0].name',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      e.firstChild.attributes[0].name === 'foo',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      String(e.firstChild.attributes[0].name));
+	check('[control] attributes[0].value',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      e.firstChild.attributes[0].value === 'bar',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      String(e.firstChild.attributes[0].value));
+	check('[control] attributes[0].nodeName',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      e.firstChild.attributes[0].nodeName === 'foo',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      String(e.firstChild.attributes[0].nodeName));
+	check('[control] attributes[0].ownerElement',
+	      e.firstChild && e.firstChild.attributes[0] &&
+	      e.firstChild.attributes[0].ownerElement === e.firstChild);
+
+	e.innerHTML = "<a href='\nbar'></a>";
+	check('a newline survives in an attribute value',
+	      e.firstChild && e.firstChild.getAttribute('href') === '\nbar',
+	      e.firstChild && JSON.stringify(e.firstChild.getAttribute('href')));
+
+	e.innerHTML = "<!DOCTYPE html>";
+	check('a DOCTYPE in a fragment produces nothing',
+	      e.firstChild === null,
+	      e.firstChild && e.firstChild.nodeName);
+
+	/* A literal CR in the source would be normalised long before it reached
+	 * the parser, so build both by code point. */
+	e.innerHTML = String.fromCharCode(13);
+	check('a lone CR becomes LF',
+	      e.firstChild &&
+	      e.firstChild.nodeValue === String.fromCharCode(10),
+	      e.firstChild && JSON.stringify(e.firstChild.nodeValue));
+
+	/* Expectations as escapes: the comparison must not depend on how this
+	 * file itself was decoded. */
+	e.innerHTML = "&lang;&rang;";
+	check('&lang;&rang; use the HTML5 code points, not HTML4 ones',
+	      e.firstChild && e.firstChild.nodeValue === "\u27e8\u27e9",
+	      e.firstChild && e.firstChild.nodeValue);
+
+	e.innerHTML = "&apos;";
+	check('&apos;', e.firstChild && e.firstChild.nodeValue === "'");
+
+	e.innerHTML = "&ImaginaryI;";
+	check('&ImaginaryI;',
+	      e.firstChild && e.firstChild.nodeValue === "\u2148");
+
+	e.innerHTML = "&Kopf;";
+	check('&Kopf; (astral)',
+	      e.firstChild && e.firstChild.nodeValue === "\ud835\udd42");
+
+	e.innerHTML = "&notinva;";
+	check('&notinva;',
+	      e.firstChild && e.firstChild.nodeValue === "\u2209");
+
+	e.innerHTML = '<?import namespace="foo" implementation="#bar">';
+	check('<?...> is a bogus comment',
+	      e.firstChild && e.firstChild.nodeType === 8 &&
+	      e.firstChild.nodeValue ===
+		'?import namespace="foo" implementation="#bar"',
+	      e.firstChild && e.firstChild.nodeValue);
+
+	e.innerHTML = '<!--foo--bar-->';
+	check('-- inside a comment',
+	      e.firstChild && e.firstChild.nodeType === 8 &&
+	      e.firstChild.nodeValue === 'foo--bar',
+	      e.firstChild && e.firstChild.nodeValue);
+
+	e.innerHTML = '<![CDATA[x]]>';
+	check('CDATA in HTML is a bogus comment',
+	      e.firstChild && e.firstChild.nodeType === 8 &&
+	      e.firstChild.nodeValue === '[CDATA[x]]',
+	      e.firstChild && e.firstChild.nodeValue);
+
+	/* RCDATA and RAWTEXT have no comment escaping: a leading `<!--` does
+	 * NOT stop `</textarea>` from closing the element. */
+	function rawtext(markup, label) {
+		e.innerHTML = markup;
+		check(label,
+		      e.firstChild && e.firstChild.firstChild &&
+		      e.firstChild.firstChild.nodeValue === "<!--",
+		      e.firstChild && e.firstChild.firstChild &&
+		      JSON.stringify(e.firstChild.firstChild.nodeValue));
+	}
+	rawtext("<textarea><!--</textarea>--></textarea>",
+		'textarea is RCDATA (with a trailing close)');
+	rawtext("<textarea><!--</textarea>-->", 'textarea is RCDATA');
+	rawtext("<style><!--</style>--></style>",
+		'style is RAWTEXT (with a trailing close)');
+	rawtext("<style><!--</style>-->", 'style is RAWTEXT');
+
+	/* Regression guard for the same change: script data still keeps every
+	 * character in between, a bare `<` included. */
+	var sc = el('div');
+	sc.innerHTML = "<script>var a = 1 < 2;<\/script>";
+	check('script data survives intact',
+	      sc.firstChild && sc.firstChild.firstChild &&
+	      sc.firstChild.firstChild.nodeValue === "var a = 1 < 2;",
+	      sc.firstChild && sc.firstChild.firstChild &&
+	      JSON.stringify(sc.firstChild.firstChild.nodeValue));
+
+	head('tree building');
+
+	var h = el('html');
+	h.innerHTML = "";
+	check('html context: empty markup gives HEAD then BODY',
+	      h.firstChild && h.lastChild &&
+	      h.firstChild.nodeName === 'HEAD' &&
+	      h.lastChild.nodeName === 'BODY' &&
+	      h.firstChild.nextSibling === h.lastChild,
+	      h.firstChild && h.firstChild.nodeName + '/' +
+	      (h.lastChild && h.lastChild.nodeName));
+
+	var t = el('table');
+	t.innerHTML = "<col>";
+	check('table context: <col> is wrapped in COLGROUP',
+	      t.firstChild && t.firstChild.nodeName === 'COLGROUP',
+	      t.firstChild && t.firstChild.nodeName);
+
+	e.innerHTML = "<ul><li>A </li> <li>B</li></ul>";
+	check('<li>A </li> keeps its trailing space',
+	      e.firstChild && e.firstChild.firstChild &&
+	      e.firstChild.firstChild.firstChild &&
+	      e.firstChild.firstChild.firstChild.nodeValue === "A ",
+	      e.firstChild && e.firstChild.firstChild &&
+	      e.firstChild.firstChild.firstChild &&
+	      JSON.stringify(e.firstChild.firstChild.firstChild.nodeValue));
+
+	e.innerHTML =
+	  "<table><form><input type=hidden><input></form><div></div></table>";
+	check('foster parenting moves the inputs out of the table',
+	      e.firstChild && e.firstChild.nodeName === 'INPUT' &&
+	      e.firstChild.nextSibling &&
+	      e.firstChild.nextSibling.nodeName === 'DIV' &&
+	      e.lastChild.nodeName === 'TABLE' &&
+	      e.firstChild.nextSibling.nextSibling === e.lastChild &&
+	      e.lastChild.firstChild &&
+	      e.lastChild.firstChild.nodeName === 'FORM' &&
+	      e.lastChild.firstChild.firstChild === null &&
+	      e.lastChild.lastChild.nodeName === 'INPUT' &&
+	      e.lastChild.firstChild.nextSibling === e.lastChild.lastChild,
+	      e.firstChild && e.firstChild.nodeName);
+
+	e.innerHTML = "<i>A<b>B<p></i>C</b>D";
+	check('adoption agency on <i>A<b>B<p></i>C</b>D',
+	      e.childNodes.length === 3 &&
+	      e.childNodes[0].nodeName === 'I' &&
+	      e.childNodes[0].childNodes.length === 2 &&
+	      e.childNodes[1].nodeName === 'B' &&
+	      e.childNodes[1].firstChild === null &&
+	      e.childNodes[2].nodeName === 'P' &&
+	      e.childNodes[2].childNodes.length === 2,
+	      e.childNodes.length + ' children');
+
+	e.innerHTML = "<div></div>";
+	check('a parsed <div> is in the XHTML namespace',
+	      e.firstChild && 'namespaceURI' in e.firstChild &&
+	      e.firstChild.namespaceURI === 'http://www.w3.org/1999/xhtml',
+	      e.firstChild && e.firstChild.namespaceURI);
+
+	e.innerHTML = "<svg></svg>";
+	check('a parsed <svg> is in the SVG namespace',
+	      e.firstChild && e.firstChild.namespaceURI ===
+		'http://www.w3.org/2000/svg',
+	      e.firstChild && e.firstChild.namespaceURI);
+
+	head('contexts real pages use');
+
+	var tb = el('tbody');
+	tb.innerHTML = "<tr><td>x</td></tr>";
+	check("tbody.innerHTML = '<tr>...' keeps the row",
+	      tb.firstChild && tb.firstChild.nodeName === 'TR',
+	      tb.firstChild && tb.firstChild.nodeName);
+
+	var tr = el('tr');
+	tr.innerHTML = "<td>x</td>";
+	check("tr.innerHTML = '<td>x' keeps the cell",
+	      tr.firstChild && tr.firstChild.nodeName === 'TD',
+	      tr.firstChild && tr.firstChild.nodeName);
+
+	var se = el('select');
+	se.innerHTML = "<option>a</option>";
+	check("select.innerHTML keeps the option",
+	      se.firstChild && se.firstChild.nodeName === 'OPTION',
+	      se.firstChild && se.firstChild.nodeName);
+
+	var ul = el('ul');
+	ul.innerHTML = "<li>a</li>";
+	check("ul.innerHTML keeps the item",
+	      ul.firstChild && ul.firstChild.nodeName === 'LI',
+	      ul.firstChild && ul.firstChild.nodeName);
+
+	/* Regression guard: markup that leads with head content still keeps it,
+	 * and in order. */
+	e.innerHTML = "<style>b{}</style><p>x</p>";
+	check('leading head content is kept, in order',
+	      e.childNodes.length === 2 &&
+	      e.childNodes[0].nodeName === 'STYLE' &&
+	      e.childNodes[1].nodeName === 'P',
+	      e.childNodes.length + ' children');
+
+	head('textContent = "" leaves no child');
+
+	/* "String replace all" only manufactures a Text node for a non-empty
+	 * string. libdom appended an empty one regardless, and jQuery's
+	 * buildFragment() clears its scratch fragment exactly this way before
+	 * appending the parsed nodes -- so every $("<div ...>") came back as
+	 * [#text "", <div>] and $(html)[0] was the text node, not the element
+	 * (balls_game.html: ball[0].dataset.speed threw every 50ms). */
+	var tc = el('div');
+	tc.innerHTML = "<b>x</b><i>y</i>";
+	tc.textContent = "";
+	check('element.textContent = "" empties it',
+	      tc.childNodes.length === 0,
+	      tc.childNodes.length + ' children');
+
+	var df = document.createDocumentFragment();
+	df.appendChild(el('div'));
+	df.textContent = "";
+	check('fragment.textContent = "" empties it',
+	      df.childNodes.length === 0,
+	      df.childNodes.length + ' children');
+
+	tc.textContent = "z";
+	check('a non-empty assignment still makes the Text node',
+	      tc.childNodes.length === 1 && tc.firstChild.nodeType === 3 &&
+	      tc.firstChild.nodeValue === 'z',
+	      tc.childNodes.length + ' children');
+
+	head(fails + ' of ' + total + ' failed');
+};
+</script>

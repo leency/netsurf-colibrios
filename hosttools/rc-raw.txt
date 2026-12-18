@@ -1,0 +1,1 @@
+gitea.css: src=289612 kept=1181924 selector-rules=3138 selectors=3964 other-rules=141

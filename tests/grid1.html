@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>grid 1/2: tracks and placement</title>
+<link rel="stylesheet" href="fgcheck.css">
+<style>
+.box { width: 240px; }
+.g { display: grid; }
+/* grid items stretch by default, so the 40px item width from fgcheck.css has
+   to go or every track measurement would read 40. */
+.g .i { width: auto; }
+.chip { display: inline-block; width: 50px; height: 20px; background: #036; }
+
+/* --- track lists -------------------------------------------------------- */
+.tpx   { grid-template-columns: 60px 120px 60px; }
+.dig   { display: inline-grid; grid-template-columns: 60px 60px; }
+.dig .i { width: auto; }
+.tfr   { grid-template-columns: 1fr 2fr; }
+.tpc   { grid-template-columns: 25% 75%; }
+.tauto { grid-template-columns: auto 1fr; }
+.trep  { grid-template-columns: repeat(3, 1fr); }
+.tmm   { grid-template-columns: minmax(150px, 1fr) 1fr; }
+.tmc   { grid-template-columns: min-content max-content; }
+.tfill { grid-template-columns: repeat(auto-fill, 60px); }
+.tfit  { grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); }
+
+/* --- rows ---------------------------------------------------------------- */
+.trow  { grid-template-columns: 240px; grid-template-rows: 30px 50px; }
+.trow .i { height: auto; }
+.tarow { grid-template-columns: 240px; grid-template-rows: 20px;
+	 grid-auto-rows: 40px; }
+.tarow .i { height: auto; }
+.tacol { grid-auto-flow: column; grid-auto-columns: 70px; }
+.tflowc { grid-auto-flow: column; grid-template-rows: 20px 20px; }
+
+/* --- auto-flow / dense ---------------------------------------------------- */
+.dense { grid-template-columns: repeat(3, 80px); grid-auto-flow: row dense; }
+.sparse { grid-template-columns: repeat(3, 80px); grid-auto-flow: row; }
+.dense #dn-a, .sparse #sp-a { grid-column: 2 / 4; }
+.dense #dn-b, .sparse #sp-b { grid-column: span 2; }
+.dense #dn-c, .sparse #sp-c { grid-column: span 1; }
+
+/* --- line-based placement -------------------------------------------------- */
+.p3 { grid-template-columns: repeat(3, 80px); grid-template-rows: 20px 20px; }
+.p3 .i { height: auto; }
+.pspan #ps-b { grid-column: 1 / 3; }
+.pspan2 #p2-b { grid-column: span 2; }
+.pneg #pn-b { grid-column: 1 / -1; }
+.prow #pr-a { grid-row: 1 / 3; }
+.parea #pa-a { grid-area: 1 / 2 / 3 / 4; }
+
+/* --- named areas and named lines --------------------------------------------- */
+.areas { grid-template-columns: 80px 160px;
+	 grid-template-rows: 20px 40px;
+	 grid-template-areas: "hd hd" "sb mn"; }
+.areas .i { height: auto; }
+.areas #ar-h { grid-area: hd; }
+.areas #ar-s { grid-area: sb; }
+.areas #ar-m { grid-area: mn; }
+.named { grid-template-columns: [s] 80px [mid] 80px [e] 80px [end]; }
+.named #nm-a { grid-column: mid / e; }
+
+/* --- shorthands --------------------------------------------------------------- */
+.tshort { display: grid; grid-template: 30px 50px / 100px 140px; }
+.tshort .i { height: auto; width: auto; }
+.gshort { display: grid; grid: auto-flow 40px / 1fr 1fr; }
+.gshort .i { height: auto; width: auto; }
+</style>
+</head>
+<body>
+<h1>grid, part 1 &mdash; tracks and placement
+	<span class="sub">(grid2.html = alignment and gaps)</span></h1>
+<nav><a href="flex1.html">flex1.html</a> | <a href="flex2.html">flex2.html</a> |
+	grid1.html | <a href="grid2.html">grid2.html</a> |
+	<a href="fgindex.html">index</a></nav>
+<div id="banner">running...</div>
+
+<h2 class="sec">grid-template-columns</h2>
+
+<div class="case" id="c-tpx">
+<h3>60px 120px 60px</h3><div class="desc">fixed tracks</div>
+<div class="box g tpx" id="tpx"><div class="i" id="tpx-a">a</div
+	><div class="i b" id="tpx-b">b</div><div class="i c" id="tpx-c">c</div></div>
+</div>
+
+<div class="case" id="c-dig">
+<h3>display: inline-grid</h3><div class="desc">shrink-to-fit = 120</div>
+<div><span class="dig" id="dig"><span class="i" id="dig-a">a</span
+	><span class="i b" id="dig-b">b</span></span><span id="dig-after">after</span></div>
+</div>
+
+<div class="case" id="c-tfr">
+<h3>1fr 2fr</h3><div class="desc">80 / 160</div>
+<div class="box g tfr" id="tfr"><div class="i" id="tfr-a">a</div
+	><div class="i b" id="tfr-b">b</div></div>
+</div>
+
+<div class="case" id="c-tpc">
+<h3>25% 75%</h3><div class="desc">60 / 180</div>
+<div class="box g tpc" id="tpc"><div class="i" id="tpc-a">a</div
+	><div class="i b" id="tpc-b">b</div></div>
+</div>
+
+<div class="case" id="c-tauto">
+<h3>auto 1fr</h3><div class="desc">auto = content 50, then 190</div>
+<div class="box g tauto" id="tauto"><div class="i" id="ta-a"><span class="chip"></span></div
+	><div class="i b" id="ta-b">b</div></div>
+</div>
+
+<div class="case" id="c-trep">
+<h3>repeat(3, 1fr)</h3><div class="desc">80 / 80 / 80</div>
+<div class="box g trep" id="trep"><div class="i" id="trep-a">a</div
+	><div class="i b" id="trep-b">b</div><div class="i c" id="trep-c">c</div></div>
+</div>
+
+<div class="case" id="c-tmm">
+<h3>minmax(150px,1fr) 1fr</h3><div class="desc">the min wins: 150 / 90</div>
+<div class="box g tmm" id="tmm"><div class="i" id="tmm-a">a</div
+	><div class="i b" id="tmm-b">b</div></div>
+</div>
+
+<div class="case" id="c-tmc">
+<h3>min-content max-content</h3><div class="desc">two 50px chips: 50 / 100</div>
+<div class="box g tmc" id="tmc"><div class="i" id="tmc-a"><span class="chip"></span><span class="chip"></span></div
+	><div class="i b" id="tmc-b"><span class="chip"></span><span class="chip"></span></div></div>
+</div>
+
+<div class="case" id="c-tfill">
+<h3>repeat(auto-fill, 60px)</h3><div class="desc">4 tracks, e wraps</div>
+<div class="box g tfill" id="tfill"><div class="i" id="tf-a">a</div
+	><div class="i b" id="tf-b">b</div><div class="i c" id="tf-c">c</div
+	><div class="i d" id="tf-d">d</div><div class="i e" id="tf-e">e</div></div>
+</div>
+
+<div class="case" id="c-tfit">
+<h3>repeat(auto-fit, minmax(60px,1fr))</h3><div class="desc">empties collapse: 120/120</div>
+<div class="box g tfit" id="tfit"><div class="i" id="tfit-a">a</div
+	><div class="i b" id="tfit-b">b</div></div>
+</div>
+
+<h2 class="sec">rows, implicit tracks, auto-flow</h2>
+
+<div class="case" id="c-trow">
+<h3>grid-template-rows: 30px 50px</h3><div class="desc">y 0 / 30, h 30 / 50</div>
+<div class="box g trow" id="trow"><div class="i" id="trow-a">a</div
+	><div class="i b" id="trow-b">b</div></div>
+</div>
+
+<div class="case" id="c-tarow">
+<h3>grid-auto-rows: 40px</h3><div class="desc">explicit 20, then 40s</div>
+<div class="box g tarow" id="tarow"><div class="i" id="tar-a">a</div
+	><div class="i b" id="tar-b">b</div><div class="i c" id="tar-c">c</div></div>
+</div>
+
+<div class="case" id="c-tacol">
+<h3>auto-flow column + auto-columns 70px</h3><div class="desc">0 / 70 / 140</div>
+<div class="box g tacol" id="tacol"><div class="i" id="tac-a">a</div
+	><div class="i b" id="tac-b">b</div><div class="i c" id="tac-c">c</div></div>
+</div>
+
+<div class="case" id="c-tflowc">
+<h3>grid-auto-flow: column</h3><div class="desc">fills down, then across</div>
+<div class="box g tflowc" id="tflowc"><div class="i" id="tfc-a">a</div
+	><div class="i b" id="tfc-b">b</div><div class="i c" id="tfc-c">c</div></div>
+</div>
+
+<div class="case" id="c-sparse">
+<h3>auto-flow: row (sparse)</h3><div class="desc">c lands after b</div>
+<div class="box g sparse" id="sparse"><div class="i" id="sp-a">a</div
+	><div class="i b" id="sp-b">b</div><div class="i c" id="sp-c">c</div></div>
+</div>
+
+<div class="case" id="c-dense">
+<h3>auto-flow: row dense</h3><div class="desc">c backfills row 1 col 1</div>
+<div class="box g dense" id="dense"><div class="i" id="dn-a">a</div
+	><div class="i b" id="dn-b">b</div><div class="i c" id="dn-c">c</div></div>
+</div>
+
+<h2 class="sec">grid-column / grid-row / grid-area</h2>
+
+<div class="case" id="c-pspan">
+<h3>grid-column: 1 / 3</h3><div class="desc">b spans two 80px tracks</div>
+<div class="box g p3 pspan" id="pspan"><div class="i" id="ps-a">a</div
+	><div class="i b" id="ps-b">b</div></div>
+</div>
+
+<div class="case" id="c-pspan2">
+<h3>grid-column: span 2</h3><div class="desc">b starts at col 2</div>
+<div class="box g p3 pspan2" id="pspan2"><div class="i" id="p2-a">a</div
+	><div class="i b" id="p2-b">b</div></div>
+</div>
+
+<div class="case" id="c-pneg">
+<h3>grid-column: 1 / -1</h3><div class="desc">b takes the whole row</div>
+<div class="box g p3 pneg" id="pneg"><div class="i" id="pn-a">a</div
+	><div class="i b" id="pn-b">b</div></div>
+</div>
+
+<div class="case" id="c-prow">
+<h3>grid-row: 1 / 3</h3><div class="desc">a is 40 tall</div>
+<div class="box g p3 prow" id="prow"><div class="i" id="pr-a">a</div
+	><div class="i b" id="pr-b">b</div></div>
+</div>
+
+<div class="case" id="c-parea">
+<h3>grid-area: 1 / 2 / 3 / 4</h3><div class="desc">x 80, w 160, h 40</div>
+<div class="box g p3 parea" id="parea"><div class="i" id="pa-a">a</div></div>
+</div>
+
+<h2 class="sec">named areas, named lines, shorthands</h2>
+
+<div class="case" id="c-areas">
+<h3>grid-template-areas</h3><div class="desc">"hd hd" / "sb mn"</div>
+<div class="box g areas" id="areas"><div class="i" id="ar-h">hd</div
+	><div class="i b" id="ar-s">sb</div><div class="i c" id="ar-m">mn</div></div>
+</div>
+
+<div class="case" id="c-named">
+<h3>named lines: mid / e</h3><div class="desc">a sits in track 2</div>
+<div class="box g named" id="named"><div class="i" id="nm-a">a</div></div>
+</div>
+
+<div class="case" id="c-tshort">
+<h3>grid-template: rows / cols</h3><div class="desc">30px 50px / 100px 140px</div>
+<div class="box tshort" id="tshort"><div class="i" id="ts-a">a</div
+	><div class="i b" id="ts-b">b</div><div class="i c" id="ts-c">c</div></div>
+</div>
+
+<div class="case" id="c-gshort">
+<h3>grid: auto-flow 40px / 1fr 1fr</h3><div class="desc">rows 40, cols 120</div>
+<div class="box gshort" id="gshort"><div class="i" id="gs-a">a</div
+	><div class="i b" id="gs-b">b</div><div class="i c" id="gs-c">c</div></div>
+</div>
+
+<div id="log">running...</div>
+
+<script src="fgcheck.js"></script>
+<script>
+(function () {
+	var dx = FG.dx, dy = FG.dy, w = FG.w, h = FG.h, test = FG.test;
+
+	test("c-tpx", function (t) {
+		t.eq("a.w", w("tpx-a"), 60);
+		t.eq("b.w", w("tpx-b"), 120);
+		t.eq("b.x", dx("tpx-b", "tpx"), 60);
+		t.eq("c.x", dx("tpx-c", "tpx"), 180);
+	});
+	test("c-dig", function (t) {
+		t.eq("box.w", w("dig"), 120);
+		t.eq("b.x", dx("dig-b", "dig"), 60);
+		t.gt("after.x", dx("dig-after", "dig"), 100);
+	});
+	test("c-tfr", function (t) {
+		t.eq("a.w", w("tfr-a"), 80);
+		t.eq("b.w", w("tfr-b"), 160);
+		t.eq("b.x", dx("tfr-b", "tfr"), 80);
+	});
+	test("c-tpc", function (t) {
+		t.eq("a.w", w("tpc-a"), 60);
+		t.eq("b.w", w("tpc-b"), 180);
+	});
+	test("c-tauto", function (t) {
+		t.eq("a.w", w("ta-a"), 50);
+		t.eq("b.w", w("ta-b"), 190);
+		t.eq("b.x", dx("ta-b", "tauto"), 50);
+	});
+	test("c-trep", function (t) {
+		t.eq("a.w", w("trep-a"), 80);
+		t.eq("c.x", dx("trep-c", "trep"), 160);
+	});
+	test("c-tmm", function (t) {
+		t.eq("a.w", w("tmm-a"), 150);
+		t.eq("b.w", w("tmm-b"), 90);
+	});
+	test("c-tmc", function (t) {
+		t.eq("min-content", w("tmc-a"), 50);
+		t.eq("max-content", w("tmc-b"), 100);
+		t.eq("b.x", dx("tmc-b", "tmc"), 50);
+	});
+	test("c-tfill", function (t) {
+		t.eq("d.x", dx("tf-d", "tfill"), 180);
+		t.eq("e.x", dx("tf-e", "tfill"), 0);
+		t.eq("e.y", dy("tf-e", "tfill"), 20);
+		t.eq("a.w", w("tf-a"), 60);
+	});
+	test("c-tfit", function (t) {
+		t.eq("a.w", w("tfit-a"), 120);
+		t.eq("b.x", dx("tfit-b", "tfit"), 120);
+	});
+
+	test("c-trow", function (t) {
+		t.eq("a.h", h("trow-a"), 30);
+		t.eq("b.h", h("trow-b"), 50);
+		t.eq("b.y", dy("trow-b", "trow"), 30);
+	});
+	test("c-tarow", function (t) {
+		t.eq("a.h", h("tar-a"), 20);
+		t.eq("b.h", h("tar-b"), 40);
+		t.eq("b.y", dy("tar-b", "tarow"), 20);
+		t.eq("c.y", dy("tar-c", "tarow"), 60);
+	});
+	test("c-tacol", function (t) {
+		t.eq("a.w", w("tac-a"), 70);
+		t.eq("b.x", dx("tac-b", "tacol"), 70);
+		t.eq("c.x", dx("tac-c", "tacol"), 140);
+		t.eq("b.y", dy("tac-b", "tacol"), 0);
+	});
+	test("c-tflowc", function (t) {
+		t.eq("b.y", dy("tfc-b", "tflowc"), 20);
+		t.eq("b.x", dx("tfc-b", "tflowc"), 0);
+		t.eq("c.y", dy("tfc-c", "tflowc"), 0);
+		t.gt("c.x", dx("tfc-c", "tflowc"), 0);
+	});
+	test("c-sparse", function (t) {
+		t.eq("a.x", dx("sp-a", "sparse"), 80);
+		t.eq("b.y", dy("sp-b", "sparse"), 20);
+		t.eq("c.x", dx("sp-c", "sparse"), 160);
+		t.eq("c.y", dy("sp-c", "sparse"), 20);
+	});
+	test("c-dense", function (t) {
+		t.eq("a.x", dx("dn-a", "dense"), 80);
+		t.eq("b.y", dy("dn-b", "dense"), 20);
+		t.eq("c.x", dx("dn-c", "dense"), 0);
+		t.eq("c.y", dy("dn-c", "dense"), 0);
+	});
+
+	test("c-pspan", function (t) {
+		t.eq("b.w", w("ps-b"), 160);
+		t.eq("b.x", dx("ps-b", "pspan"), 0);
+		t.eq("b.y", dy("ps-b", "pspan"), 20);
+	});
+	test("c-pspan2", function (t) {
+		t.eq("b.w", w("p2-b"), 160);
+		t.eq("b.x", dx("p2-b", "pspan2"), 80);
+		t.eq("b.y", dy("p2-b", "pspan2"), 0);
+	});
+	test("c-pneg", function (t) {
+		t.eq("b.w", w("pn-b"), 240);
+		t.eq("b.x", dx("pn-b", "pneg"), 0);
+		t.eq("b.y", dy("pn-b", "pneg"), 20);
+	});
+	test("c-prow", function (t) {
+		t.eq("a.h", h("pr-a"), 40);
+		t.eq("b.x", dx("pr-b", "prow"), 80);
+		t.eq("b.y", dy("pr-b", "prow"), 0);
+	});
+	test("c-parea", function (t) {
+		t.eq("a.x", dx("pa-a", "parea"), 80);
+		t.eq("a.w", w("pa-a"), 160);
+		t.eq("a.h", h("pa-a"), 40);
+	});
+
+	test("c-areas", function (t) {
+		t.eq("hd.w", w("ar-h"), 240);
+		t.eq("hd.h", h("ar-h"), 20);
+		t.eq("sb.y", dy("ar-s", "areas"), 20);
+		t.eq("sb.w", w("ar-s"), 80);
+		t.eq("mn.x", dx("ar-m", "areas"), 80);
+		t.eq("mn.w", w("ar-m"), 160);
+		t.eq("mn.h", h("ar-m"), 40);
+	});
+	test("c-named", function (t) {
+		t.eq("a.x", dx("nm-a", "named"), 80);
+		t.eq("a.w", w("nm-a"), 80);
+	});
+	test("c-tshort", function (t) {
+		t.eq("a.w", w("ts-a"), 100);
+		t.eq("a.h", h("ts-a"), 30);
+		t.eq("b.x", dx("ts-b", "tshort"), 100);
+		t.eq("b.w", w("ts-b"), 140);
+		t.eq("c.y", dy("ts-c", "tshort"), 30);
+		t.eq("c.h", h("ts-c"), 50);
+	});
+	test("c-gshort", function (t) {
+		t.eq("a.w", w("gs-a"), 120);
+		t.eq("a.h", h("gs-a"), 40);
+		t.eq("b.x", dx("gs-b", "gshort"), 120);
+		t.eq("c.y", dy("gs-c", "gshort"), 40);
+	});
+
+	FG.go();
+})();
+</script>
+</body>
+</html>

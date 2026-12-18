@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>text-decoration: line || style || color</title>
+<!-- Visual fixture for CSS Text Decoration 3.
+
+     libcss now has text-decoration-line / -style / -color as real properties
+     and `text-decoration` is the CSS3 shorthand over them, so every form
+     below must render. Before that, ANY declaration with a style or a colour
+     in it ("underline dotted", the normalize.css abbr rule) was rejected
+     whole and the underline vanished.
+
+     text-decoration-thickness is implemented too (Level 4), including as the
+     fourth component of the shorthand -- which is what makes redhat.com's
+     `text-decoration: underline 1px dashed` valid, so that it resets the
+     colour an earlier rule set.
+
+     Not implemented, and expected to look like the default: `from-font`
+     (drawn as `auto`, there is no underline metric to read) and
+     text-underline-offset. -->
+<style>
+body { background: #fff; color: #222; font: 16px/1.9 sans-serif;
+       margin: 24px; max-width: 46em; }
+h2 { font: bold 13px sans-serif; text-transform: uppercase;
+     letter-spacing: .08em; color: #888; margin: 1.8em 0 .4em; }
+p { margin: .25em 0; }
+code { font: 13px monospace; color: #888; }
+
+.solid   { text-decoration: underline solid; }
+.double  { text-decoration: underline double; }
+.dotted  { text-decoration: underline dotted; }
+.dashed  { text-decoration: underline dashed; }
+.wavy    { text-decoration: underline wavy; }
+
+.over    { text-decoration: overline dashed; }
+.through { text-decoration: line-through dashed; }
+.both    { text-decoration: underline overline dotted; }
+
+.red     { text-decoration: underline dotted red; }
+.green   { text-decoration: underline wavy #00a000; }
+.order   { text-decoration: #d00 dashed line-through; }
+.current { color: #06c; text-decoration: underline dashed; }
+
+/* longhands on their own */
+.lh-line  { text-decoration-line: underline; }
+.lh-style { text-decoration-line: underline; text-decoration-style: dotted; }
+.lh-color { text-decoration-line: underline; text-decoration-color: #c0f; }
+
+/* the shorthand resets what it omits; the -line longhand does not */
+.reset { text-decoration-style: dashed; text-decoration: underline; }
+.keep  { text-decoration: overline wavy red; text-decoration-line: underline; }
+
+/* the two idioms that used to lose their underline entirely */
+abbr[title] { text-decoration: underline dotted; cursor: help; }
+a.spell { text-decoration: underline wavy #d00; }
+
+.t2      { text-decoration: underline dashed; text-decoration-thickness: 2px; }
+.t3      { text-decoration: underline dashed; text-decoration-thickness: 3px; }
+.t4      { text-decoration: underline wavy;   text-decoration-thickness: 4px; }
+.t-em    { text-decoration: underline dotted; text-decoration-thickness: .125em; }
+.t-pct   { text-decoration: underline double; text-decoration-thickness: 10%; }
+.t-auto  { text-decoration: underline; text-decoration-thickness: auto; }
+.t-font  { text-decoration: underline; text-decoration-thickness: from-font; }
+.t-zero  { text-decoration: underline; text-decoration-thickness: 0; }
+.t-short { text-decoration: underline 3px wavy #d00; }
+
+.big { font-size: 30px; }
+.big.t-em { text-decoration: underline dashed; text-decoration-thickness: .125em; }
+</style>
+</head>
+<body>
+
+<h2>text-decoration-style</h2>
+<p class="solid">solid &mdash; the default <code>text-decoration: underline solid</code></p>
+<p class="double">double &mdash; two lines <code>underline double</code></p>
+<p class="dotted">dotted &mdash; dots one thickness wide <code>underline dotted</code></p>
+<p class="dashed">dashed &mdash; dashes three thicknesses wide <code>underline dashed</code></p>
+<p class="wavy">wavy &mdash; a zigzag <code>underline wavy</code></p>
+
+<h2>on the other lines</h2>
+<p class="over">overline dashed</p>
+<p class="through">line-through dashed</p>
+<p class="both">underline overline dotted</p>
+
+<h2>text-decoration-color</h2>
+<p class="red">underline dotted red</p>
+<p class="green">underline wavy #00a000</p>
+<p class="order">any order: <code>#d00 dashed line-through</code></p>
+<p class="current">currentColor is the initial value, so this follows <code>color</code></p>
+
+<h2>longhands</h2>
+<p class="lh-line">text-decoration-line: underline</p>
+<p class="lh-style">+ text-decoration-style: dotted</p>
+<p class="lh-color">+ text-decoration-color: #c0f</p>
+
+<h2>shorthand resetting</h2>
+<p class="reset">SOLID: the shorthand after <code>-style: dashed</code> resets it</p>
+<p class="keep">WAVY RED: <code>-line</code> alone must not reset style or colour</p>
+
+<h2>in the wild</h2>
+<p>The <abbr title="World Wide Web Consortium">W3C</abbr> abbr idiom
+   (normalize.css) &mdash; dotted underline, not a missing one.</p>
+<p><a class="spell" href="#">a spell-check style wavy red underline</a></p>
+
+<h2>text-decoration-thickness</h2>
+<p class="t2">2px &mdash; dashes and dots scale with the thickness</p>
+<p class="t3">3px dashed</p>
+<p class="t4">4px wavy</p>
+<p class="t-em">0.125em dotted</p>
+<p class="t-pct">10% (of 1em) double</p>
+<p class="t-auto">auto &mdash; a tenth of the em, as Chrome draws it (1px at 16px text)</p>
+<p class="t-font">from-font &mdash; drawn as auto, there is no font metric to read</p>
+<p class="t-zero">0 &mdash; no line at all</p>
+<p class="t-short">via the shorthand: <code>underline 3px wavy #d00</code></p>
+
+<h2>at 30px, where the thickness grows with the text</h2>
+<p class="big dotted">dotted (auto thickness &mdash; 3px here, 1px at 16px text)</p>
+<p class="big t-em">dashed at .125em &mdash; now ~4px</p>
+<p class="big wavy">wavy</p>
+<p class="big double">double</p>
+
+</body>
+</html>

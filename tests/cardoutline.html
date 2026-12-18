@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>outline paints, and a span-1 subgrid gets one track</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; background: #fff; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+.row { margin: 1px 0; font-family: monospace; overflow-wrap: anywhere; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.note { color: #666; margin: 0.3em 0 0.6em; }
+
+/* ---- ibm.com's "Save big on top products" card ------------------------
+ *
+ * Carbon draws a tile's frame with `outline`, not `border`, and makes the
+ * tile a subgrid of the card group so its rows line up with its neighbours:
+ *
+ *   :host(c4d-card-group-item) .cds--card {
+ *     border: 0; display: grid; grid-row: span 10;
+ *     grid-template-columns: subgrid; grid-template-rows: subgrid;
+ *     outline: 1px solid var(--cds-border-tile-01,#c6c6c6);
+ *   }
+ *
+ * Two things went wrong with that. The outline was computed and never
+ * painted, so the cards had no frame at all; and the subgrid took its
+ * parent's WHOLE two-column template instead of the one column it spans,
+ * so the wrapper inside each card was laid out in half the card's width. */
+#group {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+	width: 480px;
+}
+.card {
+	position: relative;
+	display: grid;
+	grid-template-columns: subgrid;
+	background: #f4f4f4;
+	outline: 1px solid #c00;
+	padding: 6px;
+	min-height: 70px;
+}
+/* The absolute sibling Carbon parks inside the tile: out of flow, so it is
+ * not a grid item and must not claim a column of its own. */
+.card > .edge { position: absolute; inset: 1px; }
+.wrapper { background: #dde; padding: 8px; }
+
+/* ---- the control: same card, no subgrid ------------------------------- */
+#group2 {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+	width: 480px;
+	margin-top: 8px;
+}
+#plain { display: grid; background: #f4f4f4; padding: 6px; }
+#plainwrap { background: #dde; padding: 8px; }
+
+/* ---- outline geometry ------------------------------------------------- *
+ * 3px of outline, pushed 4px clear of the border box. */
+#ring {
+	width: 100px; height: 40px; margin: 16px;
+	background: #eee;
+	outline: 3px solid #06c;
+	outline-offset: 4px;
+}
+</style>
+</head>
+<body>
+
+<h2>Card group (subgrid tiles)</h2>
+<div id="group">
+  <div class="card" id="cardA">
+    <div class="edge"></div>
+    <div class="wrapper" id="wrapA">Code faster with IBM Bob</div>
+  </div>
+  <div class="card" id="cardB">
+    <div class="edge"></div>
+    <div class="wrapper" id="wrapB">Manage AI agents</div>
+  </div>
+</div>
+
+<div id="group2">
+  <div id="plain"><div id="plainwrap">control: no subgrid</div></div>
+  <div></div>
+</div>
+
+<h2>Outline with an offset</h2>
+<div id="ring"></div>
+
+<div id="log"></div>
+
+<script>
+function say(cls, text) {
+  var d = document.createElement('div');
+  d.className = 'row ' + cls;
+  d.appendChild(document.createTextNode(text));
+  document.getElementById('log').appendChild(d);
+}
+function note(text) {
+  var d = document.createElement('div');
+  d.className = 'note';
+  d.appendChild(document.createTextNode(text));
+  document.getElementById('log').appendChild(d);
+}
+function w(id) {
+  return Math.round(document.getElementById(id).getBoundingClientRect().width);
+}
+/* Content width of a box: what a stretched grid item inside it must reach. */
+function inner(id) {
+  var e = document.getElementById(id);
+  var s = getComputedStyle(e);
+  return Math.round(e.getBoundingClientRect().width -
+      parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) -
+      parseFloat(s.borderLeftWidth) - parseFloat(s.borderRightWidth));
+}
+
+function run() {
+  var fails = 0;
+  function chk(name, got, want) {
+    var ok = Math.abs(got - want) <= 1;
+    if (!ok) fails++;
+    say(ok ? 'pass' : 'fail',
+        (ok ? 'PASS ' : 'FAIL ') + name + ' -- got ' + got +
+        ', want ' + want);
+  }
+
+  /* A span-1 subgrid has ONE track, so its only in-flow child fills it.
+   * Before the fix the card copied both of the group's columns and the
+   * wrapper came out at half. */
+  chk('subgrid card A wrapper fills the card', w('wrapA'), inner('cardA'));
+  chk('subgrid card B wrapper fills the card', w('wrapB'), inner('cardB'));
+  chk('control (no subgrid) fills its card', w('plainwrap'), inner('plain'));
+  chk('both cards are the same width', w('cardA'), w('cardB'));
+
+  var g = getComputedStyle(document.getElementById('ring'));
+  var ok = (g.outlineStyle === 'solid');
+  if (!ok) fails++;
+  say(ok ? 'pass' : 'fail',
+      (ok ? 'PASS ' : 'FAIL ') +
+      'outline computes -- style=' + g.outlineStyle +
+      ' width=' + g.outlineWidth + ' offset=' + g.outlineOffset +
+      ' colour=' + g.outlineColor);
+
+  note('Expected picture: each grey card is framed by a thin RED line on its ' +
+       'own edge, the lavender block inside reaches both sides of the grey ' +
+       'card, and the small grey box lower down wears a 3px BLUE ring ' +
+       'standing 4px clear of it.');
+
+  say(fails ? 'fail' : 'pass',
+      fails ? ('cardoutline= ' + fails + ' FAIL') : 'cardoutline= ALL PASS');
+}
+
+if (document.readyState === 'complete') run();
+else window.addEventListener('load', run);
+</script>
+</body>
+</html>

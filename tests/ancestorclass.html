@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>A class added to an ANCESTOR must restyle its descendants</title>
+<!--
+  `.wrap img { opacity: 0 }` plus `.wrap .ready img { opacity: 1 }` is the
+  lazy-image idiom: the loader adds `ready` to the WRAPPER and the image
+  fades up. Nothing about the wrapper's own style changes -- the only rule
+  the new class takes part in styles a DESCENDANT.
+
+  thegoodocs.com is exactly this shape:
+
+      .hover-card__new img                   { opacity: 0 }
+      .hover-card__new .loaded-success img   { opacity: 1; transition: all .3s }
+
+  and its <img class="card--image"> stayed at opacity 0 for the rest of the
+  session, so every lazily loaded card stayed blank even though the image had
+  been fetched, decoded and laid out (2026-08-30).
+
+  The general rule: a class on an element can qualify OTHER elements' matches
+  through a descendant combinator, so adding or removing it has to invalidate
+  the subtree, not just the element.
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 30em; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+
+/* ---- the fixtures ------------------------------------------------- */
+#fixtures { position: absolute; left: -9999px; top: 0; width: 400px; }
+
+/* the page's shape, one for one */
+.wrap img { opacity: 0; }
+.wrap .ready img { opacity: 1; }
+
+/* the same through a child combinator */
+.wrap2 > .ready2 > b { color: rgb(0, 128, 0); }
+.wrap2 b { color: rgb(255, 0, 0); }
+
+/* a descendant sized by an ancestor's class */
+.wrap3 i { width: 10px; height: 10px; display: block; }
+.wrap3 .ready3 i { width: 55px; }
+
+/* and one where the ancestor's own style does change, which always
+ * worked: the descendant invalidates off the parent's new style */
+.wrap4 .ready4 { color: rgb(0, 0, 255); }
+.wrap4 .ready4 u { text-decoration: none; letter-spacing: 4px; }
+</style>
+
+<h1>Ancestor class → descendant restyle</h1>
+<p class=lede>Adding a class to a wrapper must re-run selection for what is
+inside it, even when the wrapper's own style is unchanged.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=fixtures>
+  <div class=wrap><span id=mid1><img id=im1 alt=""></span></div>
+  <div class=wrap2><span id=mid2><b id=b1>x</b></span></div>
+  <div class=wrap3><span id=mid3><i id=i1></i></span></div>
+  <div class=wrap4><span id=mid4><u id=u1>x</u></span></div>
+</div>
+
+<script>
+/* Deferred to `load`, deliberately. During parsing there is no cascade to
+ * invalidate yet -- the reads answer from the provisional context and the
+ * invalidation path this fixture is about never runs. The mutation it models
+ * (a lazy-image loader adding a class to a wrapper) always happens on a
+ * finished document, so measure there. */
+window.addEventListener('load', function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+
+	function check(name, want, got) {
+		var ok = String(got) === String(want);
+		var cls = ok ? 'ok' : 'bad';
+		var tr;
+
+		if (ok) { pass++; } else { fail++; }
+		tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = got;
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function cs(id, prop) {
+		return window.getComputedStyle(
+			document.getElementById(id)).getPropertyValue(prop);
+	}
+
+	/* ---- descendant combinator, the page's own shape -------------- */
+	check('before: .wrap img is transparent', '0', cs('im1', 'opacity'));
+	document.getElementById('mid1').className = 'ready';
+	check('after adding .ready to the wrapper', '1', cs('im1', 'opacity'));
+	document.getElementById('mid1').className = '';
+	check('and removing it again', '0', cs('im1', 'opacity'));
+
+	/* ---- child combinator ---------------------------------------- */
+	check('before: .wrap2 b is red', 'rgb(255, 0, 0)', cs('b1', 'color'));
+	document.getElementById('mid2').className = 'ready2';
+	check('after adding .ready2', 'rgb(0, 128, 0)', cs('b1', 'color'));
+
+	/* ---- a geometric property, not just a colour ------------------ */
+	check('before: .wrap3 i is 10px', '10px', cs('i1', 'width'));
+	document.getElementById('mid3').className = 'ready3';
+	check('after adding .ready3', '55px', cs('i1', 'width'));
+	check('  and the box agrees',
+	      55, Math.round(
+		      document.getElementById('i1')
+			      .getBoundingClientRect().width));
+
+	/* ---- the case that always worked: the ancestor changes too ---- */
+	document.getElementById('mid4').className = 'ready4';
+	check('ancestor whose OWN style changes still works', '4px',
+	      cs('u1', 'letter-spacing'));
+
+	/* ---- classList, not just className --------------------------- */
+	document.getElementById('mid1').classList.add('ready');
+	check('classList.add on the wrapper', '1', cs('im1', 'opacity'));
+	document.getElementById('mid1').classList.remove('ready');
+	check('classList.remove on the wrapper', '0', cs('im1', 'opacity'));
+
+	(function () {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}());
+	try {
+		console.log('ANCESTORCLASS pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}, false);
+</script>

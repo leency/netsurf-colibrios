@@ -27,7 +27,8 @@ typedef enum hubbub_treebuilder_opttype {
 	HUBBUB_TREEBUILDER_ERROR_HANDLER,
 	HUBBUB_TREEBUILDER_TREE_HANDLER,
 	HUBBUB_TREEBUILDER_DOCUMENT_NODE,
-	HUBBUB_TREEBUILDER_ENABLE_SCRIPTING
+	HUBBUB_TREEBUILDER_ENABLE_SCRIPTING,
+	HUBBUB_TREEBUILDER_FRAGMENT_CONTEXT
 } hubbub_treebuilder_opttype;
 
 /**
@@ -44,6 +45,12 @@ typedef union hubbub_treebuilder_optparams {
 	void *document_node;			/**< The document node */
 
 	bool enable_scripting;			/**< Enable scripting */
+
+	struct {
+		const uint8_t *name;		/**< Context element name */
+		size_t len;			/**< Its length in bytes */
+		hubbub_ns ns;			/**< Its namespace */
+	} fragment_context;			/**< Fragment parsing context */
 } hubbub_treebuilder_optparams;
 
 /* Create a hubbub treebuilder */

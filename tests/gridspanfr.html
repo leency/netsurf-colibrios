@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>min-content contributions: scroll-container flex items, grid items crossing fr tracks</title>
+<!--
+  Two rules that used to be confused with each other.
+
+  1. A flex item that is a scroll container (overflow: hidden/auto/scroll)
+     still contributes its FULL min-content width to its container's
+     min-content size (css-flexbox-1 s9.9.1). Its automatic minimum main size
+     is zero (s4.5), but that is a floor on the item during layout, not a
+     discount on what the container asks for. consent.google.com's language
+     menu is an absolutely positioned `min-width: 112px` surface whose rows
+     are `display: flex` around a clipping nowrap label; zeroing the label's
+     contribution made the menu 112px wide instead of the widest row.
+
+  2. A grid item that spans more than one track, one of them flexible, has an
+     automatic minimum of ZERO (css-grid-1 s6.6), whatever its content -- only
+     a declared min-width or width can widen the fr tracks. gitea's "Latest
+     commit" bar spans `2fr 3fr auto` with 832px of nowrap text and must not
+     push the table under the sidebar.
+
+  Fixed-width blocks stand in for text so the numbers do not move with the
+  font. Expected values were measured in Chrome 141 on this exact markup.
+-->
+<style>
+html, body { margin: 0; font: 16px/22px sans-serif; }
+.box { height: 10px; background: #c33; }
+.w142 { width: 142px; }
+.w435 { width: 435px; }
+.w20 { width: 20px; background: #3c3; }
+.probe { outline: 1px solid #39c; margin-bottom: 4px; }
+
+/* 1. flex containers sized to their min-content */
+.mc { display: flex; width: min-content; }
+#f1 .item { display: flex; overflow: hidden; white-space: nowrap; padding: 0 6px; flex-grow: 1; }
+#f2 .item { display: block; overflow: hidden; flex: 1 1 0; }
+#f3 .item { display: block; overflow: hidden; flex: 1 1 auto; min-width: 0; }
+#f4 .item { display: block; overflow: auto; flex: 1 1 auto; }
+#f5 .item { display: block; overflow: hidden; flex: 1 1 auto; width: 0; }
+
+/* the google menu: abs-pos shrink-to-fit in a narrow containing block */
+.anchor { position: relative; width: 88px; height: 60px; }
+.menu { position: absolute; top: 0; left: 0; display: inline-block; min-width: 112px; }
+.menu ul { margin: 0; padding: 0; list-style: none; }
+.menu li { display: flex; padding: 0 16px 0 55px; }
+.menu .label { display: flex; overflow: hidden; white-space: nowrap; padding: 0 6px; flex-grow: 1; }
+/* the real menu wraps its list in a scrolling box */
+.menu .list { overflow-y: auto; max-height: 521px; }
+
+/* 2. grids with a spanning item */
+.g { display: grid; grid-template-columns: 1fr 1fr; }
+#g1 { width: min-content; }
+#g2 { width: min-content; }
+#g2 .span { overflow: hidden; }
+#g3 { width: 300px; }
+#g4 { width: 300px; grid-template-columns: 1fr auto; }
+#g5 { width: 300px; }
+#g5 .span { min-width: 500px; }
+#g6 { width: 300px; }
+#g6 .span { display: flex; }
+#g6 .span .box { flex: 1 1 auto; overflow: hidden; }
+#g7 { width: 300px; }
+.span { grid-column: 1 / 3; }
+#out { font: 13px/18px monospace; white-space: pre; }
+.fail { color: #c00; font-weight: bold; }
+</style>
+
+<div class="probe mc" id="f1"><div class="item"><div class="box w142"></div></div></div>
+<div class="probe mc" id="f2"><div class="item"><div class="box w142"></div></div></div>
+<div class="probe mc" id="f3"><div class="item"><div class="box w142"></div></div></div>
+<div class="probe mc" id="f4"><div class="item"><div class="box w142"></div></div></div>
+<div class="probe mc" id="f5"><div class="item"><div class="box w142"></div></div></div>
+
+<div class="anchor"><div class="menu" id="menu"><ul>
+	<li><span class="label"><span class="box w142"></span></span></li>
+	<li><span class="label"><span class="box w20"></span></span></li>
+</ul></div></div>
+
+<div class="anchor"><div class="menu" id="menu2"><div class="list"><ul>
+	<li><span class="label"><span class="box w142"></span></span></li>
+	<li><span class="label"><span class="box w20"></span></span></li>
+</ul></div></div></div>
+
+<div class="probe g" id="g1"><div class="span"><div class="box w435"></div></div><div class="box w20"></div><div class="box w20"></div></div>
+<div class="probe g" id="g2"><div class="span"><div class="box w435"></div></div><div class="box w20"></div><div class="box w20"></div></div>
+<div class="probe g" id="g3"><div class="span"><div class="box w435"></div></div><div class="box w20"></div><div class="box w20"></div></div>
+<div class="probe g" id="g4"><div class="span"><div class="box w435"></div></div><div class="box w20"></div><div class="box w20"></div></div>
+<div class="probe g" id="g5"><div class="span"><div class="box w435"></div></div><div class="box w20"></div><div class="box w20"></div></div>
+<div class="probe g" id="g6"><div class="span"><div class="box w435"></div></div><div class="box w20"></div><div class="box w20"></div></div>
+<div class="probe g" id="g7"><div><div class="box w435"></div></div><div class="box w20"></div></div>
+
+<div id="out"></div>
+<script>
+window.onload = function () {
+	var lines = [], fails = 0;
+
+	function check(what, got, want) {
+		var ok = got === want;
+		if (!ok) fails++;
+		lines.push((ok ? 'ok   ' : 'FAIL ') + what +
+			': ' + got + (ok ? '' : ' (want ' + want + ')'));
+	}
+	function w(id) {
+		return Math.round(document.getElementById(id).offsetWidth);
+	}
+	function cols(id) {
+		var g = document.getElementById(id), out = [];
+		var kids = g.children;
+		/* the two 20px cells sit in the second row: their offsetLeft
+		 * gives the first track's width, the grid's width the rest */
+		out.push(Math.round(kids[kids.length - 1].offsetLeft -
+				g.offsetLeft));
+		return out[0];
+	}
+
+	check('f1 flex overflow:hidden nowrap item, padding 6+6', w('f1'), 154);
+	check('f2 flex overflow:hidden flex:1 1 0', w('f2'), 142);
+	check('f3 flex overflow:hidden min-width:0', w('f3'), 142);
+	/* Chrome: 142. This port deliberately zeroes the min-content of an
+	 * overflow:auto/scroll BLOCK (layout_minmax_block_inner(): a nowrap
+	 * carousel rail must not widen every ancestor, which a block here
+	 * does), so the item has nothing to contribute. Printed, not
+	 * asserted. */
+	lines.push('     f4 flex overflow:auto (Chrome 142; port zeroes scroll blocks): ' +
+		w('f4'));
+	check('f5 flex overflow:hidden width:0', w('f5'), 0);
+
+	check('menu abs-pos shrink-to-fit (55+6+142+6+16)', w('menu'), 225);
+	check('menu2 same, list wrapped in overflow-y:auto', w('menu2'), 225);
+
+	check('g1 1fr 1fr width:min-content, 435px spanning item', w('g1'), 40);
+	check('g2 same, spanning item overflow:hidden', w('g2'), 40);
+	check('g3 300px, second track starts at', cols('g3'), 150);
+	check('g4 1fr auto 300px, auto track starts at', cols('g4'), 280);
+	check('g5 spanning item min-width:500 -> 250/250', cols('g5'), 250);
+	check('g5 grid stays 300', w('g5'), 300);
+	check('g6 spanning flex row w/ clipping item -> 150/150', cols('g6'), 150);
+	check('g7 single 1fr track keeps its content minimum', cols('g7'), 435);
+
+	lines.push('');
+	lines.push(fails === 0 ? 'PASS' : 'FAIL (' + fails + ')');
+
+	var out = document.getElementById('out');
+	out.textContent = lines.join('\n');
+	if (fails) out.className = 'fail';
+};
+</script>

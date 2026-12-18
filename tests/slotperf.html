@@ -1,0 +1,149 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>slotperf</title>
+<style>body{font:13px monospace}</style>
+<pre id="out">running...</pre>
+<script>
+/* What the slotchange scan costs on a page built out of web components.
+ *
+ * ibm.com (Carbon/c4d) spent 53.6s of a 301s load in three fires of the
+ * polyfill's slotScanRun: the pending-root list was de-duplicated with
+ * indexOf() (O(roots^2) before the scan even starts) and the scan then
+ * re-walked each host's light children once PER SLOT.
+ *
+ * This builds the same shape -- many hosts, each with a shadow root of
+ * several named slots and a pile of light children, all in ONE synchronous
+ * burst so every root lands in a single deferred scan -- and reports the
+ * wall time of that scan plus a correctness check on what it decided.
+ *
+ * The numbers are a guest measurement: read them from this page, not from
+ * a host browser, where both shapes are native and cost nothing. */
+var HOSTS = 200;          /* shadow roots marked in one burst */
+var SLOTS = 4;            /* slots per root: default + three named */
+var KIDS = 30;            /* light children per host */
+
+var log = [];
+var fired = 0;
+
+function report(ok) {
+  var verdict = ok ? 'ALL PASS' : 'FAIL';
+
+  document.getElementById('out').textContent = log.join('\n') + '\n' + verdict;
+  /* Also to the console, so the verdict and the timing land in the guest
+   * log and can be read back from an image instead of off the screen. */
+  console.log('slotperf: ' + verdict + ' -- ' + log.join(' | '));
+}
+
+var roots = [];           /* kept here rather than read back through
+                             .shadowRoot, so the fixture measures the scan
+                             and not the accessor */
+
+function build() {
+  var names = ['', 'head', 'body', 'foot'];
+  var i, j, host, root, slot, kid;
+
+  for (i = 0; i < HOSTS; i++) {
+    host = document.createElement('x-perf');
+    document.body.appendChild(host);
+
+    /* Light children first, so the scan has something to assign. Spread
+     * over the slot names, plus a few the named slots must NOT claim. */
+    for (j = 0; j < KIDS; j++) {
+      kid = document.createElement('span');
+      if (j % 5 !== 0) {
+        kid.setAttribute('slot', names[j % SLOTS]);
+      }
+      kid.textContent = 'k' + j;
+      host.appendChild(kid);
+    }
+
+    root = host.attachShadow({ mode: 'open' });
+    roots.push(root);
+    for (j = 0; j < SLOTS; j++) {
+      slot = document.createElement('slot');
+      if (names[j] !== '') {
+        slot.setAttribute('name', names[j]);
+      }
+      slot.addEventListener('slotchange', function () { fired++; });
+      root.appendChild(slot);
+    }
+  }
+}
+
+/* What the scan should decide, computed the slow honest way. A child with
+ * no slot attribute goes to the default slot; every other one goes to the
+ * slot whose name it asks for. */
+function expected() {
+  var names = ['', 'head', 'body', 'foot'];
+  var want = [0, 0, 0, 0];
+  var j, name, k;
+
+  for (j = 0; j < KIDS; j++) {
+    name = (j % 5 === 0) ? '' : names[j % SLOTS];
+    for (k = 0; k < SLOTS; k++) {
+      if (names[k] === name) {
+        want[k]++;
+      }
+    }
+  }
+
+  return want;
+}
+
+var t0 = Date.now();
+build();
+var tBuild = Date.now() - t0;
+
+/* The scan was armed by the first mutation above and runs as a task, so a
+ * task queued now lands after it. */
+var tScan0 = Date.now();
+setTimeout(function () {
+  var tScan = Date.now() - tScan0;
+  var want = expected();
+  var ok = true;
+  var i, j, slots, got;
+
+  log.push('build ' + HOSTS + ' hosts x ' + SLOTS + ' slots x ' +
+           KIDS + ' children: ' + tBuild + 'ms');
+  log.push('slotchange scan: ' + tScan + 'ms, ' + fired + ' events');
+
+  /* Every slot that ends up with children must have been told about it,
+   * and assignedNodes() must agree with the hand-computed answer. */
+  for (i = 0; i < roots.length && ok; i++) {
+    slots = roots[i].querySelectorAll('slot');
+    if (slots.length !== SLOTS) {
+      log.push('FAIL host ' + i + ' has ' + slots.length + ' slots');
+      ok = false;
+      break;
+    }
+    for (j = 0; j < SLOTS; j++) {
+      got = slots[j].assignedNodes().length;
+      if (got !== want[j]) {
+        log.push('FAIL host ' + i + ' slot ' + j + ': assigned ' + got +
+                 ', want ' + want[j]);
+        ok = false;
+        break;
+      }
+    }
+  }
+  if (ok) {
+    log.push('PASS assignedNodes agrees on all ' + roots.length + ' hosts');
+  }
+
+  /* Each slot that gained children transitions 0 -> n exactly once. */
+  var wantFired = 0;
+  for (j = 0; j < SLOTS; j++) {
+    if (want[j] > 0) {
+      wantFired += HOSTS;
+    }
+  }
+  if (fired === wantFired) {
+    log.push('PASS slotchange fired ' + fired + ' times');
+  } else {
+    log.push('FAIL slotchange fired ' + fired + ', want ' + wantFired);
+    ok = false;
+  }
+
+  report(ok);
+}, 0);
+</script>

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Pointer Events</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+#pad { width: 260px; height: 120px; background: #cfe; border: 2px solid #069;
+       margin: 8px 0; }
+#pad.grab { background: #fda; }
+#log { white-space: pre; font: 12px monospace; border: 1px solid #999;
+       padding: 6px; height: 150px; overflow: auto; }
+.ok  { color: #060; }
+.bad { color: #c00; font-weight: bold; }
+td { padding: 1px 8px 1px 0; }
+</style>
+</head>
+<body>
+
+<h3>1. Interface</h3>
+<table id="iface"></table>
+
+<h3>2. Live dispatch</h3>
+<p>Press and drag inside the box. The box takes pointer capture on
+<code>pointerdown</code>, so the moves must keep arriving even once the
+pointer is outside it, and it must go back to green on release.</p>
+<div id="pad">drag me</div>
+<div id="log"></div>
+
+<script>
+var out = [];
+function row(name, got, want) {
+    var ok = (want === undefined) ? !!got : (got === want);
+    out.push('<tr><td>' + name + '</td><td class="' + (ok ? 'ok' : 'bad') +
+             '">' + (ok ? 'PASS' : 'FAIL') + '</td><td>' + String(got) +
+             '</td></tr>');
+    return ok;
+}
+
+row('window.PointerEvent is a function', typeof window.PointerEvent,
+    'function');
+
+var e = null;
+try { e = new PointerEvent('pointerdown', {
+        bubbles: true, cancelable: true, clientX: 11, clientY: 22,
+        buttons: 1, pointerType: 'pen', isPrimary: true, pointerId: 7 }); }
+catch (err) { e = err; }
+
+row('constructs', e instanceof PointerEvent, true);
+row('is also a MouseEvent', e instanceof MouseEvent, true);
+row('is also an Event', e instanceof Event, true);
+row('type', e.type, 'pointerdown');
+row('clientX from init', e.clientX, 11);
+row('buttons from init', e.buttons, 1);
+row('pointerType from init', e.pointerType, 'pen');
+row('pointerId from init', e.pointerId, 7);
+row('isPrimary from init', e.isPrimary, true);
+
+var d = new PointerEvent('pointermove', {});
+row('default pointerType', d.pointerType, 'mouse');
+row('default pointerId', d.pointerId, 1);
+row('default width', d.width, 1);
+row('default tiltX', d.tiltX, 0);
+row('pressure with no button', d.pressure, 0);
+row('getCoalescedEvents() length', d.getCoalescedEvents().length, 1);
+row('getPredictedEvents() length', d.getPredictedEvents().length, 0);
+
+var pad = document.getElementById('pad');
+row('setPointerCapture exists', typeof pad.setPointerCapture, 'function');
+row('hasPointerCapture exists', typeof pad.hasPointerCapture, 'function');
+row('onpointerdown attribute slot', 'onpointerdown' in pad, true);
+
+/* Synthetic dispatch reaches a pointerdown listener. */
+var heard = 0;
+pad.addEventListener('pointerdown', function (ev) {
+    heard = (ev instanceof PointerEvent) ? 2 : 1;
+});
+pad.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+row('dispatched pointerdown was heard as a PointerEvent', heard, 2);
+
+document.getElementById('iface').innerHTML = out.join('');
+
+/* --- live half ------------------------------------------------------- */
+var log = document.getElementById('log');
+var moves = 0, lines = [];
+function say(s) {
+    lines.push(s);
+    if (lines.length > 12) { lines.shift(); }
+    log.textContent = lines.join('\n');
+}
+
+pad.addEventListener('pointerdown', function (ev) {
+    moves = 0;
+    pad.className = 'grab';
+    pad.setPointerCapture(ev.pointerId);
+    say('pointerdown  id=' + ev.pointerId + ' type=' + ev.pointerType +
+        ' pressure=' + ev.pressure + ' captured=' +
+        pad.hasPointerCapture(ev.pointerId));
+});
+pad.addEventListener('pointermove', function (ev) {
+    moves++;
+    if (moves % 5 === 1) {
+        say('pointermove  ' + ev.clientX + ',' + ev.clientY +
+            '  buttons=' + ev.buttons + ' (' + moves + ')');
+    }
+});
+pad.addEventListener('pointerup', function (ev) {
+    pad.className = '';
+    say('pointerup    after ' + moves + ' moves');
+});
+pad.addEventListener('lostpointercapture', function () {
+    say('lostpointercapture');
+});
+pad.addEventListener('gotpointercapture', function () {
+    say('gotpointercapture');
+});
+say('waiting for a press');
+</script>
+</body>
+</html>

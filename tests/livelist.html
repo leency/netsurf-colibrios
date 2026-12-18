@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Live lists: a NodeList/HTMLCollection still sees every change</title>
+<!--
+  getElementsByTagName and friends walked the subtree from the root on EVERY
+  .length and EVERY [i], so reading a list of N matches out of a document of M
+  nodes cost O(N*M). Sizzle indexes straight through `Expr.find.TAG("*", ctx)`,
+  so one $('div') on thegoodocs.com (6883 elements) took 11.5 s against 40 ms
+  for the same query through querySelectorAll, which answers with a snapshot;
+  every click on the page froze the browser for 10-25 s (2026-08-30).
+
+  The walk is memoised now -- length, plus the last (index, node) answered so
+  sequential iteration resumes instead of restarting -- stamped with a document
+  generation that every node attach/detach and every attribute write bumps.
+
+  This fixture is the other half of that: the list must still be LIVE. Every
+  check below mutates the document and immediately asks the same list object
+  the question again, including the cases the cache is most likely to get
+  wrong -- reading before the change, and going backwards.
+
+  getElementsByClassName and getElementsByName were left out of the first
+  version of this file: they answered with a plain array in this port, a
+  static snapshot where the spec asks for a live HTMLCollection and a live
+  NodeList, so asserting liveness either way would have made the file
+  disagree with the browser it is checked against. That was a trade made
+  while a live list was expensive, and the memoised walk above is what paid
+  for undoing it -- both are backed by a real libdom collection now
+  (dom_html_collection_create_by_class_name), so the last two groups check
+  them like the rest.
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 32em; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+#fixtures { position: absolute; left: -9999px; top: 0; }
+</style>
+
+<h1>Live lists</h1>
+<p class=lede>The walk is cached; the list is still live.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=fixtures><div id=box>
+	<p class=a>1</p><p class=a>2</p><p class=a>3</p>
+</div><div id=cls class=lc>
+	<p id=c1 class="lc ld">1</p><p id=c2 class=lc>2</p><p id=c3 class="lc ld">3</p>
+</div><div id=nm>
+	<input id=n1 name=lq><input id=n2 name=lq><input id=n3 name=lr>
+</div></div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+	var box = document.getElementById('box');
+
+	function show(v) {
+		if (typeof v === 'string') return JSON.stringify(v);
+		if (v === undefined) return 'undefined';
+		if (v === null) return 'null';
+		return String(v);
+	}
+
+	function check(name, want, fn) {
+		var got, ok, cls, tr;
+		try {
+			var r = fn();
+			got = r[0];
+			ok = r[1];
+		} catch (e) {
+			got = 'threw: ' + e;
+			ok = false;
+		}
+		if (ok) { pass++; cls = 'ok'; } else { fail++; cls = 'bad'; }
+
+		tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = show(got);
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	function mkp(cls, text) {
+		var p = document.createElement('p');
+		p.className = cls;
+		p.textContent = text;
+		return p;
+	}
+
+	function texts(list) {
+		var i, out = [];
+		for (i = 0; i < list.length; i++) out.push(list[i].textContent);
+		return out.join(',');
+	}
+
+	/* ---- length ------------------------------------------------- */
+	group('length follows the tree');
+
+	var ps = box.getElementsByTagName('p');
+
+	check('starts at 3', '3', function () {
+		return [ps.length, ps.length === 3];
+	});
+
+	check('append -> 4', '4', function () {
+		box.appendChild(mkp('a', '4'));
+		return [ps.length, ps.length === 4];
+	});
+
+	check('remove -> 3', '3', function () {
+		box.removeChild(box.lastChild);
+		return [ps.length, ps.length === 3];
+	});
+
+	check('insert in the middle -> 4', '4', function () {
+		box.insertBefore(mkp('a', 'X'), ps[1]);
+		return [ps.length, ps.length === 4];
+	});
+
+	/* ---- indexing ----------------------------------------------- */
+	group('indexing follows the tree');
+
+	check('order after the middle insert', '1,X,2,3', function () {
+		var t = texts(ps);
+		return [t, t === '1,X,2,3'];
+	});
+
+	check('same list read backwards', '3,2,X,1', function () {
+		var i, out = [];
+		for (i = ps.length - 1; i >= 0; i--)
+			out.push(ps[i].textContent);
+		return [out.join(','), out.join(',') === '3,2,X,1'];
+	});
+
+	check('one past the end is undefined-ish', 'true', function () {
+		var v = ps[ps.length];
+		return [show(v), v === undefined || v === null];
+	});
+
+	check('reading [2], then inserting before it, moves it', 'X', function () {
+		var before = ps[2].textContent;	/* "2" -- warms the cache */
+		box.insertBefore(mkp('a', 'Y'), box.firstElementChild);
+		/* everything shifted right by one */
+		return [ps[2].textContent,
+			before === '2' && ps[2].textContent === 'X'];
+	});
+
+	check('order after the head insert', 'Y,1,X,2,3', function () {
+		var t = texts(ps);
+		return [t, t === 'Y,1,X,2,3'];
+	});
+
+	check('removing the node the cache last answered with', 'Y,1,2,3',
+	      function () {
+		var it = ps[2];			/* "X" -- warms the cache */
+		box.removeChild(it);
+		return [texts(ps), texts(ps) === 'Y,1,2,3'];
+	});
+
+	/* ---- a real live HTMLCollection ------------------------------ */
+	group('HTMLCollection (table.rows) follows the tree');
+
+	var tbl = document.createElement('table');
+	var tb = document.createElement('tbody');
+
+	tbl.appendChild(tb);
+	document.getElementById('fixtures').appendChild(tbl);
+	tb.appendChild(document.createElement('tr'));
+	tb.appendChild(document.createElement('tr'));
+
+	var rows = tbl.rows;
+
+	check('starts at 2', '2', function () {
+		return [rows.length, rows.length === 2];
+	});
+
+	check('append a row -> 3', '3', function () {
+		tb.appendChild(document.createElement('tr'));
+		return [rows.length, rows.length === 3];
+	});
+
+	check('rows[2] is the one just added', 'true', function () {
+		var r = rows[2];
+		return [!!r && r.nodeName, !!r && r.nodeName === 'TR'];
+	});
+
+	check('insert at the head, rows[0] moves', 'true', function () {
+		var was = rows[0];
+		tb.insertBefore(document.createElement('tr'), tb.firstChild);
+		return [rows.length + ' rows, head changed: ' +
+			(rows[0] !== was),
+			rows.length === 4 && rows[0] !== was];
+	});
+
+	check('remove two -> 2', '2', function () {
+		tb.removeChild(tb.firstChild);
+		tb.removeChild(tb.firstChild);
+		return [rows.length, rows.length === 2];
+	});
+
+	/* ---- childNodes is a NodeList too ---------------------------- */
+	group('childNodes');
+
+	var kids = box.childNodes;
+
+	check('length moves with an append', '+1', function () {
+		var n0 = kids.length;
+		box.appendChild(document.createTextNode('t'));
+		return [(kids.length - n0 >= 1) ? '+1' : (kids.length - n0),
+			kids.length === n0 + 1];
+	});
+
+	check('last child is the text node just added', 't', function () {
+		var v = kids[kids.length - 1];
+		return [v && v.nodeValue, v && v.nodeValue === 't'];
+	});
+
+	/* ---- a fresh list of the whole document ---------------------- */
+	group('document-wide');
+
+	check('getElementsByTagName("*") counts every element', 'true',
+	      function () {
+		var all = document.getElementsByTagName('*');
+		var n = all.length;
+		var seen = 0, i;
+
+		for (i = 0; i < n; i++) if (all[i].nodeType === 1) seen++;
+		return [n + ' read ' + seen, n > 0 && seen === n];
+	});
+
+	check('...and grows when the document does', '+1', function () {
+		var all = document.getElementsByTagName('*');
+		var n0 = all.length;
+		document.body.appendChild(mkp('z', 'zz'));
+		return [all.length - n0, all.length === n0 + 1];
+	});
+
+	/* ---- getElementsByClassName ---------------------------------- */
+	group('getElementsByClassName is live');
+
+	var clsbox = document.getElementById('cls');
+	var c1 = document.getElementById('c1');
+	var c2 = document.getElementById('c2');
+	var lc = clsbox.getElementsByClassName('lc');
+	var lcd = clsbox.getElementsByClassName('lc ld');
+
+	check('not the static array it used to be', 'false', function () {
+		return [Array.isArray(lc), Array.isArray(lc) === false];
+	});
+
+	check('descendants only -- the root carries the class too', '1,2,3',
+	      function () {
+		return [texts(lc), texts(lc) === '1,2,3' && lc.length === 3];
+	});
+
+	check('two names: an element must have both', '1,3', function () {
+		return [texts(lcd), texts(lcd) === '1,3'];
+	});
+
+	check('the document-wide call DOES include that root', '4',
+	      function () {
+		var all = document.getElementsByClassName('lc');
+		return [all.length, all.length === 4];
+	});
+
+	check('dropping a class shrinks the same list object', '1,3',
+	      function () {
+		c2.className = 'gone';
+		return [texts(lc), texts(lc) === '1,3' && lc.length === 2];
+	});
+
+	check('classList.add grows it again', '1,2,3', function () {
+		c2.classList.add('lc');
+		return [texts(lc), texts(lc) === '1,2,3' && lc.length === 3];
+	});
+
+	check('...and the two-name list only once both are on', '1,3 -> 1,2,3',
+	      function () {
+		var before = texts(lcd);	/* "1,3" -- warms the cache */
+		c2.classList.add('ld');
+		return [before + ' -> ' + texts(lcd),
+			before === '1,3' && texts(lcd) === '1,2,3'];
+	});
+
+	check('appending a matching element', '1,2,3,4', function () {
+		clsbox.appendChild(mkp('lc ld', '4'));
+		return [texts(lc),
+			texts(lc) === '1,2,3,4' && texts(lcd) === '1,2,3,4'];
+	});
+
+	check('removing one', '2,3,4', function () {
+		clsbox.removeChild(c1);
+		return [texts(lc), texts(lc) === '2,3,4'];
+	});
+
+	check('same list read backwards', '4,3,2', function () {
+		var i, out = [];
+		for (i = lc.length - 1; i >= 0; i--)
+			out.push(lc[i].textContent);
+		return [out.join(','), out.join(',') === '4,3,2'];
+	});
+
+	check('lc[0] is lc.item(0)', 'true', function () {
+		var same = lc[0] === lc.item(0);
+		return [same, same === true];
+	});
+
+	check('one past the end is undefined-ish', 'true', function () {
+		var v = lc[lc.length];
+		return [show(v), v === undefined || v === null];
+	});
+
+	check('an empty name list matches nothing', '0', function () {
+		var e = clsbox.getElementsByClassName('');
+		return [e.length, e.length === 0];
+	});
+
+	check('...and so does whitespace only', '0', function () {
+		var e = clsbox.getElementsByClassName(' \t\n ');
+		return [e.length, e.length === 0];
+	});
+
+	/* ---- getElementsByName --------------------------------------- */
+	group('getElementsByName is live');
+
+	var nmbox = document.getElementById('nm');
+	var byq = document.getElementsByName('lq');
+
+	check('starts at 2', '2', function () {
+		return [byq.length, byq.length === 2];
+	});
+
+	check('renaming one drops it out', '1', function () {
+		document.getElementById('n1').name = 'lr';
+		return [byq.length, byq.length === 1];
+	});
+
+	check('appending one picks it up', '2', function () {
+		var el = document.createElement('input');
+		el.name = 'lq';
+		nmbox.appendChild(el);
+		return [byq.length, byq.length === 2];
+	});
+
+	check('the value is matched exactly', '0', function () {
+		var n = document.getElementsByName('lq ').length;
+		return [n, n === 0];
+	});
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}
+
+	summarise();
+	try {
+		console.log('LIVELIST pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}());
+</script>

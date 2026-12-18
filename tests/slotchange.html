@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>slotchange</title>
+<style>body{font:13px monospace}</style>
+<pre id="out">running...</pre>
+<script>
+/* The Lit idiom microsoft.com gates its content on: a wrapper rendered
+ * display:none until a @slotchange handler flips the "slot is empty" state.
+ * Four shapes: children before attachShadow, a child appended after, a
+ * forwarded (slot-inside-slot) chain, and removal back to empty. */
+var log = [];
+function report() {
+  var verdict = log.every(function (l) { return l.indexOf('PASS') === 0; }) ?
+                  'ALL PASS' : 'FAIL';
+
+  document.getElementById('out').textContent = log.join('\n') + '\n' + verdict;
+  /* Also to the console, so the verdict lands in the guest log and the
+   * fixture can be read back from an image instead of off the screen. */
+  console.log('slotchange: ' + verdict + ' -- ' + log.join(' | '));
+}
+
+function mkHost(tag, renderFn) {
+  var host = document.createElement(tag);
+  document.body.appendChild(host);
+  var root = host.attachShadow({mode: 'open'});
+  renderFn(host, root);
+  return host;
+}
+
+var fired = {};
+
+/* 1: light child exists BEFORE the shadow renders its slot */
+var h1 = document.createElement('x-a');
+h1.innerHTML = '<span>content</span>';
+document.body.appendChild(h1);
+var r1 = h1.attachShadow({mode: 'open'});
+var w1 = document.createElement('div');
+w1.style.display = 'none';
+var s1 = document.createElement('slot');
+s1.addEventListener('slotchange', function () {
+  fired.before = true;
+  w1.style.display = 'block';
+});
+w1.appendChild(s1);
+r1.appendChild(w1);
+
+/* 2: light child appended AFTER the shadow rendered */
+var h2 = document.createElement('x-b');
+document.body.appendChild(h2);
+var r2 = h2.attachShadow({mode: 'open'});
+var s2 = document.createElement('slot');
+s2.addEventListener('slotchange', function () { fired.after = true; });
+r2.appendChild(s2);
+h2.appendChild(document.createElement('span'));
+
+/* 3: forwarded chain -- outer host's slot is slotted into an inner host */
+var inner = document.createElement('x-inner');
+var rIn = inner.attachShadow({mode: 'open'});
+var sIn = document.createElement('slot');
+sIn.addEventListener('slotchange', function () { fired.chainInner = true; });
+rIn.appendChild(sIn);
+
+var h3 = document.createElement('x-outer');
+h3.innerHTML = '<em>fwd</em>';
+document.body.appendChild(h3);
+var r3 = h3.attachShadow({mode: 'open'});
+var sOut = document.createElement('slot');
+sOut.addEventListener('slotchange', function () { fired.chainOuter = true; });
+inner.appendChild(sOut);
+r3.appendChild(inner);
+
+/* 4: removing the last assigned child fires again */
+var h4 = document.createElement('x-c');
+var kid = document.createElement('i');
+h4.appendChild(kid);
+document.body.appendChild(h4);
+var r4 = h4.attachShadow({mode: 'open'});
+var s4 = document.createElement('slot');
+var count4 = 0;
+s4.addEventListener('slotchange', function () { count4++; });
+r4.appendChild(s4);
+
+setTimeout(function () {
+  h4.removeChild(kid);          /* second transition, after the first fired */
+  setTimeout(function () {
+    log.push((fired.before ? 'PASS' : 'FAIL') +
+             ' fires for children present before render');
+    log.push((getComputedStyle(w1).display === 'block' ? 'PASS' : 'FAIL') +
+             ' the handler unhid the wrapper');
+    log.push((fired.after ? 'PASS' : 'FAIL') +
+             ' fires for a child appended after render');
+    log.push((fired.chainOuter ? 'PASS' : 'FAIL') +
+             ' fires on the outer slot of a forwarded chain');
+    log.push((fired.chainInner ? 'PASS' : 'FAIL') +
+             ' fires on the inner slot of a forwarded chain');
+    log.push((count4 === 2 ? 'PASS' : 'FAIL') +
+             ' removal fires again (got ' + count4 + ', want 2)');
+    report();
+  }, 100);
+}, 100);
+</script>

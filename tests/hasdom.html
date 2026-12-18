@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>hasDOM: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; overflow-wrap: anywhere; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<!-- Regression fixture for the environment sniff every framework opens with.
+
+     Ember's is the one that bit: @ember/-internals/browser-environment builds
+     a single `hasDOM` boolean out of a dozen identity checks, and when it
+     comes out false the framework believes it is running server-side. That is
+     not a graceful degradation -- OutletView.appendTo() then skips the
+     `document.querySelector(selector)` step and hands the RAW SELECTOR STRING
+     to the renderer:
+
+         appendTo(target) {
+           target = this._environment.hasDOM && typeof target === "string"
+                    ? document.querySelector(target) : target;
+           ...
+         }
+
+     ...so Glimmer ended up calling `"#main".insertBefore(node, null)` and
+     discuss.codemirror.net rendered a blank white page with one line in the
+     log. Everything else about the app was working: the boot gate passed, the
+     splash was removed, the message-bus poll was running.
+
+     Each conjunct is reported on its own line here, because the composite
+     tells you nothing about which half of the DOM you failed to look like.
+     The identity checks (self.document === document, and the same for
+     location/history/navigator) are the interesting ones: they hold only if a
+     window accessor answers with the SAME object every time, which is easy to
+     get wrong in a binding that builds a wrapper per call.
+
+     If the title still reads "script did not run", JavaScript is off: click
+     the "JS" button at the right end of the toolbar and reload. -->
+
+<h1>hasDOM -- the framework environment sniff</h1>
+
+<div id="verdict">script did not run</div>
+
+<!-- Ember's own root element, so the appendTo() reproduction below has the
+     same thing to resolve that discuss.codemirror.net gives it. -->
+<section id="main"></section>
+
+<div id="report"></div>
+
+<!-- The same questions, asked from inside an ES MODULE.
+
+     This is not decoration: Ember's check lives in a module, and a module has
+     its own scope -- if bare `Object`, `document` or `self` resolved to
+     anything different there, the classic-script answers above would all be
+     true and the app would still see false. Modules run before `load`, so the
+     result is ready by the time the report below is built. -->
+<script type="module">
+window.__nsModuleHasDOM = {
+	selfType: typeof self,
+	objectSame: self.Object === Object,
+	windowType: typeof Window,
+	ctorSame: self.constructor === Window,
+	documentSame: self.document === document,
+	locationSame: self.location === location,
+	historySame: self.history === history,
+	navigatorSame: self.navigator === navigator,
+	uaType: typeof navigator.userAgent,
+	composite: typeof self === "object" && self !== null &&
+		self.Object === Object &&
+		typeof Window !== "undefined" &&
+		self.constructor === Window &&
+		typeof document === "object" && document !== null &&
+		self.document === document &&
+		typeof location === "object" && location !== null &&
+		self.location === location &&
+		typeof history === "object" && history !== null &&
+		self.history === history &&
+		typeof navigator === "object" && navigator !== null &&
+		self.navigator === navigator &&
+		typeof navigator.userAgent === "string"
+};
+</script>
+
+<script>
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+function ok(name, cond, detail) {
+	var good = (cond === true);
+	total++;
+	if (!good) failed++;
+	if (current) {
+		current.total++;
+		if (good) current.pass++;
+		renderCount(current);
+	}
+	row(good ? "pass" : "fail", (good ? "PASS  " : "FAIL  ") + name +
+		(detail === undefined ? "" : "  (" + detail + ")"));
+}
+
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+/* Never let a probe throw the harness over: a missing global is exactly the
+   thing being measured. */
+function safe(fn) {
+	try { return fn(); } catch (e) { return "threw: " + e; }
+}
+
+window.onload = function () {
+	var verdict, hasDOM;
+
+	section("Ember's hasDOM, conjunct by conjunct");
+	row("probe", "@ember/-internals/browser-environment. ALL of these " +
+		"must hold or the framework renders as if there were no DOM.");
+
+	ok("typeof self === 'object'", typeof self === "object", typeof self);
+	ok("self !== null", self !== null);
+	ok("self.Object === Object", self.Object === Object,
+	   safe(function () { return String(self.Object === Object); }));
+	ok("typeof Window !== 'undefined'", typeof Window !== "undefined",
+	   typeof Window);
+	ok("self.constructor === Window", safe(function () {
+		return self.constructor === Window;
+	   }), safe(function () {
+		return self.constructor && self.constructor.name;
+	   }));
+	ok("typeof document === 'object'", typeof document === "object",
+	   typeof document);
+	ok("document !== null", document !== null);
+	/* The accessor must answer with one object, not a fresh wrapper. */
+	ok("self.document === document", self.document === document);
+	ok("typeof location === 'object'", typeof location === "object",
+	   typeof location);
+	ok("location !== null", location !== null);
+	ok("self.location === location", self.location === location);
+	ok("typeof history === 'object'", typeof history === "object",
+	   typeof history);
+	ok("history !== null", history !== null);
+	ok("self.history === history", self.history === history);
+	ok("typeof navigator === 'object'", typeof navigator === "object",
+	   typeof navigator);
+	ok("navigator !== null", navigator !== null);
+	ok("self.navigator === navigator", self.navigator === navigator);
+	ok("typeof navigator.userAgent === 'string'",
+	   safe(function () { return typeof navigator.userAgent === "string"; }),
+	   safe(function () { return typeof navigator.userAgent; }));
+
+	section("the composite");
+	hasDOM = typeof self === "object" && self !== null &&
+		self.Object === Object &&
+		typeof Window !== "undefined" &&
+		self.constructor === Window &&
+		typeof document === "object" && document !== null &&
+		self.document === document &&
+		typeof location === "object" && location !== null &&
+		self.location === location &&
+		typeof history === "object" && history !== null &&
+		self.history === history &&
+		typeof navigator === "object" && navigator !== null &&
+		self.navigator === navigator &&
+		typeof navigator.userAgent === "string";
+	ok("hasDOM -- a framework will render into the real DOM", hasDOM);
+
+	section("what a false hasDOM actually breaks");
+	/* Ember's OutletView.appendTo(), reproduced. With hasDOM false the
+	   selector is never resolved and the renderer is handed a string. */
+	(function () {
+		var target = hasDOM && typeof "#main" === "string" ?
+			document.querySelector("#main") : "#main";
+
+		probe("appendTo target", target === null ? "null" :
+		      typeof target);
+		ok("the render target resolved to the element",
+		   target !== null && typeof target === "object" &&
+			target === document.getElementById("main"),
+		   target === null ? "null" : typeof target);
+		/* The call Glimmer makes on it. A string answers undefined
+		   here, which is the whole failure. */
+		ok("...and it can take a child",
+		   safe(function () {
+			return typeof target.insertBefore === "function";
+		   }) === true,
+		   safe(function () { return typeof target.insertBefore; }));
+	}());
+
+	section("the same, from inside an ES module");
+	/* Where Ember actually asks. A module that never ran at all is itself
+	   the answer, so that is reported rather than skipped. */
+	(function () {
+		var m = window.__nsModuleHasDOM;
+
+		if (!m) {
+			ok("the module ran", false, "__nsModuleHasDOM missing");
+		} else {
+			ok("module: typeof self === 'object'",
+			   m.selfType === "object", m.selfType);
+			ok("module: self.Object === Object",
+			   m.objectSame === true, m.objectSame);
+			ok("module: typeof Window !== 'undefined'",
+			   m.windowType !== "undefined", m.windowType);
+			ok("module: self.constructor === Window",
+			   m.ctorSame === true, m.ctorSame);
+			ok("module: self.document === document",
+			   m.documentSame === true, m.documentSame);
+			ok("module: self.location === location",
+			   m.locationSame === true, m.locationSame);
+			ok("module: self.history === history",
+			   m.historySame === true, m.historySame);
+			ok("module: self.navigator === navigator",
+			   m.navigatorSame === true, m.navigatorSame);
+			ok("module: typeof navigator.userAgent === 'string'",
+			   m.uaType === "string", m.uaType);
+			ok("module: hasDOM", m.composite === true, m.composite);
+		}
+	}());
+
+	section("interface objects point back at themselves");
+	/* The class of bug that made hasDOM false: an interface object was
+	   published with `Ctor.prototype = proto` and no `proto.constructor`,
+	   so the lookup walked up the chain and answered with an ANCESTOR's
+	   constructor -- window.constructor read EventTarget. Every brand
+	   check written as `x.constructor === Foo` gets the wrong answer, and
+	   `x.constructor.name` reads the wrong name. */
+	(function () {
+		var names = ["Window", "Document", "Element", "Node",
+			     "EventTarget", "Event", "HTMLElement",
+			     "HTMLDivElement", "XMLHttpRequest", "Location",
+			     "History", "Navigator", "CSSStyleDeclaration"];
+		var i, n, C;
+
+		for (i = 0; i < names.length; i++) {
+			n = names[i];
+			C = window[n];
+			if (typeof C !== "function") {
+				/* Withholding the name is a legitimate answer
+				   for an interface this engine does not
+				   implement; only a published one is owed a
+				   back-reference. */
+				row("probe", "probe " + n + " not exposed");
+				continue;
+			}
+			ok(n + ".prototype.constructor === " + n,
+			   safe(function () {
+				return C.prototype &&
+					C.prototype.constructor === C;
+			   }) === true,
+			   safe(function () {
+				return C.prototype &&
+					C.prototype.constructor &&
+					C.prototype.constructor.name;
+			   }));
+		}
+	}());
+
+	/* ...and what that means for an actual instance. */
+	ok("window.constructor.name is 'Window'",
+	   safe(function () { return self.constructor.name; }) === "Window",
+	   safe(function () { return self.constructor.name; }));
+	/* An HTML document's interface is HTMLDocument, which the DOM spec
+	   keeps as a legacy alias of Document -- Chrome answers HTMLDocument,
+	   and this port aliases the two to the same object (generics.js). So
+	   either is right; a THIRD answer means the back-reference is being
+	   inherited again. */
+	ok("document.constructor is Document or HTMLDocument",
+	   safe(function () {
+		return document.constructor === window.Document ||
+			document.constructor === window.HTMLDocument;
+	   }) === true,
+	   safe(function () { return document.constructor.name; }));
+	ok("a div's constructor is HTMLDivElement",
+	   safe(function () {
+		return typeof HTMLDivElement === "function" &&
+			document.createElement("div").constructor ===
+				HTMLDivElement;
+	   }) === true,
+	   safe(function () {
+		return document.createElement("div").constructor.name;
+	   }));
+
+	/* A constructor that shows up in for...in would be a different bug
+	   introduced by the same fix. */
+	ok("constructor is not enumerable on a prototype",
+	   safe(function () {
+		var k, proto = Object.getPrototypeOf(window);
+
+		for (k in proto) {
+			if (k === "constructor") return false;
+		}
+		return true;
+	   }) === true);
+
+	section("window identity, more broadly");
+	/* Not part of Ember's sniff, but the same class of question, and the
+	   answers are what other frameworks branch on. */
+	ok("self === window", self === window);
+	ok("globalThis === window", globalThis === window);
+	ok("window.window === window", window.window === window);
+	ok("document.defaultView === window", document.defaultView === window,
+	   safe(function () { return String(document.defaultView); }));
+	ok("document.documentElement is an element",
+	   !!document.documentElement &&
+		typeof document.documentElement.insertBefore === "function");
+	probe("Window.prototype === Object.getPrototypeOf(window)",
+	      safe(function () {
+		return String(typeof Window !== "undefined" &&
+			Window.prototype === Object.getPrototypeOf(window));
+	      }));
+
+	verdict = document.getElementById("verdict");
+	current = null;
+	verdict.textContent = failed === 0 ?
+		("PASS -- " + total + " checks") :
+		("FAILED -- " + failed + " of " + total + " checks");
+	verdict.className = failed === 0 ? "pass" : "fail";
+	document.title = (failed === 0 ? "PASS" : "FAIL") + ": hasDOM";
+};
+</script>
+</body>
+</html>

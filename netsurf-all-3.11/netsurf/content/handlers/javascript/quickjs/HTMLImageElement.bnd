@@ -1,0 +1,681 @@
+/* HTML image element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLImageElement()
+%{
+#include "utils/corestrings.h"
+#include "utils/nsurl.h"
+#include "netsurf/content.h"
+#include "content/hlcache.h"
+#include "html/box.h"
+#include "html/html.h"
+#include "html/private.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "html/box_construct.h"
+#include "html/dom_event.h"
+#include "html/css.h"
+#include "html/object.h"
+
+/*
+ * ColibriOS: complete / naturalWidth / naturalHeight / currentSrc.
+ *
+ * The IDL declares all four and no binding implemented any of them, so
+ * nsgenbind generated the "can do? No can do" stub and every one answered
+ * undefined. That is not a cosmetic gap. An image that finishes loading before
+ * a framework hydrates never delivers its load event to the listener that
+ * arrives afterwards, so components check `img.complete` on mount to catch
+ * exactly that case -- and with complete undefined they conclude the picture
+ * has not arrived. www.bbc.com stacks a grey placeholder over each photo and
+ * removes it on that check; the photos loaded, the check said no, and the
+ * placeholders stayed.
+ *
+ * The answers come from the object the layout fetched for this element, which
+ * the html_content tracks by box.
+ */
+/* The rendered size of the image, as HTML defines width/height to report.
+ *
+ * "If the image is being rendered ... return its density-corrected intrinsic
+ * width and height" is the fallback; the FIRST answer is the rendered size,
+ * which is what makes `img.height` follow a CSS rule rather than the content
+ * attribute. Acid3's test 72 styles `img { height: 10px }` and reads the
+ * height back; without this the generated getter answered from the (absent)
+ * attribute, i.e. 4294967295.
+ */
+static struct content_html_object *nsk_image_object(dom_node *node);
+static bool nsk_image_connected(dom_node *node);
+
+static bool nsk_image_used_size(dom_node *node, int *w, int *h)
+{
+	html_content *htmlc = NULL;
+	struct box *box;
+
+	/* A detached image -- `new Image()`, or one a script has built but
+	 * not inserted -- can never have a box, so "the rendered size" has no
+	 * answer here and the search for one is pure waste. Not a small
+	 * waste: the flush below is the UNTHROTTLED pair, so reading .width
+	 * on a detached image ran a full document re-box. QrCode's
+	 * drawImage() reads img.width on the logo it preloads, once per QR
+	 * rebuild, and paypal.com spent 2.4 s of rebuild on that single
+	 * getter -- for an element that was always going to fall through to
+	 * the intrinsic size two lines below. */
+	if (nsk_image_connected(node) == false) {
+		return false;
+	}
+
+	htmlc = nsk_node_content(node);
+
+	/* The un-throttled pair, as getComputedStyle() uses: a value read must
+	 * see the script's own last write, not a layout from 100ms ago. */
+	html_css_flush_pending_styles(htmlc);
+	html_kos_flush_reconvert_style(htmlc);
+
+	box = box_for_node(node);
+
+	if (box == NULL || box->type == BOX_NONE)
+		return false;
+
+	*w = box->width;
+	*h = box->height;
+
+	return (*w >= 0 && *h >= 0);
+}
+
+static struct content_html_object *nsk_image_object(dom_node *node)
+{
+	html_content *htmlc = NULL;
+	struct content_html_object *o;
+
+	if (node == NULL) {
+		return NULL;
+	}
+
+	htmlc = nsk_node_content(node);
+	if (htmlc == NULL) {
+		return NULL;
+	}
+
+	for (o = htmlc->object_list; o != NULL; o = o->next) {
+		if (o->content == NULL) {
+			continue;
+		}
+		/* Either the box tree fetched it, or -- for an image script
+		 * built with new Image() and never inserted -- the element
+		 * itself is what the object is tied to. */
+		if ((o->box != NULL && o->box->node == node) ||
+		    (o->node == node)) {
+			return o;
+		}
+	}
+
+	return NULL;
+}
+
+/* Is this element in a document, i.e. will box construction ever see it?
+ *
+ * An element script created and has not inserted answers no, and that is the
+ * whole point: nothing else will fetch its src. */
+static bool nsk_image_connected(dom_node *node)
+{
+	dom_node *n = dom_node_ref(node);
+
+	while (true) {
+		dom_node *parent = NULL;
+		dom_node_type type = DOM_ELEMENT_NODE;
+
+		if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR) {
+			parent = NULL;
+		}
+		dom_node_unref(n);
+		n = parent;
+
+		if (n == NULL) {
+			return false;
+		}
+
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+		    type == DOM_DOCUMENT_NODE) {
+			dom_node_unref(n);
+			return true;
+		}
+	}
+}
+
+/* The html_content a node belongs to, or NULL. */
+static html_content *nsk_image_content(dom_node *node)
+{
+	return nsk_node_content(node);
+}
+
+/* Retire any fetch a previous src assignment started for this element, so a
+ * preloader that reuses one Image() does not accumulate objects -- or fire a
+ * stale event for a picture the page has already moved on from. */
+static void nsk_image_drop_script_object(html_content *htmlc, dom_node *node)
+{
+	struct content_html_object *o;
+
+	if (htmlc == NULL) {
+		return;
+	}
+
+	for (o = htmlc->object_list; o != NULL; o = o->next) {
+		if (o->node != node) {
+			continue;
+		}
+
+		if (o->content != NULL) {
+			hlcache_handle_release(o->content);
+			o->content = NULL;
+		}
+		o->load_event_pending = false;
+		o->load_event_fired = true;
+		dom_node_unref(o->node);
+		o->node = NULL;
+	}
+}
+/* Start a detached image's fetch after a `src` ATTRIBUTE write.
+ *
+ * The property setter below is not the only way a script points an
+ * unattached <img> at a URL, and on jQuery pages it is not even the
+ * usual one: `$("<img>").on("load", fn).attr("src", u)` goes
+ * through setAttribute(), which lands in the DOM with nothing
+ * watching -- box construction only ever walks the document, so no
+ * fetch started and the `load` the page is waiting on never came.
+ * web.mit.edu reveals its whole front page from exactly that
+ * counter (`article.spotlight` is `opacity: 0` until every one of
+ * its images has loaded through a throwaway <img>), so the site
+ * rendered as a header, a search box, a footer and 2500px of
+ * nothing in between.
+ *
+ * Called from the attribute-mutation path.  An <img> that IS in the
+ * document is left alone: the re-box its attribute change already
+ * owes is what fetches for it.
+ */
+void nsk_image_src_attr_changed(dom_node *node)
+{
+	html_content *htmlc;
+	dom_string *src = NULL;
+	nsurl *url = NULL;
+	char *s;
+
+	if (node == NULL || nsk_image_connected(node)) {
+		return;
+	}
+
+	htmlc = nsk_image_content(node);
+	if (htmlc == NULL) {
+		return;
+	}
+
+	if (dom_element_get_attribute((dom_element *) node,
+			      corestring_dom_src, &src) != DOM_NO_ERR ||
+		src == NULL) {
+		return;
+	}
+
+	if (dom_string_byte_length(src) == 0) {
+		dom_string_unref(src);
+		return;
+	}
+
+	s = strndup(dom_string_data(src), dom_string_byte_length(src));
+	dom_string_unref(src);
+	if (s == NULL) {
+		return;
+	}
+
+	nsk_image_drop_script_object(htmlc, node);
+
+	if (nsurl_join(htmlc->base_url, s, &url) == NSERROR_OK) {
+		html_fetch_object_for_node(htmlc, url, node,
+				   CONTENT_IMAGE);
+	}
+
+	free(s);
+}
+
+
+%}
+
+init HTMLImageElement(struct dom_html_element *html_image_element::html_element);
+
+/* True once the image has settled, either way. An element with no src has
+ * nothing to wait for and is complete from the start, per spec.
+ *
+ * A fetch that has been started but has not delivered anything yet has a
+ * handle with NO content behind it, and content_get_status() answers
+ * CONTENT_STATUS_ERROR for that -- "there is no content to ask", not "the
+ * load failed". Reading it as a settled state made every in-flight image
+ * report complete === true, which is the one answer that must never be
+ * wrong: it is exactly the check a script does before reaching for the
+ * pixels. Google Maps hands each map tile to an Image as a data: URL,
+ * checks complete, and draws immediately -- so every tile blitted an empty
+ * bitmap and the map came out a flat wash of its background colour, with
+ * the labels (drawn later, from images that had had time to arrive) on top.
+ * The fetch completed ~12 log lines after the drawImage that missed it.
+ */
+getter HTMLImageElement::complete()
+%{
+	struct content_html_object *o;
+	dom_string *src = NULL;
+	bool done = false;
+
+	o = nsk_image_object(((node_private_t *)priv)->node);
+	if (o != NULL) {
+		if (hlcache_handle_get_content(o->content) == NULL) {
+			/* Fetch outstanding: nothing has arrived yet. */
+			done = o->load_event_fired;
+			{ 
+			  static int budget = 60;
+			  if (budget > 0) { char b[96];
+				budget--;
+				snprintf(b, sizeof(b),
+					 "IMGCOMPL pending node=%p fired=%d\n",
+					 (void *) ((node_private_t *)priv)->node,
+					 (int) o->load_event_fired);
+				nsk_log(b); } }
+		} else {
+			content_status st = content_get_status(o->content);
+
+			done = (st == CONTENT_STATUS_DONE) ||
+				(st == CONTENT_STATUS_ERROR);
+		}
+	} else if (dom_element_get_attribute(((node_private_t *)priv)->node,
+					     corestring_dom_src, &src) ==
+		   DOM_NO_ERR) {
+		done = (src == NULL) || (dom_string_byte_length(src) == 0);
+		if (src != NULL) {
+			dom_string_unref(src);
+		}
+	}
+
+	return JS_NewBool(ctx, done);
+%}
+
+/* decode(): a promise that settles when the image is usable.
+ *
+ * Pages feature-test it -- `typeof img.decode == "function"` -- and the
+ * generator's stub for a missing method is not a function, so the test
+ * passes and the call throws. bing.com preloads the hero that way inside a
+ * load handler, and the TypeError took the rest of that handler with it.
+ *
+ * Decoding is synchronous here, so an image that has SETTLED needs no wait:
+ * resolve if it arrived, reject with EncodingError if it failed. An image
+ * still in flight is the case this cannot serve on its own -- there is no
+ * event wiring at this layer -- and it must not be mistaken for a failure:
+ * a handle with no content behind it answers CONTENT_STATUS_ERROR meaning
+ * "nothing to ask yet". polyfill.js wraps this method to wait on load/error
+ * for that case; the C version stays correct for the settled ones so a page
+ * that reaches it directly is never lied to.
+ */
+method HTMLImageElement::decode()
+%{
+	struct content_html_object *o;
+
+	o = nsk_image_object(((node_private_t *)priv)->node);
+	if (o != NULL &&
+	    hlcache_handle_get_content(o->content) != NULL &&
+	    content_get_status(o->content) == CONTENT_STATUS_ERROR) {
+		return nsq_promise_rejected_dom(ctx, "EncodingError",
+				"The image could not be decoded.");
+	}
+	return nsq_promise_resolved(ctx, JS_UNDEFINED);
+%}
+
+getter HTMLImageElement::naturalWidth()
+%{
+	struct content_html_object *o;
+
+	o = nsk_image_object(((node_private_t *)priv)->node);
+	return JS_NewUint32(ctx, (o != NULL &&
+			    content_get_status(o->content) == CONTENT_STATUS_DONE) ?
+		      (uint32_t) content_get_width(o->content) : 0);
+%}
+
+getter HTMLImageElement::naturalHeight()
+%{
+	struct content_html_object *o;
+
+	o = nsk_image_object(((node_private_t *)priv)->node);
+	return JS_NewUint32(ctx, (o != NULL &&
+			    content_get_status(o->content) == CONTENT_STATUS_DONE) ?
+		      (uint32_t) content_get_height(o->content) : 0);
+%}
+
+/* The URL actually fetched, which after a srcset pick is not the src. */
+getter HTMLImageElement::currentSrc()
+%{
+	struct content_html_object *o;
+
+	o = nsk_image_object(((node_private_t *)priv)->node);
+	if (o == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	return JS_NewString(ctx, nsurl_access(hlcache_handle_get_url(o->content)));
+%}
+
+getter HTMLImageElement::align();
+setter HTMLImageElement::align();
+
+getter HTMLImageElement::alt();
+setter HTMLImageElement::alt();
+
+getter HTMLImageElement::border();
+setter HTMLImageElement::border();
+
+getter HTMLImageElement::isMap();
+setter HTMLImageElement::isMap();
+
+getter HTMLImageElement::longDesc();
+setter HTMLImageElement::longDesc();
+
+/* lowsrc: a Netscape-4 fossil, but Chrome still carries it -- `img.lowsrc`
+ * reads "" on a fresh image and reflects the content attribute as a URL.
+ * There is no libdom accessor for it, so the reflection is written out. */
+getter HTMLImageElement::lowsrc()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_string *key = NULL;
+	dom_string *val = NULL;
+	html_content *htmlc;
+	nsurl *abs = NULL;
+
+	if (dom_string_create((const uint8_t *)"lowsrc", 6, &key) != DOM_NO_ERR) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	if (dom_element_get_attribute((dom_element *)node, key,
+				      &val) != DOM_NO_ERR) {
+		val = NULL;
+	}
+	dom_string_unref(key);
+
+	if (val == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+
+	htmlc = nsk_image_content(node);
+	if (htmlc != NULL && htmlc->base_url != NULL &&
+	    nsurl_join(htmlc->base_url, dom_string_data(val),
+		       &abs) == NSERROR_OK) {
+		JSValue r = JS_NewString(ctx, nsurl_access(abs));
+
+		nsurl_unref(abs);
+		dom_string_unref(val);
+		return r;
+	}
+	return nsq_dom_string_take(ctx, val, false);
+%}
+
+setter HTMLImageElement::lowsrc()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_string *key = NULL;
+	dom_string *str = NULL;
+
+	/* null and undefined clear it, as for src */
+	if (nsq_is_nullish(val)) {
+		str = dom_string_ref(corestring_dom_empty);
+	} else if (nsq_to_dom_string(ctx, val, &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_string_create((const uint8_t *)"lowsrc", 6, &key) == DOM_NO_ERR) {
+		dom_element_set_attribute((dom_element *)node, key, str);
+		dom_string_unref(key);
+	}
+	dom_string_unref(str);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLImageElement::name();
+setter HTMLImageElement::name();
+
+getter HTMLImageElement::src();
+
+/* Setting src on a DETACHED image has to start the fetch by hand.
+ *
+ * Box construction is what fetches every other image, and it only ever walks
+ * the document -- so `new Image()`, which is how scripts preload a picture and
+ * how a feature probe asks whether a format decodes at all, fetched nothing,
+ * and its load/error event could never fire. html5test starts four such probes
+ * (webp, jxl, avif, heic), each one a "background task" it then waits on, and
+ * waited for ever: the score page never appeared. */
+setter HTMLImageElement::src()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	html_content *htmlc;
+	dom_string *str = NULL;
+	NSQ_CSTR(sv) = nsq_cstr(ctx, nsq_is_nullish(val) ? JS_UNDEFINED : val);
+	const char *s = nsq_is_nullish(val) ? "" : sv.s;
+	size_t slen = nsq_is_nullish(val) ? 0 : sv.len;
+
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (dom_string_create((const uint8_t *)s, slen, &str) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+
+	dom_html_image_element_set_src((struct dom_html_image_element *)node,
+				       str);
+	dom_string_unref(str);
+
+	htmlc = nsk_image_content(node);
+
+	if (htmlc != NULL && slen > 0 && !nsk_image_connected(node)) {
+		nsurl *url = NULL;
+		int joined;
+
+		nsk_image_drop_script_object(htmlc, node);
+
+		joined = nsurl_join(htmlc->base_url, s, &url) == NSERROR_OK;
+		if (joined) {
+			html_fetch_object_for_node(htmlc, url, node,
+						   CONTENT_IMAGE);
+		}
+		/* HUNTING google maps: every tile arrives as a data: URL on
+		 * a pooled detached <img>, and drawImage then finds an
+		 * object with an empty handle. Say what each assignment
+		 * actually did. */
+		{
+			static int budget = 200;
+
+			if (budget > 0) {
+				char b[160];
+
+				budget--;
+				snprintf(b, sizeof(b),
+					 "IMGSRC node=%p len=%u joined=%d "
+					 "urllen=%u %.24s\n",
+					 (void *) node, (unsigned) slen,
+					 joined,
+					 joined ?
+					   (unsigned) strlen(nsurl_access(url)) : 0,
+					 s);
+				nsk_log(b);
+			}
+		}
+		if (joined) {
+			nsurl_unref(url);
+		}
+	} else {
+		static int budget = 60;
+
+		if (budget > 0 && slen > 0) {
+			char b[160];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "IMGSRC node=%p len=%u nofetch htmlc=%d "
+				 "conn=%d %.24s\n",
+				 (void *) node, (unsigned) slen,
+				 htmlc != NULL,
+				 (int) nsk_image_connected(node), s);
+			nsk_log(b);
+		}
+	}
+
+	return JS_UNDEFINED;
+%}
+
+getter HTMLImageElement::useMap();
+setter HTMLImageElement::useMap();
+
+getter HTMLImageElement::height()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content_html_object *o;
+	dom_ulong attr = 0;
+	int w = 0, h = 0;
+
+	if (nsk_image_used_size(node, &w, &h)) {
+		return JS_NewUint32(ctx, (uint32_t) h);
+	}
+
+	/* Not rendered. The intrinsic size next, and the content
+	 * attribute last -- a detached `<img height="100">` answers 100,
+	 * which is what the generated getter did and what pages that
+	 * size an image before inserting it expect. */
+	o = nsk_image_object(node);
+	if (o != NULL && o->content != NULL &&
+			content_get_status(o->content) ==
+				CONTENT_STATUS_DONE) {
+		return JS_NewUint32(ctx, (uint32_t) content_get_height(o->content));
+	}
+
+	/* libdom's height property is a dom_ulong, NOT a dom_string: this used
+	 * to pass a dom_string* and read it back as one. When the attribute
+	 * is absent libdom writes -1 into it, so the "is it set?" test saw
+	 * 0xffffffff, sailed through, and dereferenced that as a string --
+	 * a page fault inside strtoul on any image whose size was read
+	 * before it had a box. */
+	if (dom_html_image_element_get_height(
+			(dom_html_image_element *) node, &attr) ==
+				DOM_NO_ERR && attr != (dom_ulong) -1) {
+		return JS_NewUint32(ctx, (uint32_t) attr);
+	}
+
+	return JS_NewUint32(ctx, 0);
+%}
+setter HTMLImageElement::height();
+
+getter HTMLImageElement::hspace();
+setter HTMLImageElement::hspace();
+
+getter HTMLImageElement::vspace();
+setter HTMLImageElement::vspace();
+
+getter HTMLImageElement::width()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct content_html_object *o;
+	dom_ulong attr = 0;
+	int w = 0, h = 0;
+
+	if (nsk_image_used_size(node, &w, &h)) {
+		return JS_NewUint32(ctx, (uint32_t) w);
+	}
+
+	/* Not rendered. The intrinsic size next, and the content
+	 * attribute last -- a detached `<img width="100">` answers 100,
+	 * which is what the generated getter did and what pages that
+	 * size an image before inserting it expect. */
+	o = nsk_image_object(node);
+	if (o != NULL && o->content != NULL &&
+			content_get_status(o->content) ==
+				CONTENT_STATUS_DONE) {
+		return JS_NewUint32(ctx, (uint32_t) content_get_width(o->content));
+	}
+
+	/* libdom's width property is a dom_ulong, NOT a dom_string: this used
+	 * to pass a dom_string* and read it back as one. When the attribute
+	 * is absent libdom writes -1 into it, so the "is it set?" test saw
+	 * 0xffffffff, sailed through, and dereferenced that as a string --
+	 * a page fault inside strtoul on any image whose size was read
+	 * before it had a box. */
+	if (dom_html_image_element_get_width(
+			(dom_html_image_element *) node, &attr) ==
+				DOM_NO_ERR && attr != (dom_ulong) -1) {
+		return JS_NewUint32(ctx, (uint32_t) attr);
+	}
+
+	return JS_NewUint32(ctx, 0);
+%}
+setter HTMLImageElement::width();
+
+/* srcset and sizes: responsive-image code reads them back to decide
+ * whether it has already upgraded an image. */
+getter HTMLImageElement::srcset()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_srcset);
+%}
+
+setter HTMLImageElement::srcset()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_srcset, val);
+%}
+
+getter HTMLImageElement::sizes()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_sizes);
+%}
+
+setter HTMLImageElement::sizes()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_sizes, val);
+%}
+
+/* loading / decoding / fetchPriority: plain reflections, and `loading` is a
+ * feature probe as much as an attribute. nytimes.com's image component asks
+ * `'loading' in HTMLImageElement.prototype` and, when it is there, renders
+ * `<img src loading="lazy">` outright; when it is not, it renders the <img>
+ * with NO src and waits for its own IntersectionObserver on that empty
+ * inline box to say "visible" before setting one -- which on this engine it
+ * never did, so every image below the lede stayed a grey block (2026-09-07).
+ * The engine does not defer a lazy image; it fetches it, which is the
+ * pre-lazy behaviour every page still has to survive. */
+getter HTMLImageElement::loading()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_loading);
+%}
+
+setter HTMLImageElement::loading()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_loading, val);
+%}
+
+getter HTMLImageElement::decoding()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_decoding);
+%}
+
+setter HTMLImageElement::decoding()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_decoding, val);
+%}
+
+getter HTMLImageElement::fetchPriority()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_fetchpriority);
+%}
+
+setter HTMLImageElement::fetchPriority()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_fetchpriority, val);
+%}
+
+getter HTMLImageElement::crossOrigin()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_crossorigin);
+%}
+
+setter HTMLImageElement::crossOrigin()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_crossorigin, val);
+%}
+

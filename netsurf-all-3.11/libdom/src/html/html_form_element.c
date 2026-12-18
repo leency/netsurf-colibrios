@@ -173,8 +173,11 @@ dom_exception dom_html_form_element_get_elements(dom_html_form_element *ele,
 	dom_html_document *doc = (dom_html_document *) dom_node_get_owner(ele);
 	
 	assert(doc != NULL);
+	/* Root the collection at the form element itself, so that the
+	 * controls of a detached form (never inserted into the document)
+	 * are still reachable */
 	err = _dom_html_collection_create(doc,
-					  (dom_node_internal *) doc,
+					  (dom_node_internal *) ele,
 					  _dom_is_form_control, ele, col);
 	return err;
 }
@@ -195,7 +198,7 @@ dom_exception dom_html_form_element_get_length(dom_html_form_element *ele,
 	
 	assert(doc != NULL);
 	err = _dom_html_collection_create(doc,
-					  (dom_node_internal *) doc,
+					  (dom_node_internal *) ele,
 					  _dom_is_form_control, ele, &col);
 	if (err != DOM_NO_ERR)
 		return err;
@@ -307,20 +310,37 @@ static bool _dom_is_form_control(struct dom_node_internal *node, void *ctx)
 
 	
 	assert(node->type == DOM_ELEMENT_NODE);
-	
+
+	/* Traversal is rooted at the form element itself, so any control
+	 * found is a descendant of the form.  Accept controls whose
+	 * recorded form is this form, and also those with no recorded
+	 * form: script-appended controls never get the parser
+	 * association. */
+
         /* Form controls are INPUT TEXTAREA SELECT and BUTTON*/
         if (dom_string_caseless_isequal(node->name,
-					doc->elements[DOM_HTML_ELEMENT_TYPE_INPUT]))
-		return ((dom_html_input_element *)node)->form == form;
+					doc->elements[DOM_HTML_ELEMENT_TYPE_INPUT])) {
+		struct dom_html_form_element *f =
+				((dom_html_input_element *)node)->form;
+		return f == form || f == NULL;
+	}
 	if (dom_string_caseless_isequal(node->name,
-					doc->elements[DOM_HTML_ELEMENT_TYPE_TEXTAREA]))
-		return ((dom_html_text_area_element *)node)->form == form;
+					doc->elements[DOM_HTML_ELEMENT_TYPE_TEXTAREA])) {
+		struct dom_html_form_element *f =
+				((dom_html_text_area_element *)node)->form;
+		return f == form || f == NULL;
+	}
 	if (dom_string_caseless_isequal(node->name,
-					doc->elements[DOM_HTML_ELEMENT_TYPE_SELECT]))
-		return ((dom_html_select_element *)node)->form == form;
+					doc->elements[DOM_HTML_ELEMENT_TYPE_SELECT])) {
+		struct dom_html_form_element *f =
+				((dom_html_select_element *)node)->form;
+		return f == form || f == NULL;
+	}
 	if (dom_string_caseless_isequal(node->name,
 					doc->elements[DOM_HTML_ELEMENT_TYPE_BUTTON])) {
-		return ((dom_html_button_element *)node)->form == form;
+		struct dom_html_form_element *f =
+				((dom_html_button_element *)node)->form;
+		return f == form || f == NULL;
 	}
 
 	return false;

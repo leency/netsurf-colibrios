@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>pcworld hero: column flex-grow inside a fixed-height grid</title>
+<style>
+body { margin: 0; font: 16px sans-serif; }
+.hero__inner {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+  gap: 8px;
+  width: 100%;
+  height: 560px;
+}
+.hero__col { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.hero__col--primary, .hero__col--secondary { height: 100%; }
+.hero__col--primary .hero__item { height: 100%; }
+.hero__col--secondary .hero__item { flex: 1 1 0; min-height: 0; }
+.hero__item { position: relative; min-width: 0; overflow: hidden; background: #222; }
+.hero__link { display: block; width: 100%; height: 100%; min-height: 100%; color: #fff; text-decoration: none; }
+.hero__content {
+  display: flex; flex-direction: column; justify-content: flex-end;
+  width: 100%; height: 100%; min-height: 100%; padding: 28px; color: #fff;
+}
+.hero__title { margin: 0; font-size: 24px; }
+#result { padding: 12px; font-weight: bold; }
+</style>
+</head>
+<body>
+<section class="hero">
+  <div class="hero__inner">
+    <div class="hero__col hero__col--primary">
+      <div class="hero__item" id="primary"><a class="hero__link" href="#"><div class="hero__content">
+        <h3 class="hero__title">Windows 11's next big priority: Making 8GB PCs less painful to use</h3>
+      </div></a></div>
+    </div>
+    <div class="hero__col hero__col--secondary">
+      <div class="hero__item" id="sec1"><a class="hero__link" href="#"><div class="hero__content">
+        <h3 class="hero__title">I tried ChatGPT Voice's keyboard-free future. It still needs a keyboard</h3>
+      </div></a></div>
+      <div class="hero__item" id="sec2"><a class="hero__link" href="#"><div class="hero__content">
+        <h3 class="hero__title">Microsoft PowerToys is still the first app I install on every Windows PC</h3>
+      </div></a></div>
+    </div>
+  </div>
+</section>
+<div id="result">running...</div>
+<script>
+window.onload = function () {
+  var p = document.getElementById('primary').offsetHeight;
+  var a = document.getElementById('sec1').offsetHeight;
+  var b = document.getElementById('sec2').offsetHeight;
+  var msgs = [];
+  /* Grid row is 560px; the secondary column splits it minus the 8px gap. */
+  if (p !== 560) msgs.push('primary height ' + p + ', expected 560');
+  if (Math.abs(a - 276) > 1) msgs.push('card 1 height ' + a + ', expected 276');
+  if (Math.abs(b - 276) > 1) msgs.push('card 2 height ' + b + ', expected 276');
+  var el = document.getElementById('result');
+  el.textContent = msgs.length ? 'FAIL: ' + msgs.join('; ') : 'PASS (560 / 276 / 276)';
+  el.style.color = msgs.length ? 'red' : 'green';
+};
+</script>
+</body>
+</html>

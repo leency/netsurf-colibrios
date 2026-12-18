@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<title>transcend stub probe</title>
+<style>body{font:14px monospace;margin:12px}.bad{color:#c00;font-weight:bold}.ok{color:#070}</style>
+<h1>vimeo / airgap consent-stub probe</h1>
+<div id="out"></div>
+
+<!-- Step 1: exactly what transcend-cdn.com/.../airgap.js line 4 does.
+     Non-strict classic script, same as the real one. -->
+<script>
+self.transcend = Object.assign({"country":"UA","countryRegion":"18"}, self.transcend);
+self.transcend = Object.assign({readyQueue:[], ready(c){this.readyQueue.push(c)},
+	showConsentManager(){this.ready((t)=>{t.showConsentManager()})}}, self.transcend);
+self.airgap = Object.assign({readyQueue:[], ready(c){this.readyQueue.push(c)}}, self.airgap);
+</script>
+
+<!-- Step 2: what vimeo's React chunk does a few seconds later. -->
+<script>
+(function () {
+	var out = document.getElementById('out');
+	function say(ok, text) {
+		var d = document.createElement('div');
+		d.className = ok ? 'ok' : 'bad';
+		d.textContent = (ok ? 'ok   ' : 'BAD  ') + text;
+		out.appendChild(d);
+	}
+	function probe(when) {
+		var t = self.transcend;
+		say(t && typeof t === 'object', when + ' self.transcend is an object');
+		if (!t) { return; }
+		say(self.transcend === window.transcend,
+		    when + ' self.transcend === window.transcend');
+		say(typeof t.ready === 'function', when + ' .ready is a function');
+		say(Array.isArray(t.readyQueue),
+		    when + ' .readyQueue is an array (got ' + typeof t.readyQueue + ')');
+		say(Object.keys(t).join(',') ===
+		    'readyQueue,ready,showConsentManager,country,countryRegion',
+		    when + ' keys = [' + Object.keys(t).join(',') + ']');
+		var spread = {readyQueue: [], ready(e){this.readyQueue.push(e);}, ...self.transcend};
+		say(Array.isArray(spread.readyQueue),
+		    when + ' spread {...self.transcend} keeps readyQueue');
+		var n = -1;
+		try { t.ready(function () {}); n = t.readyQueue ? t.readyQueue.length : -1; }
+		catch (e) { say(false, when + ' transcend.ready() threw: ' + e); return; }
+		say(n > 0, when + ' transcend.ready() queued a callback (len=' + n + ')');
+	}
+	say(self === window, 'self === window');
+	probe('now  ');
+	setTimeout(function () { probe('+3s  '); }, 3000);
+	setTimeout(function () { probe('+15s '); }, 15000);
+})();
+</script>

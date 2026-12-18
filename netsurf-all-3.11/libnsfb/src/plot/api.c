@@ -1,12 +1,18 @@
 /* public plotter interface */
 
 #include <stdbool.h>
+#include <stddef.h>  /* NULL */
 
 #include "libnsfb.h"
 #include "libnsfb_plot.h"
 
 #include "nsfb.h"
 #include "plot.h"
+
+/** See libnsfb_plot.h. Off by default: nearest-neighbour is what every caller
+ * has been getting, and the smooth path costs about four times as much per
+ * pixel, which is not free on the machines this runs on. */
+bool nsfb_plot_smooth_scale = false;
 
 /** Sets a clip rectangle for subsequent plots.
  *
@@ -143,6 +149,13 @@ nsfb_plot_copy(nsfb_t *srcfb,
 	return dstfb->plotter_fns->copy(srcfb, srcbox, dstbox);
     }
 
+    /* A live surface always has a format (and so a bpp) and a buffer; a
+     * surface without either is a stale pointer and dividing by its bpp
+     * below is a fault, not a picture. */
+    if (srcfb->bpp == 0 || srcfb->ptr == NULL) {
+	return false;
+    }
+
     if (srcfb->format == NSFB_FMT_ABGR8888) {
 	trans = true;
     }
@@ -186,6 +199,18 @@ bool nsfb_plot_glyph8(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int 
 bool nsfb_plot_glyph1(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int pitch, nsfb_colour_t c)
 {
     return nsfb->plotter_fns->glyph1(nsfb, loc, pixel, pitch, c);
+}
+
+/** Plot a subpixel (LCD) glyph.
+ */
+bool nsfb_plot_glyph_lcd(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int pitch, nsfb_colour_t c)
+{
+    /* Not every plotter has to provide one; callers are expected to fall back
+     * to a greyscale render rather than silently drawing nothing. */
+    if (nsfb->plotter_fns->glyph_lcd == NULL)
+        return false;
+
+    return nsfb->plotter_fns->glyph_lcd(nsfb, loc, pixel, pitch, c);
 }
 
 /* read a rectangle from screen into buffer */

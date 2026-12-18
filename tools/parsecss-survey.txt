@@ -1,0 +1,60 @@
+# Parse-time cascade survey -- 2026-08-26  (TEMPORARY: delete with the
+# instrumentation it describes)
+#
+# QUESTION
+# How often does a real page read computed style -- or geometry -- while the
+# document is still parsing, and how often is the cascade it gets answered
+# from EMPTY?  On a fast page every stylesheet, the UA sheet included, can
+# still be in flight for the whole parse: the provisional selection context
+# is then built with nothing in it and every such read returns initial
+# values.  tests/fixedrect.html proved that locally; this asks whether the
+# web actually walks into it.
+#
+# WHAT IS WRITTEN
+# One PARSECSS line per DOCUMENT (iframes get their own), appended to
+# logs/parsecss.txt at the moment the first layout closes the window:
+#
+#   PARSECSS style=%u empty=%u var=%u varempty=%u geo=%u synth=%u sheets=%u <url>
+#
+#   style/empty    computed-style reads made while parsing / of those, ones
+#                  answered from a cascade with zero sheets
+#   var/varempty   getComputedStyle().getPropertyValue('--x') reads / of
+#                  those, ones that came back with nothing
+#   geo/synth      geometry reads with no box / of those, ones the new
+#                  parse-time synthesis could still answer
+#   sheets         sheets in the last selection context built
+#
+# That file is APPENDED, not truncated, and is written even in autoshot mode
+# where the ordinary log is switched off entirely -- which is what makes an
+# unattended sweep possible.
+#
+# HOW TO READ IT
+#   style=0 var=0            this page never asks; nothing to fix
+#   style>0 empty=0          asks, but the sheets had landed: already correct
+#   empty>0 or varempty>0    REAL DAMAGE -- the page read initial values
+#                            where a browser would have given it the cascade
+#
+# HOW TO RUN
+#   ./deploy.sh
+#   delete /hd0/1/logs/parsecss.txt first, for a clean sample
+#   /hd0/1/autotest              -- sweeps the 124-site corpus unattended,
+#                                   resumable, one netsurf process per URL
+#
+# Then three by hand, which the corpus does not carry:
+#   netsurf S /hd0/1/shot.png https://www.techpowerup.com/
+#   netsurf S /hd0/1/shot.png https://motherfuckingwebsite.com/
+#   netsurf S /hd0/1/shot.png file:///hd0/1/test/fixedrect.html
+#
+#   techpowerup           the origin case: expect geo>0 with synth>0 (the fix
+#                         answering) rather than empty>0
+#   motherfuckingwebsite  a page with no CSS at all and nothing to wait for --
+#                         the fastest parse there is, so the widest window
+#   fixedrect.html        local control, known-empty cascade by construction
+#
+# The corpus already covers the interesting groups: design systems that
+# publish --vars on :root (github, ibm, reddit, mozilla, adobe, oracle),
+# heavy early-JS pages (bbc, nytimes, paypal, bing, weather, netflix, x),
+# and fast/light ones where the window is widest (kolibrios.org,
+# board.kolibrios.org, wikipedia, freebsd, osnews).
+#
+# Send logs/parsecss.txt back and I will do the counting.

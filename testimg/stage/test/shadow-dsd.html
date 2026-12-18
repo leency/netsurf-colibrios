@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<title>declarative shadow DOM: flat tree</title>
+
+<!-- The shadow tree puts the DEFAULT slot first, so the flat order is the
+     reverse of the DOM order. That way the test cannot pass by accident on a
+     browser that ignores the shadow root and renders the light DOM as-is. -->
+<my-box>
+  <template shadowrootmode="open">
+    <div>
+      <slot></slot>
+      <slot name="head"></slot>
+      <slot name="nobody">FALLBACK CONTENT</slot>
+    </div>
+  </template>
+  <p id="lost" slot="nosuchslot">UNASSIGNED - MUST NOT RENDER</p>
+  <p id="head" slot="head">Head, slotted second.</p>
+  <p id="body">Body, in the default slot.</p>
+</my-box>
+
+<pre id="r">running...</pre>
+<script>
+window.onload = function () {
+	var out = [], fail = 0;
+	function chk(name, ok, extra) {
+		out.push((ok ? 'PASS ' : 'FAIL ') + name +
+			(extra === undefined ? '' : ' (' + extra + ')'));
+		if (!ok) fail++;
+	}
+	function el(id) { return document.getElementById(id); }
+
+	/* Only light-DOM nodes are asserted on: they exist in the document in
+	 * both engines. Shadow content is unreachable from document.* in a
+	 * browser with real shadow roots, so it cannot be compared directly. */
+
+	/* Measure in onload -- an inline script reads every offset back as 0,
+	 * which would satisfy the "must not render" check for free. */
+	chk('page laid out', el('body').offsetHeight > 0,
+		el('body').offsetHeight);
+
+	/* A light child no slot claims is not rendered at all. */
+	chk('unassigned light child not rendered',
+		el('lost').offsetHeight === 0, el('lost').offsetHeight);
+
+	/* Slotted children are rendered, at their slot's position: the default
+	 * slot comes first in the shadow tree, so #body precedes #head even
+	 * though the DOM has them the other way round. */
+	chk('slotted children rendered',
+		el('head').offsetHeight > 0 && el('body').offsetHeight > 0,
+		el('head').offsetHeight + ',' + el('body').offsetHeight);
+
+	chk('flat order follows the slots, not the DOM',
+		el('body').offsetTop < el('head').offsetTop,
+		'body=' + el('body').offsetTop + ' head=' + el('head').offsetTop);
+
+	document.getElementById('r').textContent =
+		out.join('\n') + '\n' + (fail ? fail + ' FAILURE(S)' : 'ALL OK');
+};
+</script>

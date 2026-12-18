@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Regression: a floated box that is position:relative with a positive
+     z-index must still paint (osnews.com masthead:
+     header{float:left;position:relative;z-index:99}). Broken state renders
+     PASS-1..3 as blank grey strips. -->
+<html><head><style>
+body { background: #666; margin: 0; font: 16px sans-serif; }
+.hdr { float: left; width: 100%; position: relative; z-index: 99;
+       background: #222; color: #fff; }
+.hdr .inner { padding: 15px; background: #333; }
+.abs-in-float { float: right; width: 40%; position: relative; }
+.abs-in-float .drop { position: absolute; left: 0; top: 0;
+       background: #063; color: #fff; padding: 8px; }
+main { clear: both; background: #eee; padding: 10px; }
+</style></head><body>
+<div class="hdr"><div class="inner">PASS-1: dark masthead (float + relative
++ z-index:99)</div></div>
+<div class="abs-in-float"><div class="drop">PASS-2: absolute inside a
+float</div><div style="height:40px"></div></div>
+<main>PASS-3: in-flow content after the floats. All three PASS lines must be
+visible; the masthead is dark grey on #333, not a blank #666 strip.</main>
+</body></html>

@@ -48,6 +48,90 @@ struct border {
 
 
 /**
+ * Convert a border-width to device pixels, keeping hairlines visible.
+ *
+ * Mirrors lh__border_width_px() in layout_internal.h: at the 90dpi default a
+ * 0.0625rem border works out at 0.9375 device px and would truncate to
+ * nothing, so a border that was asked for is held at one device pixel.
+ *
+ * \param unit_len_ctx  Length conversion context
+ * \param style         Style the width came from
+ * \param width         Specified border-width
+ * \param unit          Unit of \a width
+ * \return border width in device pixels
+ */
+static int table_border_width_px(const css_unit_ctx *unit_len_ctx,
+		const css_computed_style *style,
+		css_fixed width, css_unit unit)
+{
+	int px = nscss_px_trunc(css_unit_len2device_px(style, unit_len_ctx,
+			width, unit));
+
+	if (px == 0 && width > 0) {
+		px = 1;
+	}
+
+	return px;
+}
+
+
+/**
+ * Horizontal border + padding of a table cell, in device pixels.
+ *
+ * A column's width is the cell's BORDER-BOX width: layout_table() derives the
+ * content width by subtracting border and padding from it. A `width` in the
+ * content-box model specifies the CONTENT width, so the two edges have to be
+ * added back before the value can be used as a column width -- otherwise the
+ * cell lays out that much narrower than it asked for.
+ *
+ * The vetka game grid is the case that exposed it: `td { width: 60px; border:
+ * solid 3px }` gave 60px columns holding 54px cells, so its five columns came
+ * to 300px while its two absolutely positioned overlay bodies (no borders,
+ * width:66px) came to 330. The grid drifted out from under its own pieces, the
+ * last column was clipped, and the 30px overhang raised a horizontal scrollbar
+ * on a table that fitted.
+ *
+ * Percentages resolve against a containing block that does not exist yet, so
+ * only the absolute part is added; that matches what the caller can use.
+ */
+static int table_cell_h_extra(const css_unit_ctx *unit_len_ctx,
+		const css_computed_style *style)
+{
+	static const enum css_border_style_e none = CSS_BORDER_STYLE_NONE;
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+	int extra = 0;
+
+	if (css_computed_box_sizing(style) == CSS_BOX_SIZING_BORDER_BOX) {
+		/* the specified width already covers both edges */
+		return 0;
+	}
+
+	if (css_computed_border_left_style(style) != none) {
+		css_computed_border_left_width(style, &value, &unit);
+		extra += table_border_width_px(unit_len_ctx, style, value, unit);
+	}
+	if (css_computed_border_right_style(style) != none) {
+		css_computed_border_right_width(style, &value, &unit);
+		extra += table_border_width_px(unit_len_ctx, style, value, unit);
+	}
+
+	if (css_computed_padding_left(style, &value, &unit) == CSS_PADDING_SET &&
+	    unit != CSS_UNIT_PCT) {
+		extra += nscss_px_trunc(css_unit_len2device_px(style, unit_len_ctx,
+				value, unit));
+	}
+	if (css_computed_padding_right(style, &value, &unit) == CSS_PADDING_SET &&
+	    unit != CSS_UNIT_PCT) {
+		extra += nscss_px_trunc(css_unit_len2device_px(style, unit_len_ctx,
+				value, unit));
+	}
+
+	return extra > 0 ? extra : 0;
+}
+
+
+/**
  * Determine if a border style is more eyecatching than another
  *
  * \param unit_len_ctx  Length conversion context
@@ -503,8 +587,8 @@ table_used_left_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
 	/* a now contains the used left border for the cell */
 	cell->border[LEFT].style = a.style;
 	cell->border[LEFT].c = a.c;
-	cell->border[LEFT].width = FIXTOINT(css_unit_len2device_px(
-			cell->style, unit_len_ctx, a.width, a.unit));
+	cell->border[LEFT].width = table_border_width_px(unit_len_ctx,
+			cell->style, a.width, a.unit);
 }
 
 
@@ -604,8 +688,8 @@ table_used_top_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cel
 	/* a now contains the used top border for the cell */
 	cell->border[TOP].style = a.style;
 	cell->border[TOP].c = a.c;
-	cell->border[TOP].width = FIXTOINT(css_unit_len2device_px(
-			cell->style, unit_len_ctx, a.width, a.unit));
+	cell->border[TOP].width = table_border_width_px(unit_len_ctx,
+			cell->style, a.width, a.unit);
 }
 
 /**
@@ -707,8 +791,8 @@ table_used_right_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *c
 	/* a now contains the used right border for the cell */
 	cell->border[RIGHT].style = a.style;
 	cell->border[RIGHT].c = a.c;
-	cell->border[RIGHT].width = FIXTOINT(css_unit_len2device_px(
-			cell->style, unit_len_ctx, a.width, a.unit));
+	cell->border[RIGHT].width = table_border_width_px(unit_len_ctx,
+			cell->style, a.width, a.unit);
 }
 
 
@@ -802,8 +886,8 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
 	/* a now contains the used bottom border for the cell */
 	cell->border[BOTTOM].style = a.style;
 	cell->border[BOTTOM].c = a.c;
-	cell->border[BOTTOM].width = FIXTOINT(css_unit_len2device_px(
-			cell->style, unit_len_ctx, a.width, a.unit));
+	cell->border[BOTTOM].width = table_border_width_px(unit_len_ctx,
+			cell->style, a.width, a.unit);
 }
 
 
@@ -814,10 +898,36 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 	unsigned int i, j;
 	struct column *col;
 	struct box *row_group, *row, *cell;
+	struct box *first_row = NULL;
+	bool first_row_only = false;
 
 	if (table->col)
 		/* table->col already constructed, for example frameset table */
 		return true;
+
+	/* Fixed layout (CSS 2.1 17.5.2.1) reads a column's width from its
+	 * column element, failing that from the cell in the FIRST row, and
+	 * from nowhere else. Every row used to be read, as in auto layout, so
+	 * a width on a later row's cell took its column away from the rest:
+	 * tests/macsurf/table_layout.html TL4 gave the first column 130px
+	 * where the first row says 60. A table with `width: auto` is laid out
+	 * by the automatic algorithm whatever table-layout says. */
+	if (table->style != NULL &&
+	    css_computed_table_layout(table->style) ==
+			CSS_TABLE_LAYOUT_FIXED) {
+		css_fixed tw = 0;
+		css_unit twu = CSS_UNIT_PX;
+
+		if (css_computed_width(table->style, &tw, &twu) ==
+				CSS_WIDTH_SET)
+			first_row_only = true;
+	}
+	if (first_row_only) {
+		for (row_group = table->children;
+		     row_group != NULL && first_row == NULL;
+		     row_group = row_group->next)
+			first_row = row_group->children;
+	}
 
 	table->col = col = talloc_array(table, struct column, table->columns);
 	if (!col)
@@ -827,6 +937,33 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 		col[i].type = COLUMN_WIDTH_UNKNOWN;
 		col[i].width = 0;
 		col[i].positioned = true;
+	}
+
+	/* The column elements come first and outrank the cells. */
+	if (first_row_only && table->table_cols != NULL) {
+		const struct box_table_cols *tc = table->table_cols;
+
+		for (i = 0; i < tc->n && i < table->columns; i++) {
+			css_fixed value = 0;
+			css_unit unit = CSS_UNIT_PX;
+
+			if (tc->col[i] == NULL ||
+			    css_computed_width(tc->col[i], &value, &unit) !=
+					CSS_WIDTH_SET)
+				continue;
+
+			if (unit == CSS_UNIT_PCT) {
+				col[i].type = COLUMN_WIDTH_PERCENT;
+				col[i].width = FIXTOINT(value);
+			} else if (nscss_len_is_relative_to_box(unit) == false) {
+				col[i].type = COLUMN_WIDTH_FIXED;
+				col[i].width = nscss_px_trunc(
+						css_unit_len2device_px(tc->col[i],
+						unit_len_ctx, value, unit));
+			}
+			if (col[i].width < 0)
+				col[i].width = 0;
+		}
 	}
 
 	/* 1st pass: cells with colspan 1 only */
@@ -851,30 +988,61 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 					col[i].positioned = false;
 				}
 
+				/* fixed layout: the first row only, and only
+				 * where no column element has spoken */
+				if (first_row_only && (row != first_row ||
+				    col[i].type != COLUMN_WIDTH_UNKNOWN))
+					continue;
+
 				type = css_computed_width(cell->style, &value, &unit);
 
+				/* CSS 2.1 17.5.2.2: a column takes the MAXIMUM of
+				 * the widths its cells specify, not the first
+				 * one seen. investing.com's quote tables put
+				 * `width:20%` on the <th> and `width:100%` on
+				 * every <td> below it; taking the header's 20%
+				 * and ignoring the rest left the table at its
+				 * min-content width -- half the card, with the
+				 * page's white space beside it -- where Chrome
+				 * fills the container. A fixed width still
+				 * outranks a percentage whatever the order. */
+
 				/* fixed width takes priority over any other width type */
-				if (col[i].type != COLUMN_WIDTH_FIXED &&
-				    type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT) {
-					col[i].type = COLUMN_WIDTH_FIXED;
-					col[i].width = FIXTOINT(css_unit_len2device_px(
+				if (type == CSS_WIDTH_SET &&
+				    nscss_len_is_relative_to_box(unit) == false) {
+					int w = nscss_px_trunc(css_unit_len2device_px(
 							cell->style,
 							unit_len_ctx,
 							value, unit));
-					if (col[i].width < 0)
-						col[i].width = 0;
+
+					if (w < 0)
+						w = 0;
+					w += table_cell_h_extra(unit_len_ctx,
+							cell->style);
+					if (col[i].type != COLUMN_WIDTH_FIXED ||
+					    col[i].width < w) {
+						col[i].type = COLUMN_WIDTH_FIXED;
+						col[i].width = w;
+					}
 					continue;
 				}
 
-				if (col[i].type != COLUMN_WIDTH_UNKNOWN)
+				if (col[i].type == COLUMN_WIDTH_FIXED)
 					continue;
 
 				if (type == CSS_WIDTH_SET && unit == CSS_UNIT_PCT) {
-					col[i].type = COLUMN_WIDTH_PERCENT;
-					col[i].width = FIXTOINT(value);
-					if (col[i].width < 0)
-						col[i].width = 0;
-				} else if (type == CSS_WIDTH_AUTO) {
+					int w = FIXTOINT(value);
+
+					if (w < 0)
+						w = 0;
+					if (col[i].type != COLUMN_WIDTH_PERCENT ||
+					    col[i].width < w) {
+						col[i].type = COLUMN_WIDTH_PERCENT;
+						col[i].width = w;
+					}
+				} else if (type == CSS_WIDTH_AUTO &&
+						col[i].type ==
+						COLUMN_WIDTH_UNKNOWN) {
 					col[i].type = COLUMN_WIDTH_AUTO;
 				}
 			}
@@ -900,6 +1068,9 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 					col[j].positioned = false;
 				}
 
+				if (first_row_only && row != first_row)
+					continue;
+
 				/* count column types in spanned cells */
 				for (j = 0; j != cell->columns; j++) {
 					if (col[i + j].type == COLUMN_WIDTH_FIXED) {
@@ -922,7 +1093,8 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 
 				/* if cell is fixed width, and all spanned columns are fixed
 				 * or unknown width, split extra width among unknown columns */
-				if (type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT &&
+				if (type == CSS_WIDTH_SET &&
+				    nscss_len_is_relative_to_box(unit) == false &&
 				    fixed_columns + unknown_columns ==
 				    cell->columns) {
 					int width = (FIXTOFLT(css_unit_len2device_px(
@@ -983,6 +1155,131 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
 }
 
 
+/**
+ * Let a column and its group compete for one side of a cell's collapsed
+ * border (CSS 2.1 17.6.2.1). They rank below the cell, row and row group
+ * and above the table, which is what passing the cell as the incumbent
+ * source and the table as the candidate's gives: on a tie the border
+ * already there keeps its place.
+ */
+static void table_cell_consider_side(const css_unit_ctx *unit_len_ctx,
+		struct box *cell, int side, const css_computed_style *s,
+		int from)
+{
+	struct border a, b;
+
+	if (s == NULL)
+		return;
+
+	switch (from) {
+	case LEFT:
+		b.style = css_computed_border_left_style(s);
+		b.color = css_computed_border_left_color(s, &b.c);
+		css_computed_border_left_width(s, &b.width, &b.unit);
+		break;
+	case RIGHT:
+		b.style = css_computed_border_right_style(s);
+		b.color = css_computed_border_right_color(s, &b.c);
+		css_computed_border_right_width(s, &b.width, &b.unit);
+		break;
+	case TOP:
+		b.style = css_computed_border_top_style(s);
+		b.color = css_computed_border_top_color(s, &b.c);
+		css_computed_border_top_width(s, &b.width, &b.unit);
+		break;
+	default:
+		b.style = css_computed_border_bottom_style(s);
+		b.color = css_computed_border_bottom_color(s, &b.c);
+		css_computed_border_bottom_width(s, &b.width, &b.unit);
+		break;
+	}
+	b.width = css_unit_len2device_px(s, unit_len_ctx, b.width, b.unit);
+	b.unit = CSS_UNIT_PX;
+
+	a.style = cell->border[side].style;
+	a.color = CSS_BORDER_COLOR_COLOR;
+	a.c = cell->border[side].c;
+	a.width = INTTOFIX(cell->border[side].width);
+	a.unit = CSS_UNIT_PX;
+
+	if (table_border_is_more_eyecatching(unit_len_ctx, &a, BOX_TABLE_CELL,
+			&b, BOX_TABLE)) {
+		cell->border[side].style = b.style;
+		cell->border[side].c = b.c;
+		cell->border[side].width = table_border_width_px(unit_len_ctx,
+				cell->style, b.width, b.unit);
+	}
+}
+
+
+#define table_cell_consider_style(u, cell, side, s) 	table_cell_consider_side(u, cell, side, s, side)
+
+/** Fold the column and column-group borders into a cell's collapsed ones. */
+static void table_cell_consider_columns(const css_unit_ctx *unit_len_ctx,
+		struct box *cell)
+{
+	struct box *row = cell->parent;
+	struct box *group = row != NULL ? row->parent : NULL;
+	struct box *table = group != NULL ? group->parent : NULL;
+	struct box_table_cols *tc;
+	unsigned int first, last, c;
+
+	if (table == NULL || table->type != BOX_TABLE ||
+			table->table_cols == NULL || cell->columns == 0)
+		return;
+	tc = table->table_cols;
+	first = cell->start_column;
+	last = cell->start_column + cell->columns - 1;
+
+	/* left edge: this column's left, the previous column's right */
+	if (first < tc->n) {
+		table_cell_consider_style(unit_len_ctx, cell, LEFT,
+				tc->col[first]);
+		if (tc->group_start[first])
+			table_cell_consider_style(unit_len_ctx, cell, LEFT,
+					tc->group[first]);
+	}
+	if (first > 0 && first - 1 < tc->n) {
+		table_cell_consider_side(unit_len_ctx, cell, LEFT,
+				tc->col[first - 1], RIGHT);
+		if (tc->group_end[first - 1])
+			table_cell_consider_side(unit_len_ctx, cell, LEFT,
+					tc->group[first - 1], RIGHT);
+	}
+
+	/* right edge of the table: the last column's right */
+	if (last < tc->n && last + 1 == table->columns) {
+		table_cell_consider_style(unit_len_ctx, cell, RIGHT,
+				tc->col[last]);
+		if (tc->group_end[last])
+			table_cell_consider_style(unit_len_ctx, cell, RIGHT,
+					tc->group[last]);
+	}
+
+	/* top and bottom edges of the table */
+	for (c = first; c <= last && c < tc->n; c++) {
+		if (group->prev == NULL && row->prev == NULL) {
+			table_cell_consider_style(unit_len_ctx, cell, TOP,
+					tc->col[c]);
+			table_cell_consider_style(unit_len_ctx, cell, TOP,
+					tc->group[c]);
+		}
+		if (cell->border[BOTTOM].width != 0 || group->next == NULL) {
+			struct box *r = row;
+			unsigned int rows = cell->rows;
+
+			while (rows-- > 0 && r != NULL)
+				r = r->next;
+			if (r == NULL && group->next == NULL) {
+				table_cell_consider_style(unit_len_ctx, cell,
+						BOTTOM, tc->col[c]);
+				table_cell_consider_style(unit_len_ctx, cell,
+						BOTTOM, tc->group[c]);
+			}
+		}
+	}
+}
+
 /* exported interface documented in html/table.h */
 void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cell)
 {
@@ -1001,10 +1298,8 @@ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
 		css_computed_border_left_color(cell->style,
 					       &cell->border[LEFT].c);
 		css_computed_border_left_width(cell->style, &width, &unit);
-		cell->border[LEFT].width =
-			FIXTOINT(css_unit_len2device_px(
-					cell->style, unit_len_ctx,
-					width, unit));
+		cell->border[LEFT].width = table_border_width_px(
+				unit_len_ctx, cell->style, width, unit);
 
 		/* Top border */
 		cell->border[TOP].style =
@@ -1012,10 +1307,8 @@ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
 		css_computed_border_top_color(cell->style,
 					      &cell->border[TOP].c);
 		css_computed_border_top_width(cell->style, &width, &unit);
-		cell->border[TOP].width =
-			FIXTOINT(css_unit_len2device_px(
-					cell->style, unit_len_ctx,
-					width, unit));
+		cell->border[TOP].width = table_border_width_px(
+				unit_len_ctx, cell->style, width, unit);
 
 		/* Right border */
 		cell->border[RIGHT].style =
@@ -1023,10 +1316,8 @@ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
 		css_computed_border_right_color(cell->style,
 						&cell->border[RIGHT].c);
 		css_computed_border_right_width(cell->style, &width, &unit);
-		cell->border[RIGHT].width =
-			FIXTOINT(css_unit_len2device_px(
-					cell->style, unit_len_ctx,
-					width, unit));
+		cell->border[RIGHT].width = table_border_width_px(
+				unit_len_ctx, cell->style, width, unit);
 
 		/* Bottom border */
 		cell->border[BOTTOM].style =
@@ -1034,10 +1325,8 @@ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
 		css_computed_border_bottom_color(cell->style,
 						 &cell->border[BOTTOM].c);
 		css_computed_border_bottom_width(cell->style, &width, &unit);
-		cell->border[BOTTOM].width =
-			FIXTOINT(css_unit_len2device_px(
-					cell->style, unit_len_ctx,
-					width, unit));
+		cell->border[BOTTOM].width = table_border_width_px(
+				unit_len_ctx, cell->style, width, unit);
 	} else {
 		/* Left border */
 		table_used_left_border_for_cell(unit_len_ctx, cell);
@@ -1050,6 +1339,9 @@ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
 
 		/* Bottom border */
 		table_used_bottom_border_for_cell(unit_len_ctx, cell);
+
+		/* Columns and column groups, which the four above skip */
+		table_cell_consider_columns(unit_len_ctx, cell);
 	}
 
 	/* Finally, ensure that any borders configured as

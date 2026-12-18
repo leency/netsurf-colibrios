@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>transform mirror/rotate + group opacity</title>
+<meta name="ns-sweep" content="visual">
+<style>
+  body { font: 14px Arial, sans-serif; margin: 16px; }
+  h2 { font-size: 15px; margin: 20px 0 6px; }
+  .row { display: flex; align-items: center; gap: 24px; }
+  .cell { text-align: center; font-size: 11px; color: #555; }
+  img { width: 48px; height: 48px; display: block; }
+  .flipx  { transform: scaleX(-1); }
+  .flipy  { transform: scaleY(-1); }
+  .flipxy { transform: scale(-1); }
+  .rot180 { transform: rotate(180deg); }
+  .rot90  { transform: rotate(90deg); }
+  /* The Tailwind spelling, which is what real pages emit: the transform is
+     one long function list reading its factors out of custom properties. */
+  .tw { --tw-translate-x: 0; --tw-translate-y: 0; --tw-rotate: 0;
+        --tw-skew-x: 0; --tw-skew-y: 0; --tw-scale-x: 1; --tw-scale-y: 1;
+        transform: translate(var(--tw-translate-x), var(--tw-translate-y))
+                   rotate(var(--tw-rotate)) skewX(var(--tw-skew-x))
+                   skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x))
+                   scaleY(var(--tw-scale-y)); }
+  .tw-flipx { --tw-scale-x: -1; }
+  .faded { opacity: 0.5; }
+  .quarter { opacity: 0.25; }
+</style>
+
+<!-- An arrow pointing RIGHT, with a bar along its TOP edge, so a mirror and
+     a rotation are told apart at a glance. -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="arrow" viewBox="0 0 24 24">
+      <path fill="#1256a0" d="M4 11h9v-5l7 6-7 6v-5H4z"/>
+      <rect x="2" y="1" width="20" height="3" fill="#ff7901"/>
+    </symbol>
+  </defs>
+</svg>
+
+<h2>1. Mirror and rotate (arrow points right, orange bar on top)</h2>
+<div class="row">
+  <div class="cell"><svg width="48" height="48"><use href="#arrow"/></svg>none<br>right / top</div>
+  <div class="cell"><svg width="48" height="48" class="flipx"><use href="#arrow"/></svg>scaleX(-1)<br>LEFT / top</div>
+  <div class="cell"><svg width="48" height="48" class="flipy"><use href="#arrow"/></svg>scaleY(-1)<br>right / BOTTOM</div>
+  <div class="cell"><svg width="48" height="48" class="flipxy"><use href="#arrow"/></svg>scale(-1)<br>LEFT / BOTTOM</div>
+  <div class="cell"><svg width="48" height="48" class="rot180"><use href="#arrow"/></svg>rotate(180)<br>LEFT / BOTTOM</div>
+  <div class="cell"><svg width="48" height="48" class="rot90"><use href="#arrow"/></svg>rotate(90)<br>down / right</div>
+</div>
+
+<h2>2. The Tailwind spelling (var()-driven function list)</h2>
+<div class="row">
+  <div class="cell"><svg width="48" height="48" class="tw"><use href="#arrow"/></svg>identity<br>right / top</div>
+  <div class="cell"><svg width="48" height="48" class="tw tw-flipx"><use href="#arrow"/></svg>-scale-x-100<br>LEFT / top</div>
+</div>
+
+<h2>3. Group opacity: the fade belongs to the whole subtree</h2>
+<div class="row">
+  <div class="cell"><svg width="48" height="48"><use href="#arrow"/></svg>1.0</div>
+  <div class="faded cell"><svg width="48" height="48"><use href="#arrow"/></svg>0.5 on the wrapper</div>
+  <div class="quarter cell"><svg width="48" height="48"><use href="#arrow"/></svg>0.25 on the wrapper</div>
+  <div class="faded cell"><span class="faded"><svg width="48" height="48"><use href="#arrow"/></svg></span>0.5 inside 0.5<br>= 0.25</div>
+</div>
+
+<h2>4. Both at once (a disabled carousel button)</h2>
+<div class="row">
+  <div class="faded cell"><svg width="48" height="48" class="flipx"><use href="#arrow"/></svg>faded + mirrored</div>
+  <div class="cell"><svg width="48" height="48"><use href="#arrow"/></svg>enabled</div>
+</div>

@@ -582,7 +582,7 @@ static nserror textplain_clone(const struct content *old, struct content **newc)
 
 	if (old->status == CONTENT_STATUS_READY ||
 	    old->status == CONTENT_STATUS_DONE) {
-		if (textplain_convert(&text->base) == false) {
+		if (content__clone_convert(&text->base) == false) {
 			content_destroy(&text->base);
 			return NSERROR_CLONE_FAILED;
 		}
@@ -1670,6 +1670,24 @@ nserror textplain_init(void)
 	}
 
 	error = content_factory_register_handler("application/json",
+						 &textplain_content_handler);
+	if (error != NSERROR_OK) {
+		lwc_string_unref(textplain_default_charset);
+	}
+
+	/* Generic XML renders as its source. What matters is that a
+	 * fetch of it becomes a DONE content at all: iframe/object load
+	 * events and contentDocument (parsed from the source bytes by
+	 * html/xml_doc.c) both hang off the child content, and <object
+	 * type="application/xml"> is dropped at box construction unless
+	 * some handler claims the type. */
+	error = content_factory_register_handler("text/xml",
+						 &textplain_content_handler);
+	if (error != NSERROR_OK) {
+		lwc_string_unref(textplain_default_charset);
+	}
+
+	error = content_factory_register_handler("application/xml",
 						 &textplain_content_handler);
 	if (error != NSERROR_OK) {
 		lwc_string_unref(textplain_default_charset);

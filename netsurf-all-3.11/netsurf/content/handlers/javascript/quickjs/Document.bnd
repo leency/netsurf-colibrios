@@ -1,0 +1,2728 @@
+/* document binding for browser using QuickJS and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class Document {
+	prologue %{
+#include <string.h>
+#include <strings.h>
+#include "utils/config.h"
+
+#include "utils/corestrings.h"
+#include "utils/libdom.h"
+#include "utils/utils.h"
+#include "utils/string.h"
+#include "content/hlcache.h"
+#include "html/private.h"
+#include "html/interaction.h"
+/* box_at_point() for the CSSOM-view hit testing entry points */
+#include "html/box.h"
+#include "html/box_inspect.h"
+#include "html/box_construct.h"
+#include "html/dom_event.h"
+#include "html/font.h"
+#include "utils/utf8.h"
+#include "netsurf/layout.h"
+#include "content/urldb.h"
+#include "html/xml_doc.h"
+#include "content/content_protected.h"
+#include "netsurf/browser_window.h"
+#include "netsurf/clipboard.h"
+#include "desktop/gui_internal.h"
+
+
+/* XML Name / QName validation for the createElement*() entry points.
+ *
+ * Scripts must get INVALID_CHARACTER_ERR (5) for names outside the Name
+ * production and NAMESPACE_ERR (14) for malformed QNames or prefix vs
+ * namespace mismatches. The check lives HERE rather than in libdom so the
+ * HTML parser's element-creation fast path keeps accepting the tag soup
+ * real pages contain. Bytes >= 0x80 are accepted wholesale: the exotic
+ * unicode NameChar ranges are not worth policing at this boundary. */
+static bool nsk_name_start_char(uint8_t c)
+{
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+	       c == '_' || c >= 0x80;
+}
+
+static bool nsk_name_char(uint8_t c)
+{
+	return nsk_name_start_char(c) || (c >= '0' && c <= '9') ||
+	       c == '-' || c == '.';
+}
+
+static bool nsk_valid_ncname(const char *s, size_t len)
+{
+	size_t i;
+
+	if (len == 0 || !nsk_name_start_char((uint8_t)s[0]))
+		return false;
+	for (i = 1; i < len; i++) {
+		if (!nsk_name_char((uint8_t)s[i]))
+			return false;
+	}
+	return true;
+}
+
+static bool nsk_valid_name(const char *s, size_t len)
+{
+	size_t i;
+
+	if (len == 0)
+		return false;
+	if (!nsk_name_start_char((uint8_t)s[0]) && s[0] != ':')
+		return false;
+	for (i = 1; i < len; i++) {
+		if (!nsk_name_char((uint8_t)s[i]) && s[i] != ':')
+			return false;
+	}
+	return true;
+}
+
+/* 0 = ok, else the DOMException code to raise. */
+static int nsk_validate_qname_ns(const char *name, size_t len,
+				 const char *ns, size_t ns_len)
+{
+	static const char xml_ns[] = "http://www.w3.org/XML/1998/namespace";
+	static const char xmlns_ns[] = "http://www.w3.org/2000/xmlns/";
+	const char *colon;
+	const char *prefix = NULL;
+	size_t prefix_len = 0;
+	const char *local;
+	size_t local_len;
+	bool ns_is_xmlns;
+
+	if (!nsk_valid_name(name, len))
+		return 5; /* INVALID_CHARACTER_ERR */
+
+	colon = memchr(name, ':', len);
+	if (colon != NULL) {
+		prefix = name;
+		prefix_len = (size_t)(colon - name);
+		local = colon + 1;
+		local_len = len - prefix_len - 1;
+		if (!nsk_valid_ncname(prefix, prefix_len) ||
+		    !nsk_valid_ncname(local, local_len))
+			return 14; /* NAMESPACE_ERR: malformed QName */
+		if (ns == NULL)
+			return 14;
+	}
+
+	ns_is_xmlns = (ns != NULL && ns_len == SLEN(xmlns_ns) &&
+		       memcmp(ns, xmlns_ns, ns_len) == 0);
+
+	if (prefix != NULL && prefix_len == 3 &&
+	    memcmp(prefix, "xml", 3) == 0 &&
+	    (ns == NULL || ns_len != SLEN(xml_ns) ||
+	     memcmp(ns, xml_ns, ns_len) != 0))
+		return 14;
+
+	if ((prefix != NULL && prefix_len == 5 &&
+	     memcmp(prefix, "xmlns", 5) == 0) ||
+	    (prefix == NULL && len == 5 && memcmp(name, "xmlns", 5) == 0)) {
+		if (!ns_is_xmlns)
+			return 14;
+	} else if (ns_is_xmlns) {
+		return 14;
+	}
+
+	return 0;
+}
+
+/* document.open()/write()/close() re-parse accumulator, stashed as user
+ * data on the document being written. Only a document a script has open()ed
+ * carries one; the parser-time document.write() path is untouched. */
+struct nsk_doc_write_buf {
+	char *data;
+	size_t len;
+	size_t cap;
+};
+
+static void nsk_doc_write_user_data_handler(dom_node_operation operation,
+		dom_string *key, void *data, struct dom_node *src,
+		struct dom_node *dst)
+{
+	struct nsk_doc_write_buf *buf = data;
+
+	(void)src;
+	(void)dst;
+
+	if (dom_string_isequal(corestring_dom___ns_key_doc_write_data,
+			key) == false || buf == NULL)
+		return;
+
+	if (operation == DOM_NODE_DELETED) {
+		free(buf->data);
+		free(buf);
+	}
+}
+
+static struct nsk_doc_write_buf *nsk_doc_write_buf_get(dom_node *doc)
+{
+	struct nsk_doc_write_buf *buf = NULL;
+
+	if (dom_node_get_user_data(doc,
+			corestring_dom___ns_key_doc_write_data,
+			&buf) != DOM_NO_ERR)
+		buf = NULL;
+	return buf;
+}
+
+static bool nsk_doc_write_buf_append(struct nsk_doc_write_buf *buf,
+		const char *text, size_t len)
+{
+	if (buf->len + len > buf->cap) {
+		size_t ncap = buf->cap == 0 ? 1024 : buf->cap;
+		char *ndata;
+
+		while (buf->len + len > ncap)
+			ncap *= 2;
+		ndata = realloc(buf->data, ncap);
+		if (ndata == NULL)
+			return false;
+		buf->data = ndata;
+		buf->cap = ncap;
+	}
+	memcpy(buf->data + buf->len, text, len);
+	buf->len += len;
+	return true;
+}
+
+/* document.forms & co: one live, document-rooted libdom collection per
+ * list, made on first read and kept in the given private ([SameObject]).
+ * libdom caches each collection's walk against the document's mutation
+ * generation, so a script reading document.links in a loop (cnn.com's
+ * zfh-3.js, 959 reads in one load) pays for one walk per change. */
+static JSValue document_collection(JSContext *ctx, dom_node *doc,
+				   dom_html_document_collection which,
+				   JSValue *memo)
+{
+	struct dom_html_collection *coll = NULL;
+	JSValue r;
+
+	if (JS_IsObject(*memo)) {
+		return JS_DupValue(ctx, *memo);
+	}
+	if (dom_html_document_get_collection((dom_html_document *)doc, which,
+					     &coll) != DOM_NO_ERR ||
+	    coll == NULL) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	r = which == DOM_HTML_DOCUMENT_ALL ?
+		nsq_html_all_collection___new(ctx, coll) :
+		nsq_html_collection___new(ctx, coll);
+	dom_html_collection_unref(coll);
+	if (JS_IsException(r)) {
+		return r;
+	}
+	if (which == DOM_HTML_DOCUMENT_ALL) {
+		/* [LegacyUnenumerableNamedProperties] aside, the one quirk
+		 * that matters: document.all is falsy and typeof
+		 * "undefined", so `if (document.all)` sniffs as a modern
+		 * browser. */
+		JS_SetIsHTMLDDA(ctx, r);
+	}
+	*memo = JS_DupValue(ctx, r);
+	return r;
+}
+
+/* document.styleSheets: one CSSStyleSheet per <style> and per
+ * <link rel=stylesheet>, in document order.
+ *
+ * The list is the standard way to ask "is this bundle's CSS already in?", and
+ * without it the question throws rather than answering: bing.com's loader
+ * reads document.styleSheets.length before deciding whether to inject the
+ * next bundle, and a TypeError there stops the chain -- the AI tool buttons
+ * and the masthead identity controls it styles never appear.
+ *
+ * Ordering is by document position rather than by tag, so a <link> after a
+ * <style> lands after it; the cascade depends on that order and so does any
+ * code indexing the list. A tree walk gives it for free where two tagname
+ * lists would need merging.
+ */
+static void document_collect_sheets(JSContext *ctx, dom_document *doc,
+				    JSValueConst arr, uint32_t *count)
+{
+	dom_node *node = NULL;
+
+	if (dom_document_get_document_element(doc, &node) != DOM_NO_ERR ||
+	    node == NULL) {
+		return;
+	}
+
+	while (node != NULL) {
+		dom_node *next = NULL;
+		dom_string *name = NULL;
+		dom_node_type type = DOM_ELEMENT_NODE;
+		bool is_sheet = false;
+
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE &&
+		    dom_node_get_node_name(node, &name) == DOM_NO_ERR &&
+		    name != NULL) {
+			if (dom_string_caseless_lwc_isequal(name,
+					corestring_lwc_style)) {
+				is_sheet = true;
+			} else if (dom_string_caseless_lwc_isequal(name,
+					corestring_lwc_link)) {
+				dom_string *rel = NULL;
+
+				/* Only a stylesheet link has a sheet:
+				 * preload, icon and dns-prefetch links are
+				 * <link> too and must not be counted. rel is
+				 * a space separated list, and an `alternate`
+				 * sheet is not applied -- the same test
+				 * html_css_process_link() admits a slot on. */
+				if (dom_element_get_attribute(
+						(dom_element *)node,
+						corestring_dom_rel, &rel) ==
+						DOM_NO_ERR && rel != NULL) {
+					const char *r = dom_string_data(rel);
+
+					if (strcasestr(r, "stylesheet") != NULL &&
+					    strcasestr(r, "alternate") == NULL) {
+						is_sheet = true;
+					}
+					dom_string_unref(rel);
+				}
+			}
+			dom_string_unref(name);
+		}
+
+		if (is_sheet) {
+			JSValue sheet = nsq_stylesheet(ctx, node);
+
+			if (JS_IsObject(sheet)) {
+				JS_SetPropertyUint32(ctx, arr, (*count)++,
+						     sheet);
+			} else {
+				JS_FreeValue(ctx, sheet);
+			}
+		}
+
+		/* Depth first, in document order. */
+		if (dom_node_get_first_child(node, &next) != DOM_NO_ERR)
+			next = NULL;
+
+		while (next == NULL && node != NULL) {
+			dom_node *up = NULL;
+
+			if (dom_node_get_next_sibling(node, &next) !=
+					DOM_NO_ERR)
+				next = NULL;
+			if (next != NULL)
+				break;
+			if (dom_node_get_parent_node(node, &up) != DOM_NO_ERR)
+				up = NULL;
+			dom_node_unref(node);
+			node = up;
+		}
+
+		if (node != NULL)
+			dom_node_unref(node);
+		node = next;
+	}
+}
+
+/* The first element with the given tag name, or NULL. Caller unrefs. */
+static dom_element *document_first_element(dom_document *doc, dom_string *tag)
+{
+	dom_nodelist *nodes = NULL;
+	dom_node *node = NULL;
+
+	if (dom_document_get_elements_by_tag_name(doc, tag, &nodes) !=
+			DOM_NO_ERR || nodes == NULL) {
+		return NULL;
+	}
+	if (dom_nodelist_item(nodes, 0, &node) != DOM_NO_ERR) {
+		node = NULL;
+	}
+	dom_nodelist_unref(nodes);
+
+	return (dom_element *)node;
+}
+
+/* The presentational document properties -- document.bgColor and friends --
+ * are defined as reflecting attributes of <body>. Push the attribute's value
+ * (empty string when absent, which is what the spec's reflection gives) or
+ * write it, creating nothing: a document with no body silently ignores the
+ * assignment, as it does in a browser.
+ */
+static JSValue document_body_attr_get(JSContext *ctx, dom_document *doc,
+				      dom_string *attr)
+{
+	dom_element *body;
+	dom_string *val = NULL;
+
+	body = document_first_element(doc, corestring_dom_BODY);
+	if (body != NULL) {
+		if (dom_element_get_attribute(body, attr, &val) != DOM_NO_ERR) {
+			val = NULL;
+		}
+		dom_node_unref((dom_node *)body);
+	}
+	return nsq_dom_string_take(ctx, val, false);
+}
+
+static JSValue document_body_attr_set(JSContext *ctx, dom_document *doc,
+				      dom_string *attr, JSValueConst v)
+{
+	dom_element *body;
+	dom_string *val = NULL;
+
+	if (nsq_to_dom_string(ctx, v, &val) < 0) {
+		return JS_EXCEPTION;
+	}
+	body = document_first_element(doc, corestring_dom_BODY);
+	if (body != NULL) {
+		dom_element_set_attribute(body, attr, val);
+		dom_node_unref((dom_node *)body);
+	}
+	dom_string_unref(val);
+	return JS_UNDEFINED;
+}
+
+/* All the arguments, ToString'd and joined (document.write's contract). */
+static char *document_join_args(JSContext *ctx, int argc, JSValueConst *argv,
+				size_t *out_len)
+{
+	char *buf = NULL;
+	size_t len = 0;
+	int i;
+
+	for (i = 0; i < argc; i++) {
+		size_t l;
+		const char *s = JS_ToCStringLen(ctx, &l, argv[i]);
+		char *nb;
+
+		if (s == NULL) {
+			free(buf);
+			return NULL;
+		}
+		nb = realloc(buf, len + l + 1);
+		if (nb == NULL) {
+			JS_FreeCString(ctx, s);
+			free(buf);
+			JS_ThrowOutOfMemory(ctx);
+			return NULL;
+		}
+		buf = nb;
+		memcpy(buf + len, s, l);
+		len += l;
+		JS_FreeCString(ctx, s);
+	}
+	if (buf == NULL && (buf = malloc(1)) == NULL) {
+		JS_ThrowOutOfMemory(ctx);
+		return NULL;
+	}
+	buf[len] = '\0';
+	*out_len = len;
+	return buf;
+}
+
+/* A document-level create* result: the node, or a DOMException. */
+static JSValue document_created(JSContext *ctx, dom_exception exc,
+				dom_node *node, const char *what)
+{
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, what);
+	}
+	if (node == NULL) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	return nsq_node_take(ctx, node);
+}
+
+/* An element child of the document, first or last. */
+static JSValue document_edge_element(JSContext *ctx, dom_node *doc,
+				     bool first)
+{
+	dom_node *child = NULL;
+
+	if ((first ? dom_node_get_first_child(doc, &child) :
+		     dom_node_get_last_child(doc, &child)) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			return nsq_node_take(ctx, child);
+		}
+		if ((first ? dom_node_get_next_sibling(child, &next) :
+			     dom_node_get_previous_sibling(child, &next)) !=
+				DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+	return JS_NULL;
+}
+
+/* A hit-test coordinate argument. */
+static int document_coord(JSContext *ctx, JSValueConst v, int *out)
+{
+	double d;
+
+	if (JS_ToFloat64(ctx, &d, v) < 0) {
+		return -1;
+	}
+	*out = (d != d) ? 0 : (int)d;
+	return 0;
+}
+
+/* The html_content behind this document, or NULL. Several getters need the
+ * fetch that produced the document rather than the document itself. */
+static struct html_content *document_html_content(dom_node *node)
+{
+	struct html_content *htmlc = NULL;
+
+	if (dom_node_get_user_data(node,
+				   corestring_dom___ns_key_html_content_data,
+				   &htmlc) != DOM_NO_ERR) {
+		return NULL;
+	}
+	return htmlc;
+}
+
+/* The document's address: the window's (which follows pushState()), else
+ * the fetch's. Borrowed. */
+static nsurl *document_url(JSContext *ctx, dom_node *node)
+{
+	struct browser_window *bw = nsq_owner_bw(ctx);
+	struct html_content *htmlc;
+
+	if (bw != NULL) {
+		return browser_window_access_document_url(bw);
+	}
+	htmlc = document_html_content(node);
+	return htmlc != NULL ? content_get_url(&htmlc->base) : NULL;
+}
+
+/* CSSOM-view hit testing, shared by elementFromPoint and elementsFromPoint.
+ *
+ * \a hits receives the elements under the point, innermost FIRST -- the order
+ * elementsFromPoint() returns and the order elementFromPoint() wants the head
+ * of. Returns how many were stored.
+ *
+ * box_at_point() walks one level deeper per call, so the chain comes out
+ * outermost-first and gets reversed on the way into \a hits. Three things are
+ * worth knowing about it: it already applies the paint order (a later sibling
+ * wins over an earlier one it overlaps, floats above in-flow content), and
+ * several boxes in the chain share one DOM node -- an inline's text boxes, a
+ * table's wrapper -- so the same element must not be listed twice in a row.
+ *
+ * The third is the one that bites. "One level deeper per call" holds only
+ * while there is a level to descend into: box_at_point() is a whole-tree
+ * iterator, and once the topmost subtree under the point is exhausted it
+ * carries on to the EARLIER siblings -- which paint underneath, and which
+ * therefore ended up last in the chain and first in \a hits. cnn.com's
+ * "CNN Shorts" card is three positioned siblings over one photo, and
+ * elementFromPoint() answered the photo for every point on the caption and
+ * on the badge (tests/cardstack.html). Stop as soon as the walk leaves the
+ * subtree it entered: everything after that is below what was already found.
+ *
+ * Coordinates in, viewport-relative; a point outside the viewport is no hit
+ * at all, which is what the spec says and what "is the cursor over me" checks
+ * rely on.
+ */
+#define NSK_HIT_MAX 64
+
+/* Is \a b inside \a anc, structurally? A float hangs off the block it was
+ * written in, so ->parent is the right link for ancestry even where
+ * ->float_container is what positions it. */
+static bool nsk_box_is_within(const struct box *anc, const struct box *b)
+{
+	while (b != NULL) {
+		if (b == anc) {
+			return true;
+		}
+		b = b->parent;
+	}
+	return false;
+}
+
+static size_t nsk_hit_test(struct html_content *htmlc, int x, int y,
+			   struct box **hits, size_t max)
+{
+	struct box *chain[NSK_HIT_MAX];
+	struct box *box, *prev = NULL;
+	int bx = 0, by = 0, sx = 0, sy = 0;
+	int vw, vh;
+	size_t depth = 0, n = 0, i;
+
+	if (htmlc == NULL) {
+		return 0;
+	}
+
+	html_kos_flush_reconvert(htmlc);
+
+	if (htmlc->layout == NULL) {
+		return 0;
+	}
+
+	vw = htmlc->base.available_width;
+	vh = htmlc->base.available_height;
+	if (x < 0 || y < 0 ||
+	    (vw > 0 && x >= vw) || (vh > 0 && y >= vh)) {
+		return 0;
+	}
+
+	/* viewport -> document, the coordinate space the box tree works in */
+	if (htmlc->bw != NULL) {
+		browser_window_get_scroll(htmlc->bw, &sx, &sy);
+	}
+	x += sx;
+	y += sy;
+
+	box = htmlc->layout;
+	while (depth < NSK_HIT_MAX &&
+	       (box = box_at_point(&htmlc->unit_len_ctx, box, x, y,
+				   sx, sy, &bx, &by)) != NULL) {
+		dom_node_type type;
+
+		/* Left the subtree: the rest of the walk is underneath. */
+		if (prev != NULL && nsk_box_is_within(prev, box) == false) {
+			break;
+		}
+		prev = box;
+
+		if (box->node == NULL ||
+		    dom_node_get_node_type(box->node, &type) != DOM_NO_ERR ||
+		    type != DOM_ELEMENT_NODE) {
+			continue;
+		}
+		/* Anonymous and continuation boxes repeat their element. */
+		if (depth > 0 && chain[depth - 1]->node == box->node) {
+			continue;
+		}
+		chain[depth++] = box;
+	}
+
+	for (i = depth; i > 0 && n < max; i--) {
+		hits[n++] = chain[i - 1];
+	}
+
+	return n;
+}
+
+/* Nearest text box under \a b to the document point: one whose line holds
+ * \a y first, then the closest horizontally. */
+static void nsk_caret_nearest(struct box *b, int x, int y,
+			      struct box **best, int *best_d)
+{
+	struct box *c;
+
+	for (c = b->children; c != NULL; c = c->next) {
+		if (c->type == BOX_TEXT && c->text != NULL && c->length > 0) {
+			int px, py, d;
+
+			if (box_coords_safe(c, &px, &py) == false) {
+				continue;
+			}
+			d = (y < py) ? py - y :
+			    (y >= py + c->height) ? y - py - c->height + 1 : 0;
+			d *= 4096;
+			d += (x < px) ? px - x :
+			     (x > px + c->width) ? x - px - c->width : 0;
+			if (*best == NULL || d < *best_d) {
+				*best = c;
+				*best_d = d;
+			}
+		}
+		nsk_caret_nearest(c, x, y, best, best_d);
+	}
+}
+
+/* A text box carries no DOM node: find it among the text children of the
+ * element that owns the box (the nearest open inline before it, else the
+ * block), by the buffer the node's registered first box holds. */
+static dom_node *nsk_text_box_node(struct html_content *htmlc,
+				   struct box *t, struct box **first_out)
+{
+	struct box *b;
+	dom_node *owner = NULL, *c = NULL;
+	int depth = 0;
+
+	for (b = t->prev; b != NULL; b = b->prev) {
+		if (b->type == BOX_INLINE_END) {
+			depth++;
+		} else if (b->type == BOX_INLINE) {
+			if (depth == 0) {
+				owner = b->node;
+				break;
+			}
+			depth--;
+		}
+	}
+	if (owner == NULL && t->parent != NULL && t->parent->parent != NULL) {
+		owner = t->parent->parent->node;
+	}
+	if (owner == NULL ||
+	    dom_node_get_first_child(owner, &c) != DOM_NO_ERR) {
+		return NULL;
+	}
+	while (c != NULL) {
+		dom_node_type type;
+		dom_node *next = NULL;
+
+		if (dom_node_get_node_type(c, &type) == DOM_NO_ERR &&
+		    type == DOM_TEXT_NODE) {
+			struct box *f = box_text_for_node(c,
+					htmlc->kos_box_generation);
+
+			if (f != NULL && f->text != NULL &&
+			    t->text >= f->text &&
+			    t->text <= f->text + strlen(f->text)) {
+				*first_out = f;
+				dom_node_unref(c);
+				return c; /* still owned by the tree */
+			}
+		}
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(c);
+		c = next;
+	}
+	return NULL;
+}
+
+/* The text node and character offset under a viewport point: what
+ * caretRangeFromPoint()/caretPositionFromPoint() answer. Monaco places its
+ * cursor on a click from this alone; with null it ignored every click. */
+static bool nsk_caret_at(struct html_content *htmlc, int x, int y,
+			 dom_node **node_out, uint32_t *off_out)
+{
+	struct box *box, *prev = NULL, *text = NULL, *elem = NULL;
+	struct box *first;
+	plot_font_style_t fstyle;
+	int bx = 0, by = 0, sx = 0, sy = 0, tx = 0, ty = 0, ax = 0;
+	size_t off = 0, bytes;
+
+	if (htmlc == NULL) {
+		return false;
+	}
+	html_kos_flush_reconvert(htmlc);
+	if (htmlc->layout == NULL || htmlc->font_func == NULL ||
+	    htmlc->font_func->position == NULL) {
+		return false;
+	}
+	if (htmlc->bw != NULL) {
+		browser_window_get_scroll(htmlc->bw, &sx, &sy);
+	}
+	x += sx;
+	y += sy;
+
+	box = htmlc->layout;
+	while ((box = box_at_point(&htmlc->unit_len_ctx, box, x, y,
+				   sx, sy, &bx, &by)) != NULL) {
+		if (prev != NULL && nsk_box_is_within(prev, box) == false) {
+			break;
+		}
+		prev = box;
+		if (box->type == BOX_TEXT && box->text != NULL &&
+		    box->length > 0) {
+			text = box;
+			tx = bx;
+			ty = by;
+		} else if (box->node != NULL) {
+			elem = box;
+		}
+	}
+
+	if (text == NULL) {
+		int d = 0;
+
+		/* An inline's text sits beside it, not under it. */
+		while (elem != NULL && elem->type != BOX_BLOCK &&
+		       elem->type != BOX_INLINE_BLOCK &&
+		       elem->type != BOX_FLEX && elem->type != BOX_GRID &&
+		       elem->type != BOX_TABLE_CELL) {
+			elem = elem->parent;
+		}
+		if (elem == NULL) {
+			return false;
+		}
+		nsk_caret_nearest(elem, x, y, &text, &d);
+		if (text == NULL || box_coords_safe(text, &tx, &ty) == false) {
+			return false;
+		}
+	}
+	(void) ty;
+
+	if (x > tx) {
+		font_plot_style_from_css(&htmlc->unit_len_ctx, text->style,
+					 &fstyle);
+		if (htmlc->font_func->position(&fstyle, text->text,
+				text->length, x - tx, &off, &ax) != NSERROR_OK) {
+			off = 0;
+		}
+		if (off > text->length) {
+			off = text->length;
+		}
+	}
+
+	/* A line fragment's text points into the node's whole buffer. */
+	first = NULL;
+	*node_out = nsk_text_box_node(htmlc, text, &first);
+	if (*node_out == NULL) {
+		return false;
+	}
+	bytes = (size_t)(text->text - first->text) + off;
+	*off_out = (uint32_t) utf8_bounded_length(first->text, bytes);
+	return true;
+}
+%};
+	/* [SameObject] live collections */
+	private JSValue forms;
+	private JSValue images;
+	private JSValue links;
+	private JSValue anchors;
+	private JSValue scripts;
+	private JSValue embeds;
+	private JSValue applets;
+	private JSValue children;
+	private JSValue all;
+	private JSValue implementation;
+	private JSValue fonts;
+	private JSValue byname;		/* getElementsByName memo */
+	private int byname_n;
+	private bool design_mode;
+};
+
+init Document(struct dom_document *document::node);
+
+/* document.title, both halves. libdom already tracks the <title> element's
+ * text, so these just forward to it. */
+getter Document::title()
+%{
+	dom_string *title = NULL;
+
+	if (dom_html_document_get_title(priv->parent.node, &title) != DOM_NO_ERR) {
+		title = NULL;
+	}
+	return nsq_dom_string_take(ctx, title, false);
+%}
+
+setter Document::title()
+%{
+	dom_string *title = NULL;
+	struct html_content *htmlc;
+	char *squashed;
+
+	if (nsq_to_dom_string(ctx, val, &title) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_html_document_set_title(priv->parent.node, title);
+
+	/* The window and the tab strip show content->title, which the DOM
+	 * path only refreshes for a mutation whose target IS the <title>
+	 * element; a script's `document.title = ...` changes the text node
+	 * under it, and every fixture that writes its verdict into the title
+	 * kept the old label on its tab. Tell the content directly. */
+	htmlc = document_html_content(priv->parent.node);
+	squashed = (htmlc != NULL) ?
+		squash_whitespace(dom_string_data(title)) : NULL;
+	if (squashed != NULL) {
+		content__set_title(&htmlc->base, squashed);
+		free(squashed);
+		browser_window_refresh_title(htmlc->bw);
+	}
+	dom_string_unref(title);
+	return JS_UNDEFINED;
+%}
+
+/* document.readyState. Scripts routinely branch on this to decide whether to
+ * wait for DOMContentLoaded or run immediately; undefined makes them take the
+ * wait branch on an already-loaded document and never start.
+ *
+ * NetSurf's content status maps onto the three states directly: still
+ * fetching and parsing is "loading", parsed but with subresources outstanding
+ * is "interactive", everything done is "complete".
+ *
+ * The status alone is a step behind, though: it does not reach READY until
+ * the conversion that follows the parse, and deferred scripts and the
+ * DOMContentLoaded listeners run before that.  A listener reading readyState
+ * -- a common way to double-check the document is usable -- saw "loading"
+ * from inside the very event that means it no longer is.  Parsing being
+ * finished is the real boundary, so answer on that. */
+getter Document::readyState()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	const char *state = "loading";
+
+	if (htmlc != NULL) {
+		switch (htmlc->base.status) {
+		case CONTENT_STATUS_READY:
+			state = "interactive";
+			break;
+		case CONTENT_STATUS_DONE:
+			state = "complete";
+			break;
+		default:
+			if (htmlc->parse_completed) {
+				state = "interactive";
+			}
+			break;
+		}
+
+		/* about:blank is finished the moment it exists.
+		 *
+		 * "interactive" here means the document is parsed and
+		 * something it asked for is still outstanding.  An empty
+		 * document asks for nothing -- but ours does: the UA
+		 * stylesheets (default.css, adblock.css, user.css) are
+		 * charged to it like any other subresource, and until those
+		 * three fetches land the content sits below DONE.  The
+		 * blank frame a script has just appended is therefore
+		 * "interactive" for as long as the script runs, where every
+		 * other browser says "complete" -- and the wait-or-run
+		 * branch this property exists to answer takes the wait.
+		 * tests/framedocstub.html is the case, and Boomerang's
+		 * `if (d.readyState === "complete")` install path is the
+		 * shape that matters in the wild.
+		 *
+		 * Only ever an upgrade of "interactive": a document still
+		 * parsing (a written frame with no close() yet) keeps its
+		 * "loading", and DONE is already "complete". */
+		if (strcmp(state, "interactive") == 0 &&
+		    htmlc->base.llcache != NULL) {
+			nsurl *url = llcache_handle_get_url(
+					htmlc->base.llcache);
+
+			if (url != NULL &&
+			    strcmp(nsurl_access(url), "about:blank") == 0) {
+				state = "complete";
+			}
+		}
+	}
+	return JS_NewString(ctx, state);
+%}
+
+/* document.activeElement.
+ *
+ * The IDL has always declared this, so `'activeElement' in document` was
+ * true while reading it gave undefined -- feature detection passed and the
+ * next line, almost always a method call on the result, threw.  Menus,
+ * dropdowns and focus traps all start here.
+ *
+ * Focus lives in two places in this port (see html_get_focused_node): the
+ * core's own, which only a text gadget can hold, and the slot element.focus()
+ * writes for everything else.  Neither being set is not "null" to a script --
+ * the spec says an unfocused document reports its body -- so fall back to
+ * that, and only report null for a document with no body at all. */
+getter Document::activeElement()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	dom_node *focused = html_get_focused_node(htmlc);
+	dom_element *body;
+
+	if (focused != NULL) {
+		return nsq_node(ctx, focused);
+	}
+	body = document_first_element((dom_document *)priv->parent.node,
+				      corestring_dom_BODY);
+	return nsq_node_take(ctx, (dom_node *)body);
+%}
+
+/* document.hasFocus().
+ *
+ * ColibriOS gives the port no way to ask whether its window is the active
+ * one, and script only runs while the page is live, so the honest answer
+ * this port can give is yes.  Answering at all matters more than the nuance:
+ * the common use is `if (!document.hasFocus()) return;` guarding a poll or a
+ * re-render, and undefined took that early return every time. */
+method Document::hasFocus()
+%{
+	return JS_TRUE;
+%}
+
+/* document.doctype.
+ *
+ * Undefined, where the DOM answers a DocumentType node or null -- so
+ * `document.doctype === null`, the standard quirks-mode probe, was false on
+ * every page including the ones with no doctype at all. */
+getter Document::doctype()
+%{
+	dom_document_type *doctype = NULL;
+
+	if (dom_document_get_doctype(priv->parent.node, &doctype) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, (dom_node *)doctype);
+%}
+
+/* document.createAttribute() / adoptNode().
+ *
+ * createAttribute is how the Attr-based half of the DOM is used at all, and
+ * adoptNode is what moving a node between documents goes through -- an
+ * iframe writing into its parent, or a template instantiated from a
+ * DOMParser document.  Both threw on the return value being undefined. */
+method Document::createAttribute()
+%{
+	dom_string *name;
+	dom_attr *attr = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, argv[0], &name) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (!nsk_valid_name(dom_string_data(name),
+			    dom_string_byte_length(name))) {
+		dom_string_unref(name);
+		return nsq_throw_dom(ctx, DOM_INVALID_CHARACTER_ERR,
+				     "createAttribute");
+	}
+	exc = dom_document_create_attribute(priv->parent.node, name, &attr);
+	dom_string_unref(name);
+	return document_created(ctx, exc, (dom_node *)attr, "createAttribute");
+%}
+
+method Document::adoptNode()
+%{
+	dom_node *other, *adopted = NULL;
+	dom_exception exc;
+
+	other = nsq_arg_node(ctx, argv[0], "Document", "adoptNode", 1);
+	if (other == NULL) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_adopt_node(priv->parent.node, other, &adopted);
+	return document_created(ctx, exc, adopted, "adoptNode");
+%}
+
+/* window.onerror's document-level twin: declared, never wired, so the
+ * assignment was silently dropped.  Declaring it is all nsgenbind needs. */
+getter Document::onerror();
+setter Document::onerror();
+
+method Document::write()
+%{
+	struct html_content *htmlc = NULL;
+	struct nsk_doc_write_buf *buf;
+	size_t text_len;
+	char *text;
+
+	text = document_join_args(ctx, argc, argv, &text_len);
+	if (text == NULL) {
+		return JS_EXCEPTION;
+	}
+	NSLOG(netsurf, DEBUG, "Writing %.*s", (int)text_len, text);
+
+	/* A document a script open()ed streams into the accumulator, to be
+	 * parsed wholesale at close(). */
+	buf = nsk_doc_write_buf_get(priv->parent.node);
+	if (buf != NULL) {
+		nsk_doc_write_buf_append(buf, text, text_len);
+	} else if (dom_node_get_user_data(priv->parent.node,
+			corestring_dom___ns_key_html_content_data,
+			&htmlc) != DOM_NO_ERR || htmlc == NULL) {
+		NSLOG(netsurf, INFO, "write: no htmlc for %p", priv->parent.node);
+	} else if (htmlc->parser == NULL) {
+		NSLOG(netsurf, INFO, "write: no parser for htmlc %p", htmlc);
+	} else {
+		dom_hubbub_parser_insert_chunk(htmlc->parser,
+				(uint8_t *)text, text_len);
+	}
+	free(text);
+	return JS_UNDEFINED;
+%}
+
+method Document::writeln()
+%{
+	struct html_content *htmlc = NULL;
+	struct nsk_doc_write_buf *buf;
+	size_t text_len;
+	char *text;
+
+	text = document_join_args(ctx, argc, argv, &text_len);
+	if (text == NULL) {
+		return JS_EXCEPTION;
+	}
+	NSLOG(netsurf, DEBUG, "Writeln %.*s", (int)text_len, text);
+
+	buf = nsk_doc_write_buf_get(priv->parent.node);
+	if (buf != NULL) {
+		nsk_doc_write_buf_append(buf, text, text_len);
+		nsk_doc_write_buf_append(buf, "\n", 1);
+	} else if (dom_node_get_user_data(priv->parent.node,
+			corestring_dom___ns_key_html_content_data,
+			&htmlc) != DOM_NO_ERR || htmlc == NULL) {
+		NSLOG(netsurf, INFO, "writeln: no htmlc for %p", priv->parent.node);
+	} else if (htmlc->parser == NULL) {
+		NSLOG(netsurf, INFO, "writeln: no parser for htmlc %p", htmlc);
+	} else {
+		dom_hubbub_parser_insert_chunk(htmlc->parser,
+				(uint8_t *)text, text_len);
+		dom_hubbub_parser_insert_chunk(htmlc->parser,
+				(uint8_t *)"\n", 1);
+	}
+	free(text);
+	return JS_UNDEFINED;
+%}
+
+method Document::createTextNode()
+%{
+	dom_string *text;
+	dom_text *node = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, argv[0], &text) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_create_text_node(priv->parent.node, text, &node);
+	dom_string_unref(text);
+	return document_created(ctx, exc, (dom_node *)node, "createTextNode");
+%}
+
+method Document::createElement()
+%{
+	dom_string *name;
+	dom_node *node = NULL;
+	dom_exception exc;
+	JSValue el;
+
+	if (nsq_to_dom_string(ctx, argv[0], &name) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (!nsk_valid_name(dom_string_data(name),
+			    dom_string_byte_length(name))) {
+		dom_string_unref(name);
+		return nsq_throw_dom(ctx, DOM_INVALID_CHARACTER_ERR,
+				     "createElement");
+	}
+	exc = dom_document_create_element_ns(priv->parent.node,
+			corestring_dom_html_namespace, name, &node);
+	dom_string_unref(name);
+	el = document_created(ctx, exc, node, "createElement");
+	if (!JS_IsException(el)) {
+		/* A defined custom element is created already upgraded;
+		 * argv[1] is the { is: ... } bag of a customized built-in. */
+		nsq_ce_created(ctx, el, argv[1]);
+	}
+	return el;
+%}
+
+method Document::createElementNS()
+%{
+	dom_string *ns = NULL, *qname;
+	dom_node *node = NULL;
+	dom_exception exc;
+	int code;
+	JSValue el;
+
+	/* A null/undefined (or empty) namespace is the null namespace, not
+	 * the string "null". */
+	if (!JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0]) &&
+	    nsq_to_dom_string(ctx, argv[0], &ns) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (ns != NULL && dom_string_byte_length(ns) == 0) {
+		dom_string_unref(ns);
+		ns = NULL;
+	}
+	if (nsq_to_dom_string(ctx, argv[1], &qname) < 0) {
+		if (ns != NULL) dom_string_unref(ns);
+		return JS_EXCEPTION;
+	}
+	code = nsk_validate_qname_ns(dom_string_data(qname),
+			dom_string_byte_length(qname),
+			ns != NULL ? dom_string_data(ns) : NULL,
+			ns != NULL ? dom_string_byte_length(ns) : 0);
+	if (code != 0) {
+		if (ns != NULL) dom_string_unref(ns);
+		dom_string_unref(qname);
+		return nsq_throw_dom(ctx, (dom_exception)code,
+				     "createElementNS");
+	}
+	exc = dom_document_create_element_ns(priv->parent.node, ns, qname, &node);
+	if (ns != NULL) dom_string_unref(ns);
+	dom_string_unref(qname);
+	el = document_created(ctx, exc, node, "createElementNS");
+	if (!JS_IsException(el)) {
+		nsq_ce_created(ctx, el, argv[2]);
+	}
+	return el;
+%}
+
+method Document::createDocumentFragment()
+%{
+	struct dom_document_fragment *frag = NULL;
+	dom_exception exc;
+
+	exc = dom_document_create_document_fragment(priv->parent.node, &frag);
+	return document_created(ctx, exc, (dom_node *)frag,
+				"createDocumentFragment");
+%}
+
+/* A range starting and ending at the document, collapsed; see Range.bnd for
+ * what the range is for. This used to be
+ * an unimplemented declaration, which is worse than not existing: script
+ * feature-detects `document.createRange` and takes the modern branch, then
+ * calls a method that is not on what it got back. */
+method Document::createRange()
+%{
+	return nsq_range___new(ctx, priv->parent.node);
+%}
+
+getter Document::head()
+%{
+	/* nullable in the IDL: null, never undefined */
+	return nsq_node_take(ctx, (dom_node *)document_first_element(
+			(dom_document *)priv->parent.node, corestring_dom_HEAD));
+%}
+
+/* document.body -- the <body>, or the <frameset> that stands in for it.
+ *
+ * Answers NULL, never undefined. The IDL type is nullable and every script in
+ * the world is written against that: `document.body.appendChild(...)` on a
+ * document still parsing its <head> throws either way, but the guards pages
+ * put around it -- `if (document.body)`, `document.body || document.
+ * documentElement` -- read the same for both, while the ERROR MESSAGE does
+ * not. "cannot set property 'innerHTML' of undefined" is what html-load's
+ * loader saw on notebookcheck.com, and an environment that reports undefined
+ * where the spec says null is one of the things it takes for tampering.
+ *
+ * Goes through dom_html_document_get_body() rather than a tag-name search:
+ * that is the interned, correctly-cased lookup libdom keeps for exactly this,
+ * it falls back to <frameset> the way the spec asks, and it uses the
+ * document's cached body pointer instead of building a node list per access
+ * -- and `document.body` is read constantly.
+ */
+getter Document::body()
+%{
+	dom_html_element *body = NULL;
+
+	if (dom_html_document_get_body((dom_html_document *)priv->parent.node,
+				       &body) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, (dom_node *)body);
+%}
+
+/* document.URL -- the document's address, same value as location.href.
+ * Scripts read it to build absolute links and to key caches; undefined turns
+ * both into "undefined/..." strings that then 404.
+ *
+ * Taken from the browser window rather than the content, so that it follows
+ * history.pushState() the way location does. */
+getter Document::URL()
+%{
+	nsurl *url = document_url(ctx, priv->parent.node);
+
+	return JS_NewString(ctx, url == NULL ? "" : nsurl_access(url));
+%}
+
+/* document.referrer. NetSurf keeps the referring URL with the fetch
+ * parameters of the browser window, which is where link-following puts it;
+ * the empty string is the correct answer when a page was opened directly, and
+ * is what the spec asks for. */
+getter Document::referrer()
+%{
+	struct browser_window *bw = nsq_owner_bw(ctx);
+	nsurl *ref = NULL;
+
+	if (bw != NULL) {
+		ref = browser_window_access_referrer(bw);
+	}
+	return JS_NewString(ctx, ref == NULL ? "" : nsurl_access(ref));
+%}
+
+/* document.forms / .images / .links: live HTMLCollections (see
+ * document_collection()); named access (document.forms.login) is
+ * HTMLCollection's -- phpBB's editor.js opens every bbcode button with
+ * `document.forms[form_name].elements[text_name]`. */
+getter Document::forms()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_FORMS,
+				   &priv->forms);
+%}
+
+getter Document::images()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_IMAGES,
+				   &priv->images);
+%}
+
+getter Document::styleSheets()
+%{
+	JSValue arr = JS_NewArray(ctx);
+	uint32_t count = 0;
+
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	document_collect_sheets(ctx, (dom_document *)priv->parent.node, arr, &count);
+	nsk_list_finish(ctx, arr);
+	return arr;
+%}
+
+getter Document::links()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_LINKS,
+				   &priv->links);
+%}
+
+getter Document::location()
+%{
+	/* THIS document's Location, not the running document's: a
+	 * same-origin frame's Document reached from its embedder
+	 * (frame.contentDocument.location) is called with the embedder's
+	 * realm current, and must answer -- and navigate -- the frame. Found
+	 * through the document's own jsthread rather than its browsing
+	 * context, which during a load still shows the previous page. */
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	JSValue global = JS_UNDEFINED, r;
+
+	if (htmlc != NULL) {
+		global = nsq_thread_global(ctx, htmlc->jsthread);
+	}
+	if (!JS_IsObject(global)) {
+		global = JS_GetGlobalObject(ctx);
+	}
+	r = JS_GetPropertyStr(ctx, global, "location");
+	JS_FreeValue(ctx, global);
+	return r;
+%}
+
+
+method Document::getElementById()
+%{
+	dom_string *id;
+	dom_element *element = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, argv[0], &id) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_get_element_by_id(priv->parent.node, id, &element);
+	dom_string_unref(id);
+	if (exc != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	/* a miss is null, not undefined: `el === null`, `el ?? x` */
+	return nsq_node_take(ctx, (dom_node *)element);
+%}
+
+/* document.currentScript -- the <script> element being executed right now, or
+ * null.  Bundler runtimes read it to work out the URL they were loaded from:
+ * Turbopack (Next.js) passes it to its chunk registrar and throws "chunk path
+ * empty but not in a worker" without it, which kills every chunk on the page.
+ *
+ * The value is kept on the html_content and set only around a classic
+ * script's execution, so null here is the correct answer for module scripts,
+ * event handlers and anything else off that path. */
+getter Document::currentScript()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+
+	if (htmlc == NULL) {
+		return JS_NULL;
+	}
+	return nsq_node(ctx, html_script_current(htmlc));
+%}
+
+getter Document::documentElement()
+%{
+	dom_element *element = NULL;
+
+	if (dom_document_get_document_element(priv->parent.node, &element) !=
+			DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, (dom_node *)element);
+%}
+
+getter Document::defaultView()
+%{
+	/* The Window this document is displayed in: its own realm's global.
+	 * A frame's document read from its embedder (iframe.contentDocument)
+	 * answers with the FRAME's Window: Cloudflare's challenge checks
+	 * contentDocument.defaultView === contentWindow (rutracker). */
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	JSValue global = JS_UNDEFINED;
+
+	if (htmlc != NULL) {
+		global = nsq_thread_global(ctx, htmlc->jsthread);
+	}
+	if (!JS_IsObject(global)) {
+		global = JS_GetGlobalObject(ctx);
+	}
+	return global;
+%}
+
+method Document::getElementsByTagName()
+%{
+	dom_nodelist *nodes = NULL;
+	dom_string *tag;
+	dom_exception exc;
+	JSValue r;
+
+	if (nsq_to_dom_string(ctx, argv[0], &tag) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_get_elements_by_tag_name(priv->parent.node, tag, &nodes);
+	dom_string_unref(tag);
+	if (exc != DOM_NO_ERR || nodes == NULL) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	r = nsq_node_list___new(ctx, nodes);
+	dom_nodelist_unref(nodes);
+	return r;
+%}
+
+getter Document::cookie()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	char *cookie_str;
+	JSValue r;
+
+	if (htmlc == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	cookie_str = urldb_get_cookie(
+			llcache_handle_get_url(htmlc->base.llcache), false);
+	if (cookie_str == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	r = JS_NewString(ctx, cookie_str);
+	free(cookie_str);
+	return r;
+%}
+
+setter Document::cookie()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	const char *cookie_str;
+
+	cookie_str = JS_ToCString(ctx, val);
+	if (cookie_str == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (htmlc != NULL &&
+	    !urldb_set_cookie(cookie_str,
+			      llcache_handle_get_url(htmlc->base.llcache),
+			      NULL)) {
+		/* there is no useful way to signal that to JS */
+		NSLOG(netsurf, DEEPDEBUG, "unable to set cookie: %s",
+		      cookie_str);
+	}
+	JS_FreeCString(ctx, cookie_str);
+	return JS_UNDEFINED;
+%}
+
+method Document::createEvent ()
+%{
+	/* A new event, untrusted since it comes from JS. The interface name
+	 * picks libdom's class; the legacy plurals are what old scripts use,
+	 * and an unknown name is a plain Event, not an error. */
+	dom_event *evt = NULL;
+	dom_string *iface = NULL;
+	size_t slen;
+	const char *s;
+	int klass = -1;
+	JSValue r;
+
+	s = JS_ToCStringLen(ctx, &slen, argv[0]);
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	{
+		const char *name = s;
+		size_t nlen = slen;
+
+		if (slen == 11 && strncmp(s, "MouseEvents", slen) == 0) {
+			name = "MouseEvent"; nlen = 10;
+		} else if (slen == 8 && strncmp(s, "UIEvents", slen) == 0) {
+			name = "UIEvent"; nlen = 7;
+		} else if (slen == 9 && strncmp(s, "KeyEvents", slen) == 0) {
+			name = "KeyboardEvent"; nlen = 13;
+		} else if (slen == 10 && strncmp(s, "HTMLEvents", slen) == 0) {
+			name = "Event"; nlen = 5;
+		} else if (slen == 12 && strncmp(s, "PointerEvent", slen) == 0) {
+			/* a mouse event to libdom, wrapped as what it is: the
+			 * PointerEvent constructor (generics.js) builds on it */
+			name = "MouseEvent"; nlen = 10;
+			klass = NSQ_CLASS_POINTER_EVENT;
+		}
+		if (dom_string_create((const uint8_t *)name, nlen,
+				      &iface) == DOM_NO_ERR) {
+			if (dom_document_event_create_event(priv->parent.node,
+					iface, &evt) != DOM_NO_ERR) {
+				evt = NULL;
+			}
+			dom_string_unref(iface);
+		}
+	}
+	JS_FreeCString(ctx, s);
+
+	if (evt == NULL && dom_event_create(&evt) != DOM_NO_ERR) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	dom_event_set_is_trusted(evt, false);
+	r = klass >= 0 ? nsq_event_as(ctx, evt, klass) : nsq_event(ctx, evt);
+	dom_event_unref(evt);
+	return r;
+%}
+
+getter Document::implementation ()
+%{
+	JSValue impl;
+
+	if (JS_IsObject(priv->implementation)) {
+		return JS_DupValue(ctx, priv->implementation);
+	}
+	impl = nsq_dom_implementation___new(ctx);
+	if (!JS_IsException(impl)) {
+		priv->implementation = JS_DupValue(ctx, impl);
+	}
+	return impl;
+%}
+
+getter Document::onabort();
+setter Document::onabort();
+getter Document::onautocompleteerror();
+setter Document::onautocompleteerror();
+getter Document::onautocomplete();
+setter Document::onautocomplete();
+getter Document::onblur();
+setter Document::onblur();
+getter Document::oncancel();
+setter Document::oncancel();
+getter Document::oncanplaythrough();
+setter Document::oncanplaythrough();
+getter Document::oncanplay();
+setter Document::oncanplay();
+getter Document::onchange();
+setter Document::onchange();
+getter Document::onclick();
+setter Document::onclick();
+getter Document::onclose();
+setter Document::onclose();
+getter Document::oncontextmenu();
+setter Document::oncontextmenu();
+getter Document::oncuechange();
+setter Document::oncuechange();
+getter Document::ondblclick();
+setter Document::ondblclick();
+getter Document::ondragend();
+setter Document::ondragend();
+getter Document::ondragenter();
+setter Document::ondragenter();
+getter Document::ondragexit();
+setter Document::ondragexit();
+getter Document::ondragleave();
+setter Document::ondragleave();
+getter Document::ondragover();
+setter Document::ondragover();
+getter Document::ondragstart();
+setter Document::ondragstart();
+getter Document::ondrag();
+setter Document::ondrag();
+getter Document::ondrop();
+setter Document::ondrop();
+getter Document::ondurationchange();
+setter Document::ondurationchange();
+getter Document::onemptied();
+setter Document::onemptied();
+getter Document::onended();
+setter Document::onended();
+getter Document::onfocus();
+setter Document::onfocus();
+getter Document::oninput();
+setter Document::oninput();
+getter Document::oninvalid();
+setter Document::oninvalid();
+getter Document::onkeydown();
+setter Document::onkeydown();
+getter Document::onkeypress();
+setter Document::onkeypress();
+getter Document::onkeyup();
+setter Document::onkeyup();
+getter Document::onloadeddata();
+setter Document::onloadeddata();
+getter Document::onloadedmetadata();
+setter Document::onloadedmetadata();
+getter Document::onloadstart();
+setter Document::onloadstart();
+getter Document::onload();
+setter Document::onload();
+getter Document::onmousedown();
+setter Document::onmousedown();
+getter Document::onmouseenter();
+setter Document::onmouseenter();
+getter Document::onmouseleave();
+setter Document::onmouseleave();
+getter Document::onmousemove();
+setter Document::onmousemove();
+getter Document::onmouseout();
+setter Document::onmouseout();
+getter Document::onmouseover();
+setter Document::onmouseover();
+getter Document::onmouseup();
+setter Document::onmouseup();
+getter Document::onpause();
+setter Document::onpause();
+getter Document::onplaying();
+setter Document::onplaying();
+getter Document::onplay();
+setter Document::onplay();
+getter Document::onprogress();
+setter Document::onprogress();
+getter Document::onratechange();
+setter Document::onratechange();
+getter Document::onreadystatechange();
+setter Document::onreadystatechange();
+getter Document::onreset();
+setter Document::onreset();
+getter Document::onresize();
+setter Document::onresize();
+getter Document::onscroll();
+setter Document::onscroll();
+getter Document::onseeked();
+setter Document::onseeked();
+getter Document::onseeking();
+setter Document::onseeking();
+getter Document::onselect();
+setter Document::onselect();
+getter Document::onshow();
+setter Document::onshow();
+getter Document::onsort();
+setter Document::onsort();
+getter Document::onstalled();
+setter Document::onstalled();
+getter Document::onsubmit();
+setter Document::onsubmit();
+getter Document::onsuspend();
+setter Document::onsuspend();
+getter Document::ontimeupdate();
+setter Document::ontimeupdate();
+getter Document::ontoggle();
+setter Document::ontoggle();
+getter Document::onvolumechange();
+setter Document::onvolumechange();
+getter Document::onwaiting();
+setter Document::onwaiting();
+getter Document::onwheel();
+setter Document::onwheel();
+
+/* Pointer event handler attributes.  addEventListener("pointerdown")
+ * has worked for a while, but `el.onpointerdown = fn` -- which is what
+ * the terser half of component code writes, and what a framework uses
+ * to swap a handler without tracking the old one -- was a generated
+ * stub that dropped the function on the floor.  Declaring them is all
+ * nsgenbind needs to emit the same handler plumbing onclick gets. */
+getter Document::onpointerdown();
+setter Document::onpointerdown();
+getter Document::onpointerup();
+setter Document::onpointerup();
+getter Document::onpointermove();
+setter Document::onpointermove();
+getter Document::onpointerover();
+setter Document::onpointerover();
+getter Document::onpointerout();
+setter Document::onpointerout();
+getter Document::onpointerenter();
+setter Document::onpointerenter();
+getter Document::onpointerleave();
+setter Document::onpointerleave();
+getter Document::onpointercancel();
+setter Document::onpointercancel();
+getter Document::ongotpointercapture();
+setter Document::ongotpointercapture();
+getter Document::onlostpointercapture();
+setter Document::onlostpointercapture();
+
+method Document::querySelector()
+%{
+	size_t len;
+	const char *sel = JS_ToCStringLen(ctx, &len, argv[0]);
+	JSValue r;
+
+	if (sel == NULL) {
+		return JS_EXCEPTION;
+	}
+	r = nsk_query_selector(ctx, priv->parent.node, sel, len, true);
+	JS_FreeCString(ctx, sel);
+	return r;
+%}
+
+method Document::querySelectorAll()
+%{
+	size_t len;
+	const char *sel = JS_ToCStringLen(ctx, &len, argv[0]);
+	JSValue r;
+
+	if (sel == NULL) {
+		return JS_EXCEPTION;
+	}
+	r = nsk_query_selector(ctx, priv->parent.node, sel, len, false);
+	JS_FreeCString(ctx, sel);
+	return r;
+%}
+
+method Document::getElementsByClassName()
+%{
+	size_t len;
+	const char *names = JS_ToCStringLen(ctx, &len, argv[0]);
+	JSValue r;
+
+	if (names == NULL) {
+		return JS_EXCEPTION;
+	}
+	r = nsk_get_elements_by_class_name(ctx, priv->parent.node, names, len);
+	JS_FreeCString(ctx, names);
+	return r;
+%}
+
+/* document.fonts. Cached on the document, since the set is meant to be one
+ * object per document and scripts hang handlers off it. */
+getter Document::fonts()
+%{
+	/* one FontFaceSet per document: scripts hang handlers off it */
+	JSValue fn, set;
+
+	if (JS_IsObject(priv->fonts)) {
+		return JS_DupValue(ctx, priv->fonts);
+	}
+	fn = nsq_generic(ctx, "makeFontFaceSet");
+	set = nsq_call(ctx, fn, JS_UNDEFINED, 0, NULL);
+	JS_FreeValue(ctx, fn);
+	if (JS_IsObject(set)) {
+		priv->fonts = JS_DupValue(ctx, set);
+	}
+	return set;
+%}
+
+method Document::getElementsByTagNameNS()
+%{
+	dom_nodelist *nodes = NULL;
+	dom_string *ns = NULL, *local;
+	dom_exception exc;
+	JSValue r;
+
+	/* nullable namespace: null is "no namespace", a NULL dom_string */
+	if (nsq_to_dom_string_nullable(ctx, argv[0], &ns) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsq_to_dom_string(ctx, argv[1], &local) < 0) {
+		if (ns != NULL) dom_string_unref(ns);
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_get_elements_by_tag_name_ns(priv->parent.node, ns, local,
+						       &nodes);
+	if (ns != NULL) dom_string_unref(ns);
+	dom_string_unref(local);
+	if (exc != DOM_NO_ERR || nodes == NULL) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	r = nsq_node_list___new(ctx, nodes);
+	dom_nodelist_unref(nodes);
+	return r;
+%}
+
+/* getElementsByName(name)
+ *
+ * The same live collection for the same name, held on the document object.
+ * libdom caches a collection's length against the document's mutation
+ * generation, but the cache belongs to the collection -- and a fresh one
+ * per call starts empty, so `document.getElementsByName(x).length` in a
+ * polling loop walked the whole tree every time: 24 396 calls, 13.1 s on
+ * booking.com, 12.3 s on ign.com (2026-09-06). Handing the same object back
+ * is also what "live" means. The map is dropped when it grows past a few
+ * dozen names, in case a page generates them. */
+method Document::getElementsByName()
+%{
+	/* The same live collection for the same name: a fresh one per call
+	 * starts with an empty cache, and `getElementsByName(x).length` in a
+	 * polling loop walked the whole tree every time (24 396 calls, 13 s
+	 * on booking.com). The memo starts over past 48 names, in case a
+	 * page generates them. */
+	size_t len;
+	const char *name;
+	JSAtom key;
+	JSValue coll;
+
+	name = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (name == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (!JS_IsObject(priv->byname) || priv->byname_n >= 48) {
+		JS_FreeValue(ctx, priv->byname);
+		priv->byname = JS_NewObjectProto(ctx, JS_NULL);
+		priv->byname_n = 0;
+		if (JS_IsException(priv->byname)) {
+			priv->byname = JS_UNDEFINED;
+			JS_FreeCString(ctx, name);
+			return JS_EXCEPTION;
+		}
+	}
+	key = JS_NewAtomLen(ctx, name, len);
+	coll = JS_GetProperty(ctx, priv->byname, key);
+	if (!JS_IsObject(coll)) {
+		JS_FreeValue(ctx, coll);
+		coll = nsk_get_elements_by_name(ctx, priv->parent.node, name, len);
+		if (JS_IsObject(coll)) {
+			JS_SetProperty(ctx, priv->byname, key,
+				       JS_DupValue(ctx, coll));
+			priv->byname_n++;
+		}
+	}
+	JS_FreeAtom(ctx, key);
+	JS_FreeCString(ctx, name);
+	return coll;
+%}
+
+/* document.elementFromPoint(x, y)
+ *
+ * The topmost element under a viewport point. Drag-and-drop libraries use it
+ * to find the drop target under the cursor, tooltips and menus to decide
+ * whether the pointer left them, and virtual lists to find the row at an
+ * offset -- all of which previously threw on the first move.
+ */
+method Document::elementFromPoint()
+%{
+	struct box *hits[1];
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	int x, y;
+
+	if (document_coord(ctx, argv[0], &x) < 0 ||
+	    document_coord(ctx, argv[1], &y) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsk_hit_test(htmlc, x, y, hits, 1) == 0) {
+		return JS_NULL;
+	}
+	return nsq_node(ctx, hits[0]->node);
+%}
+
+/* document.elementsFromPoint(x, y)
+ *
+ * The whole stack under the point, innermost first. Worth having next to the
+ * singular form: the interesting element is often not the topmost one -- the
+ * drop target under a drag proxy, the row under an overlay -- and without
+ * this a script has to hide elements one at a time to find it.
+ */
+method Document::elementsFromPoint()
+%{
+	struct box *hits[NSK_HIT_MAX];
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	size_t n, i;
+	int x, y;
+	JSValue arr;
+
+	if (document_coord(ctx, argv[0], &x) < 0 ||
+	    document_coord(ctx, argv[1], &y) < 0) {
+		return JS_EXCEPTION;
+	}
+	arr = JS_NewArray(ctx);
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	n = nsk_hit_test(htmlc, x, y, hits, NSK_HIT_MAX);
+	for (i = 0; i < n; i++) {
+		JS_SetPropertyUint32(ctx, arr, (uint32_t)i,
+				     nsq_node(ctx, hits[i]->node));
+	}
+	return arr;
+%}
+
+/* document.__nsCaretAt(x, y) -> [textNode, offset] or null; backs the
+ * caretRangeFromPoint/caretPositionFromPoint polyfills. The __ns prefix
+ * keeps it out of enumeration, which bot checks diff against Firefox. */
+method Document::___nsCaretAt()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	dom_node *node = NULL;
+	uint32_t off = 0;
+	int x, y;
+	JSValue arr;
+
+	if (document_coord(ctx, argv[0], &x) < 0 ||
+	    document_coord(ctx, argv[1], &y) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (!nsk_caret_at(htmlc, x, y, &node, &off)) {
+		return JS_NULL;
+	}
+	arr = JS_NewArray(ctx);
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	JS_SetPropertyUint32(ctx, arr, 0, nsq_node(ctx, node));
+	JS_SetPropertyUint32(ctx, arr, 1, JS_NewUint32(ctx, off));
+	return arr;
+%}
+
+/* document.createComment()
+ *
+ * Framework runtimes place comment nodes as markers before they place
+ * anything else -- an empty slot, the end of a list, a conditional block --
+ * so a missing createComment does not degrade a page, it stops the first
+ * render outright.
+ */
+method Document::createComment()
+%{
+	struct dom_comment *node = NULL;
+	dom_string *text;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, argv[0], &text) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_create_comment(priv->parent.node, text, &node);
+	dom_string_unref(text);
+	return document_created(ctx, exc, (dom_node *)node, "createComment");
+%}
+
+/* ParentNode (DOM 4.2.6); see the note in Element.bnd. */
+method Document::append()
+%{
+	return nsk_parent_node_insert(ctx, priv->parent.node, false, argc, argv);
+%}
+
+method Document::prepend()
+%{
+	return nsk_parent_node_insert(ctx, priv->parent.node, true, argc, argv);
+%}
+
+/* ---- document metadata ----------------------------------------------------
+ *
+ * The answers to "where am I, and what am I" -- read by feature detection, by
+ * analytics, and by any script that has to decide something about the page it
+ * is running in. Each was an empty stub, and undefined is a worse answer than
+ * any of these: document.characterSet.toLowerCase() is a TypeError, where a
+ * merely wrong charset is just wrong.
+ */
+
+/* Same value as document.URL; the two are aliases. */
+getter Document::documentURI()
+%{
+	nsurl *url = document_url(ctx, priv->parent.node);
+
+	return JS_NewString(ctx, url == NULL ? "" : nsurl_access(url));
+%}
+
+/* document.domain is the host alone; .origin carries the scheme and port too.
+ * Neither is settable here: assigning document.domain relaxes the same-origin
+ * check, and this port has no cross-origin machinery for it to relax. */
+getter Document::domain()
+%{
+	nsurl *url = document_url(ctx, priv->parent.node);
+	char *h = NULL;
+	size_t l = 0;
+	JSValue r;
+
+	if (url != NULL) {
+		nsurl_get(url, NSURL_HOST, &h, &l);
+	}
+	r = JS_NewStringLen(ctx, h == NULL ? "" : h, h == NULL ? 0 : l);
+	free(h);
+	return r;
+%}
+
+getter Document::origin()
+%{
+	nsurl *url = document_url(ctx, priv->parent.node);
+	char *o = NULL;
+	size_t l = 0;
+	JSValue r;
+
+	if (url != NULL) {
+		nsurl_get(url, NSURL_SCHEME | NSURL_HOST | NSURL_PORT, &o, &l);
+	}
+	/* no host (file:, data:): an opaque origin, serialised "null" */
+	if (o == NULL || l == 0) {
+		free(o);
+		return JS_NewString(ctx, "null");
+	}
+	r = JS_NewStringLen(ctx, o, l);
+	free(o);
+	return r;
+%}
+
+/* The encoding the parser settled on. inputEncoding is the older name for the
+ * same thing, and the spec keeps both. */
+getter Document::characterSet()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+
+	return JS_NewString(ctx, (htmlc != NULL && htmlc->encoding != NULL) ?
+			    htmlc->encoding : "UTF-8");
+%}
+
+getter Document::inputEncoding()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+
+	return JS_NewString(ctx, (htmlc != NULL && htmlc->encoding != NULL) ?
+			    htmlc->encoding : "UTF-8");
+%}
+
+/* The MIME type the fetch declared, which is what the document was parsed as:
+ * text/html for a page, application/xhtml+xml for XHTML. */
+getter Document::contentType()
+%{
+	struct html_content *htmlc = document_html_content(priv->parent.node);
+	lwc_string *mime = NULL;
+	JSValue r;
+
+	if (htmlc != NULL) {
+		mime = content__get_mime_type(&htmlc->base);
+	}
+	if (mime == NULL) {
+		return JS_NewString(ctx, "text/html");
+	}
+	r = nsq_lwc_string(ctx, mime);
+	lwc_string_unref(mime);
+	return r;
+%}
+
+/* "BackCompat" when the parser is in quirks mode, "CSS1Compat" otherwise --
+ * the two strings scripts compare against to tell whether box sizing and
+ * friends are behaving. */
+/* document.xmlVersion.
+ *
+ * A DOM Level 3 leftover that the DOM Standard dropped and no engine did:
+ * it is still an accessor on Document.prototype, and the interception idiom
+ * -- Object.getOwnPropertyDescriptor(Document.prototype, name) followed by
+ * an immediate .get -- turns a missing one into a TypeError that takes the
+ * whole wrapping module down (tests/idldesc.html has the list, extracted
+ * from vimeo.com's consent bundle).
+ *
+ * The value is "1.0" for a document parsed as XML and null for an HTML one,
+ * which is the same answer read off the MIME type: every XML content type
+ * ends in "xml" (text/xml, application/xml, image/svg+xml,
+ * application/xhtml+xml). */
+getter Document::xmlVersion()
+%{
+	struct html_content *htmlc =
+		document_html_content(((node_private_t *)priv)->node);
+	lwc_string *mime = NULL;
+	bool xml = false;
+
+	if (htmlc != NULL) {
+		mime = content__get_mime_type(&htmlc->base);
+	}
+
+	if (mime != NULL) {
+		const char *s = lwc_string_data(mime);
+		size_t n = lwc_string_length(mime);
+
+		if (n >= 3) {
+			s += n - 3;
+			xml = (s[0] == 'x' || s[0] == 'X') &&
+			      (s[1] == 'm' || s[1] == 'M') &&
+			      (s[2] == 'l' || s[2] == 'L');
+		}
+		lwc_string_unref(mime);
+	}
+
+	return xml ? JS_NewString(ctx, "1.0") : JS_NULL;
+%}
+
+getter Document::compatMode()
+%{
+	dom_document_quirks_mode quirks = DOM_DOCUMENT_QUIRKS_MODE_NONE;
+
+	dom_document_get_quirks_mode(priv->parent.node, &quirks);
+	return JS_NewString(ctx, (quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL) ?
+			    "BackCompat" : "CSS1Compat");
+%}
+
+/* document.lastModified.
+ *
+ * The format is fixed ("MM/DD/YYYY hh:mm:ss", in local time) and the spec's
+ * fallback when the fetch said nothing is the current time, which is all this
+ * port can offer: the Last-Modified header is not kept past the fetch. */
+getter Document::lastModified()
+%{
+	time_t now = time(NULL);
+	struct tm *tm = localtime(&now);
+	char buf[32];
+
+	if (tm == NULL) {
+		return JS_NewString(ctx, "01/01/1970 00:00:00");
+	}
+	snprintf(buf, sizeof(buf), "%02d/%02d/%04d %02d:%02d:%02d",
+		 tm->tm_mon + 1, tm->tm_mday, tm->tm_year + 1900,
+		 tm->tm_hour, tm->tm_min, tm->tm_sec);
+	return JS_NewString(ctx, buf);
+%}
+
+/* The remaining document-wide element lists, alongside forms/images/links
+ * above and with the same plain-array caveat. */
+getter Document::scripts()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_SCRIPTS,
+				   &priv->scripts);
+%}
+
+getter Document::embeds()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_EMBEDS,
+				   &priv->embeds);
+%}
+
+getter Document::plugins()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_EMBEDS,
+				   &priv->embeds);
+%}
+
+/* ParentNode, over the document. documentElement is normally its only element
+ * child, but a page with a comment ahead of <html> still has to report the
+ * right one. */
+getter Document::children()
+%{
+	struct dom_html_collection *coll = NULL;
+	JSValue list;
+
+	if (JS_IsObject(priv->children)) {
+		return JS_DupValue(ctx, priv->children);
+	}
+	if (dom_html_collection_create_children(priv->parent.node, &coll) !=
+			DOM_NO_ERR) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	list = nsk_collection(ctx, coll);
+	if (!JS_IsException(list)) {
+		priv->children = JS_DupValue(ctx, list);
+	}
+	return list;
+%}
+
+getter Document::childElementCount()
+%{
+	dom_node *child = NULL;
+	uint32_t count = 0;
+
+	if (dom_node_get_first_child(priv->parent.node, &child) != DOM_NO_ERR) {
+		child = NULL;
+	}
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			count++;
+		}
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+	return JS_NewUint32(ctx, count);
+%}
+
+getter Document::firstElementChild()
+%{
+	return document_edge_element(ctx, priv->parent.node, true);
+%}
+
+getter Document::lastElementChild()
+%{
+	return document_edge_element(ctx, priv->parent.node, false);
+%}
+
+/* document.importNode(node, deep)
+ *
+ * The copy a template's content needs before it can go into the document, and
+ * the reason a node from a DOMParser result can be adopted at all. `deep`
+ * defaults to false, as the spec has it. */
+method Document::importNode()
+%{
+	dom_node *other, *newnode = NULL;
+	dom_exception exc;
+	JSValue r;
+
+	other = nsq_arg_node(ctx, argv[0], "Document", "importNode", 1);
+	if (other == NULL) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_import_node(priv->parent.node, other,
+				       JS_ToBool(ctx, argv[1]), &newnode);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "importNode");
+	}
+	/* The copies are new elements: upgrade the custom ones now, as the
+	 * spec's clone step does, so properties the caller sets on them go
+	 * through the class accessors (Polymer stamps templates this way). */
+	nsq_ce_created_tree(ctx, newnode);
+	r = nsq_node(ctx, newnode);
+	dom_node_unref(newnode);
+	return r;
+%}
+
+/* document.execCommand -- only the clipboard commands, which is what pages
+ * actually reach for. Every "copy to clipboard" button on the web ends in
+ * either navigator.clipboard.writeText() or the old fallback:
+ *
+ *     ta.value = text; document.body.appendChild(ta); ta.select();
+ *     document.execCommand('copy');
+ *
+ * nsgenbind emitted a stub for this, i.e. it returned undefined, which the
+ * callers read as "copy failed" -- that is the red X toast Gitea's clone-URL
+ * button showed instead of copying.
+ *
+ * Text to copy, in order: an explicit value argument (our own extension, used
+ * by the navigator.clipboard polyfill), the value stashed by the last
+ * input/textarea .select(), then the page selection.
+ */
+method Document::execCommand()
+%{
+	const char *cmd;
+	const char *text = NULL;
+	size_t textlen = 0;
+	char *pagesel = NULL;
+	bool copy;
+
+	cmd = JS_ToCString(ctx, argv[0]);
+	if (cmd == NULL) {
+		return JS_EXCEPTION;
+	}
+	copy = strcmp(cmd, "copy") == 0 || strcmp(cmd, "cut") == 0;
+	JS_FreeCString(ctx, cmd);
+	if (!copy) {
+		/* bold, paste, ...: unsupported, which is false */
+		return JS_FALSE;
+	}
+
+	/* the explicit value (our clipboard polyfill), the last select()ed
+	 * field, then the page selection */
+	if (JS_IsString(argv[2])) {
+		text = JS_ToCStringLen(ctx, &textlen, argv[2]);
+		if (text != NULL && textlen > 0) {
+			guit->clipboard->set(text, textlen, NULL, 0);
+			JS_FreeCString(ctx, text);
+			return JS_TRUE;
+		}
+		if (text != NULL) {
+			JS_FreeCString(ctx, text);
+		}
+	}
+	text = nsq_clip_selection(ctx, &textlen);
+	if (text == NULL) {
+		struct browser_window *bw = nsq_owner_bw(ctx);
+
+		if (bw != NULL) {
+			pagesel = browser_window_get_selection(bw);
+			if (pagesel != NULL && *pagesel != '\0') {
+				text = pagesel;
+				textlen = strlen(pagesel);
+			}
+		}
+	}
+	if (text == NULL) {
+		free(pagesel);
+		return JS_FALSE;
+	}
+	guit->clipboard->set(text, textlen, NULL, 0);
+	free(pagesel);
+	return JS_TRUE;
+%}
+
+/* Scripts feature-test with these before using execCommand. */
+method Document::queryCommandSupported()
+%{
+	const char *cmd = JS_ToCString(ctx, argv[0]);
+	bool ok;
+
+	if (cmd == NULL) {
+		return JS_EXCEPTION;
+	}
+	ok = strcmp(cmd, "copy") == 0 || strcmp(cmd, "cut") == 0;
+	JS_FreeCString(ctx, cmd);
+	return JS_NewBool(ctx, ok);
+%}
+
+method Document::queryCommandEnabled()
+%{
+	const char *cmd = JS_ToCString(ctx, argv[0]);
+	bool ok;
+
+	if (cmd == NULL) {
+		return JS_EXCEPTION;
+	}
+	ok = strcmp(cmd, "copy") == 0 || strcmp(cmd, "cut") == 0;
+	JS_FreeCString(ctx, cmd);
+	return JS_NewBool(ctx, ok);
+%}
+
+/* The other three legacy probes. Chrome still answers all five, so a script
+ * that reaches for one gets a value rather than a TypeError -- and reading
+ * `undefined` from a generated stub was worse than either: queryCommandState
+ * is routinely used as a tri-state (true / false / "not supported"), and
+ * undefined reads as the third. There is no rich-text editing engine behind
+ * execCommand here, so no command is ever active, indeterminate, or carries
+ * a value. */
+method Document::queryCommandState()
+%{
+	return JS_FALSE;
+%}
+
+method Document::queryCommandIndeterm()
+%{
+	return JS_FALSE;
+%}
+
+method Document::queryCommandValue()
+%{
+	return JS_NewStringLen(ctx, "", 0);
+%}
+
+/* ---------------------------------------------------------------------------
+ * The legacy HTMLDocument surface.
+ *
+ * HTMLDocument is no longer an interface of its own -- window.HTMLDocument is
+ * an alias of Document (installed by generics.js) and the members it used to
+ * carry live on Document. These are those members: obsolete, but still what
+ * older bundles and ad tags reach for, and each one that is missing is a
+ * TypeError that takes the rest of the script with it.
+ * ------------------------------------------------------------------------ */
+
+/* Anchors are the <a name> elements; <a href> is document.links. */
+getter Document::anchors()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_ANCHORS,
+				   &priv->anchors);
+%}
+
+/* Java applets are not supported and never will be; the list is defined to be
+ * empty rather than absent, so that `document.applets.length` is 0 and not a
+ * TypeError. */
+getter Document::applets()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_APPLETS,
+				   &priv->applets);
+%}
+
+/* document.open(). The two-argument form is the document one and returns the
+ * document; the three-argument form is a spelling of window.open() and returns
+ * the window.
+ *
+ * Reopening is a no-op here: a script only runs while the parser is live, and
+ * the spec makes open() return early whenever there is an active parser whose
+ * script nesting level is non-zero -- which is exactly this case. Anything
+ * written afterwards still lands, because document.write() feeds the same
+ * parser. */
+method Document::open()
+%{
+	if (argc >= 3) {
+		JSValue global = JS_GetGlobalObject(ctx);
+		JSValue r = nsq_call_method(ctx, global, "open", 3, argv);
+
+		JS_FreeValue(ctx, global);
+		return r;
+	}
+
+	{
+		struct nsk_doc_write_buf *buf;
+		void *old = NULL;
+		dom_node *doc = priv->parent.node;
+		dom_node *child = NULL;
+
+		/* The document open()s onto a clean slate. Walk the children
+		 * rather than re-reading firstChild each round: a node the
+		 * removal refuses would otherwise be handed back for ever. */
+		if (dom_node_get_first_child(doc, &child) != DOM_NO_ERR)
+			child = NULL;
+
+		while (child != NULL) {
+			dom_node *next = NULL;
+			dom_node *spare = NULL;
+
+			if (dom_node_get_next_sibling(child, &next) !=
+					DOM_NO_ERR)
+				next = NULL;
+
+			if (dom_node_remove_child(doc, child, &spare) ==
+					DOM_NO_ERR && spare != NULL)
+				dom_node_unref(spare);
+
+			dom_node_unref(child);
+			child = next;
+		}
+
+		buf = calloc(1, sizeof(*buf));
+		if (buf != NULL &&
+		    dom_node_set_user_data(doc,
+				corestring_dom___ns_key_doc_write_data,
+				buf, nsk_doc_write_user_data_handler,
+				&old) != DOM_NO_ERR) {
+			free(buf);
+			old = NULL;
+		}
+		if (old != NULL) {
+			struct nsk_doc_write_buf *stale = old;
+
+			free(stale->data);
+			free(stale);
+		}
+	}
+
+	return JS_DupValue(ctx, this_val);
+%}
+
+/* close() completes a script-driven open()/write() stream: the accumulated
+ * markup is parsed as a full HTML document and its tree becomes this
+ * document's content. For the normal fetch-driven parse there is nothing to
+ * do beyond not throwing. */
+method Document::close()
+%{
+	struct nsk_doc_write_buf *buf =
+		nsk_doc_write_buf_get(priv->parent.node);
+	dom_document *fresh = NULL;
+	dom_node *doc = priv->parent.node;
+	dom_node *kid = NULL;
+	void *old = NULL;
+
+	if (buf == NULL)
+		return JS_UNDEFINED;
+
+	if (nsk_html_parse_doc((const uint8_t *)(buf->data ? buf->data : ""),
+			buf->len, &fresh) == NSERROR_OK && fresh != NULL) {
+		/* Copy the parse result in, top-level node by top-level node.
+		 * Walking next-sibling rather than repeatedly taking the
+		 * first child is what keeps this terminating: `fresh` is
+		 * thrown away whole afterwards, so there is no reason to
+		 * detach anything from it, and a node that could not be
+		 * copied simply does not appear in the result. */
+		if (dom_node_get_first_child((dom_node *)fresh, &kid) !=
+				DOM_NO_ERR)
+			kid = NULL;
+
+		while (kid != NULL) {
+			dom_node *next = NULL;
+			dom_node *imported = NULL;
+			dom_node *spare = NULL;
+
+			if (dom_node_get_next_sibling(kid, &next) != DOM_NO_ERR)
+				next = NULL;
+
+			if (dom_document_import_node(
+					(dom_document *)doc, kid, true,
+					&imported) == DOM_NO_ERR &&
+			    imported != NULL) {
+				if (dom_node_append_child(doc, imported,
+						&spare) == DOM_NO_ERR &&
+				    spare != NULL)
+					dom_node_unref(spare);
+				dom_node_unref(imported);
+			}
+
+			dom_node_unref(kid);
+			kid = next;
+		}
+		dom_node_unref(fresh);
+	}
+
+	/* Stream consumed either way. */
+	if (dom_node_set_user_data(doc,
+			corestring_dom___ns_key_doc_write_data,
+			NULL, NULL, &old) == DOM_NO_ERR && old != NULL) {
+		struct nsk_doc_write_buf *stale = old;
+
+		free(stale->data);
+		free(stale);
+	}
+
+	/* close() ends a parse, and a parse that ends fires `load`. Copying
+	 * the nodes in is not enough: the markup a script writes this way is
+	 * routinely a document whose ONLY job is its load handler.
+	 *
+	 * dailymotion.com is the case that found it. Its ad stack builds a
+	 * hidden iframe and writes
+	 *     <body onload="window.onBodyLoaded(document)">
+	 * into it; onBodyLoaded is what injects Google's ima3.js, and the
+	 * promise around the whole thing resolves on that script's load or
+	 * error event. With no `load` on the written document, onBodyLoaded
+	 * never ran, the script was never injected, and the promise never
+	 * settled -- so `await initAdSdks()` never returned, the player never
+	 * reached COMPONENTS_READY, never posted `apiready`, and the page's
+	 * own bootstrap sat waiting for it instead of loading its app chunks.
+	 * A blank www.dailymotion.com, with not one error in the log.
+	 *
+	 * (It worked by accident while document.open() was still missing: the
+	 * TypeError rejected the promise, the caller's catch logged it, and
+	 * everything after ran.)
+	 *
+	 * Deferred, not fired here: close() returns to the script that called
+	 * it, which is entitled to keep setting up the window it just wrote
+	 * to -- dailymotion assigns onBodyLoaded AFTER write() and before
+	 * close(), and other pages assign after close(). The arm is a
+	 * scheduled callback, so the handler runs once the caller has
+	 * returned to the event loop. */
+	html_kos_document_written(doc);
+
+	return JS_UNDEFINED;
+%}
+
+/* Netscape-era leftovers. clear() has been a no-op in every browser for two
+ * decades; captureEvents()/releaseEvents() are the old event model, and the
+ * spec keeps them defined and doing nothing. */
+method Document::clear()
+%{
+	return JS_UNDEFINED;
+%}
+
+method Document::captureEvents()
+%{
+	return JS_UNDEFINED;
+%}
+
+method Document::releaseEvents()
+%{
+	return JS_UNDEFINED;
+%}
+
+/* document.designMode. Editing is not implemented, so the value is remembered
+ * and reported back but changes nothing -- which keeps the round trip scripts
+ * feature-test with honest, without pretending the document became editable.
+ * The value is normalised to "on"/"off" as the spec requires. */
+getter Document::designMode()
+%{
+	return JS_NewString(ctx, priv->design_mode ? "on" : "off");
+%}
+
+setter Document::designMode()
+%{
+	const char *mode = JS_ToCString(ctx, val);
+
+	if (mode == NULL) {
+		return JS_EXCEPTION;
+	}
+	priv->design_mode = strcasecmp(mode, "on") == 0;
+	JS_FreeCString(ctx, mode);
+	return JS_UNDEFINED;
+%}
+
+/* document.dir reflects the dir attribute of the root element. */
+getter Document::dir()
+%{
+	dom_element *root = NULL;
+	dom_string *v = NULL;
+
+	if (dom_document_get_document_element(priv->parent.node, &root) ==
+			DOM_NO_ERR && root != NULL) {
+		if (dom_element_get_attribute(root, corestring_dom_dir, &v) !=
+				DOM_NO_ERR) {
+			v = NULL;
+		}
+		dom_node_unref((dom_node *)root);
+	}
+	return nsq_dom_string_take(ctx, v, false);
+%}
+
+setter Document::dir()
+%{
+	dom_element *root = NULL;
+	dom_string *v;
+
+	if (nsq_to_dom_string(ctx, val, &v) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_document_get_document_element(priv->parent.node, &root) ==
+			DOM_NO_ERR && root != NULL) {
+		dom_element_set_attribute(root, corestring_dom_dir, v);
+		dom_node_unref((dom_node *)root);
+	}
+	dom_string_unref(v);
+	return JS_UNDEFINED;
+%}
+
+/* The presentational properties, each reflecting a <body> attribute. */
+getter Document::bgColor()
+%{
+	return document_body_attr_get(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_bgcolor);
+%}
+
+setter Document::bgColor()
+%{
+	return document_body_attr_set(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_bgcolor, val);
+%}
+
+getter Document::fgColor()
+%{
+	return document_body_attr_get(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_text);
+%}
+
+setter Document::fgColor()
+%{
+	return document_body_attr_set(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_text, val);
+%}
+
+getter Document::linkColor()
+%{
+	return document_body_attr_get(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_link);
+%}
+
+setter Document::linkColor()
+%{
+	return document_body_attr_set(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_link, val);
+%}
+
+getter Document::vlinkColor()
+%{
+	return document_body_attr_get(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_vlink);
+%}
+
+setter Document::vlinkColor()
+%{
+	return document_body_attr_set(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_vlink, val);
+%}
+
+getter Document::alinkColor()
+%{
+	return document_body_attr_get(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_alink);
+%}
+
+setter Document::alinkColor()
+%{
+	return document_body_attr_set(ctx, (dom_document *)priv->parent.node,
+				      corestring_dom_alink, val);
+%}
+
+/* ---- the last of the Document stubs --------------------------------------
+ */
+
+/* document.body = el replaces the body element.  Assigning it is how a
+ * document built by DOMParser or by document.implementation gets a body at
+ * all, and the setter was a stub, so the assignment silently did nothing and
+ * everything appended afterwards went nowhere. */
+setter Document::body()
+%{
+	dom_node *el, *root = NULL, *old = NULL, *unused = NULL;
+	dom_exception exc;
+
+	el = nsq_arg_node(ctx, val, "Document", "body", 1);
+	if (el == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (dom_document_get_document_element(priv->parent.node, &root) !=
+			DOM_NO_ERR || root == NULL) {
+		return nsq_throw_dom(ctx, DOM_HIERARCHY_REQUEST_ERR, "body");
+	}
+	/* replace the existing body if there is one, else append */
+	old = (dom_node *)document_first_element((dom_document *)priv->parent.node,
+						 corestring_dom_BODY);
+	if (old != NULL) {
+		exc = dom_node_replace_child(root, el, old, &unused);
+		dom_node_unref(old);
+	} else {
+		exc = dom_node_append_child(root, el, &unused);
+	}
+	if (unused != NULL) {
+		dom_node_unref(unused);
+	}
+	dom_node_unref(root);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "body");
+	}
+	return JS_UNDEFINED;
+%}
+
+/* createAttributeNS(namespace, qualifiedName) -- the namespaced half of
+ * createAttribute, which SVG and XML generators reach for. */
+method Document::createAttributeNS()
+%{
+	dom_string *ns = NULL, *qn;
+	dom_attr *attr = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_nullable(ctx, argv[0], &ns) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (ns != NULL && dom_string_byte_length(ns) == 0) {
+		dom_string_unref(ns);
+		ns = NULL;
+	}
+	if (nsq_to_dom_string(ctx, argv[1], &qn) < 0) {
+		if (ns != NULL) dom_string_unref(ns);
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_create_attribute_ns(priv->parent.node, ns, qn, &attr);
+	if (ns != NULL) dom_string_unref(ns);
+	dom_string_unref(qn);
+	return document_created(ctx, exc, (dom_node *)attr,
+				"createAttributeNS");
+%}
+
+/* createProcessingInstruction(target, data) -- <?xml-stylesheet ...?> and
+ * friends.  An XML serialiser that builds a document node by node stops at
+ * the first one it cannot create. */
+method Document::createProcessingInstruction()
+%{
+	dom_string *target, *data;
+	struct dom_processing_instruction *pi = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, argv[0], &target) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsq_to_dom_string(ctx, argv[1], &data) < 0) {
+		dom_string_unref(target);
+		return JS_EXCEPTION;
+	}
+	exc = dom_document_create_processing_instruction(priv->parent.node,
+							 target, data, &pi);
+	dom_string_unref(target);
+	dom_string_unref(data);
+	return document_created(ctx, exc, (dom_node *)pi,
+				"createProcessingInstruction");
+%}
+
+/* Assigning document.domain relaxes the same-origin check, and this port has
+ * no cross-origin machinery for it to relax -- there is nothing the
+ * assignment could do.  Accepting it silently is still better than the stub
+ * was: a page that sets document.domain and carries on is the normal case,
+ * and it now carries on. */
+setter Document::domain()
+%{
+	return JS_UNDEFINED;
+%}
+
+/* document.all
+ *
+ * Every element in the document.  Legacy, and still live: feature-detection
+ * code says `if (document.all)` to this day, and generated code from older
+ * tooling indexes it.
+ *
+ * A live NodeList behind the usual list proxy, NOT a materialised array: a
+ * read used to wrap every element in the document there and then, which on
+ * youtube was 13.6 ms per read and 1.1 s over the 79 reads its bundle makes
+ * while feature-detecting.  Nothing about the array was needed -- .length
+ * and [i] are what callers use, and the proxy computes both on demand.
+ *
+ * The real thing is falsy despite being an object, which is the whole trick
+ * of it -- that cannot be reproduced here, so this is truthy.  Code that
+ * tests it as a browser sniff will take the "old IE" branch of a two-branch
+ * test; code that USES it, which is the case that leaves a page broken
+ * rather than merely differently served, gets the elements.
+ */
+getter Document::all()
+%{
+	return document_collection(ctx, priv->parent.node, DOM_HTML_DOCUMENT_ALL,
+				   &priv->all);
+%}

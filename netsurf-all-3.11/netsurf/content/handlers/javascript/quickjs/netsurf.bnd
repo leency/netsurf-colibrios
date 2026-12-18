@@ -1,0 +1,1392 @@
+/* Binding for browser using QuickJS and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+binding qjs_libdom {
+	webidl "dom.idl";
+	webidl "dom-parsing.idl";
+	webidl "html.idl";
+	webidl "cssom.idl";
+	webidl "uievents.idl";
+	webidl "urlutils.idl";
+	webidl "console.idl";
+	webidl "xhr.idl";
+	webidl "webcrypto.idl";
+
+	preface	%{
+/* QuickJS bindings for NetSurf browser
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ * Released under the terms of the MIT License,
+ *        http://www.opensource.org/licenses/mit-license
+ */
+
+#include <dom/dom.h>
+
+#include "utils/log.h"
+#include "utils/nsurl.h"
+
+#include "quickjs.h"
+
+struct browser_window;
+struct html_content;
+struct dom_node;
+struct dom_element;
+struct dom_document;
+struct dom_html_element;
+struct dom_node_character_data;
+struct dom_node_text;
+struct dom_node_list;
+struct dom_node_comment;
+struct dom_html_collection;
+struct dom_html_br_element;
+struct xhr_req;
+
+%};
+
+	prologue %{
+#include <string.h>
+#include <stdlib.h>
+#include <nsutils/time.h>
+#include <dom/bindings/hubbub/parser.h>
+
+#include "utils/corestrings.h"
+#include "html/form_internal.h"
+#include "html/private.h"
+#include "html/popover.h"
+#include "html/shadow.h"
+
+#include "javascript/quickjs/qjs.h"
+#include "javascript/quickjs/qjs_dom.h"
+#include "javascript/quickjs/nsk_forms.h"
+%};
+
+};
+
+#include "EventTarget.bnd"
+#include "Console.bnd"
+#include "Storage.bnd"
+#include "History.bnd"
+#include "Window.bnd"
+#include "Document.bnd"
+#include "Node.bnd"
+#include "DocumentFragment.bnd"
+#include "Range.bnd"
+#include "CharacterData.bnd"
+#include "Attr.bnd"
+#include "NodeList.bnd"
+#include "DOMTokenList.bnd"
+#include "DOMSettableTokenList.bnd"
+#include "NamedNodeMap.bnd"
+#include "Element.bnd"
+#include "HTMLCollection.bnd"
+#include "Location.bnd"
+#include "Navigator.bnd"
+#include "DOMImplementation.bnd"
+#include "DOMParser.bnd"
+#include "XMLSerializer.bnd"
+
+/* events */
+
+#include "Event.bnd"
+#include "KeyboardEvent.bnd"
+#include "MouseEvent.bnd"
+#include "PointerEvent.bnd"
+#include "WheelEvent.bnd"
+#include "MutationEvent.bnd"
+
+init UIEvent(struct dom_ui_event *evt::evt);
+
+/* The UIEvent layer over a plain Event: createEvent('UIEvents') objects
+ * carry detail/view through libdom, and initUIEvent() is what Acid3 test
+ * 30 uses to set them. The generated stubs answered undefined for both. */
+method UIEvent::initUIEvent()
+%{
+	dom_string *type = NULL;
+	int32_t detail = 0;
+	dom_exception exc;
+
+	if (JS_ToInt32(ctx, &detail, argv[4]) < 0 ||
+	    nsq_to_dom_string(ctx, argv[0], &type) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_ui_event_init((dom_ui_event *)priv->parent.evt, type,
+				JS_ToBool(ctx, argv[1]) == 1,
+				JS_ToBool(ctx, argv[2]) == 1, NULL, detail);
+	dom_string_unref(type);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "initUIEvent");
+	}
+	return JS_UNDEFINED;
+%}
+
+getter UIEvent::detail()
+%{
+	int32_t detail = 0;
+
+	if (dom_ui_event_get_detail((dom_ui_event *)priv->parent.evt,
+				    &detail) != DOM_NO_ERR) {
+		detail = 0;
+	}
+	return JS_NewInt32(ctx, detail);
+%}
+
+/* DocumentType payload: name/publicId/systemId were generated stubs, and
+ * scripts inspect the doctype a parse produced (Acid3 test 71). */
+getter DocumentType::name()
+%{
+	dom_string *s = NULL;
+
+	if (dom_document_type_get_name((dom_document_type *)((node_private_t *)priv)->node, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, false);
+%}
+
+getter DocumentType::publicId()
+%{
+	dom_string *s = NULL;
+
+	if (dom_document_type_get_public_id((dom_document_type *)((node_private_t *)priv)->node, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, false);
+%}
+
+/* The ChildNode mixin on a doctype, through the same helpers CharacterData
+ * and Element use.  remove() is the one that happens in the wild -- a
+ * framework normalising a parsed document strips the doctype. */
+method DocumentType::remove()
+%{
+	return nsk_child_node_remove(ctx, ((node_private_t *)priv)->node);
+%}
+
+method DocumentType::before()
+%{
+	return nsk_child_node_insert(ctx, ((node_private_t *)priv)->node,
+				     false, false, argc, argv);
+%}
+
+method DocumentType::after()
+%{
+	return nsk_child_node_insert(ctx, ((node_private_t *)priv)->node,
+				     true, false, argc, argv);
+%}
+
+method DocumentType::replaceWith()
+%{
+	return nsk_child_node_insert(ctx, ((node_private_t *)priv)->node,
+				     false, true, argc, argv);
+%}
+
+getter DocumentType::systemId()
+%{
+	dom_string *s = NULL;
+
+	if (dom_document_type_get_system_id((dom_document_type *)((node_private_t *)priv)->node, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, false);
+%}
+init TextEvent(struct dom_text_event *evt::evt);
+init MutationNameEvent(struct dom_mutation_name_event *evt::evt);
+init MouseWheelEvent(struct dom_mouse_wheel_event *evt::evt);
+init MouseMultiWheelEvent(struct dom_mouse_multi_wheel_event *evt::evt);
+init DocumentEvent(struct dom_document_event *evt::evt);
+class CustomEvent {
+	private JSValue detail;
+};
+
+/* element.dataset. The members are the element's data-* attributes, read
+ * and written live by qjs_lists.c's exotic hooks; nothing is stored here. */
+class DOMStringMap {
+	private struct dom_node *node;
+};
+init DOMStringMap(struct dom_node *node)
+%{
+	priv->node = node;
+	if (node != NULL)
+		dom_node_ref(node);
+%}
+fini DOMStringMap()
+%{
+	if (priv->node != NULL)
+		dom_node_unref(priv->node);
+%}
+init CustomEvent(struct dom_custom_event *evt::evt);
+class CompositionEvent {
+	private JSValue data;
+};
+init CompositionEvent(struct dom_ui_event *evt::evt);
+init WheelEvent(struct dom_mouse_event *evt::evt);
+init FocusEvent(struct dom_ui_event *evt::evt);
+init StorageEvent(struct dom_event *evt::evt);
+init CloseEvent(struct dom_event *evt::evt);
+init MessageEvent(struct dom_event *evt::evt);
+init ErrorEvent(struct dom_event *evt::evt);
+class BeforeUnloadEvent {
+	private JSValue return_value;
+};
+init BeforeUnloadEvent(struct dom_event *evt::evt);
+init PageTransitionEvent(struct dom_event *evt::evt);
+init HashChangeEvent(struct dom_event *evt::evt);
+init PopStateEvent(struct dom_event *evt::evt);
+init DragEvent(struct dom_mouse_event *evt::evt);
+init RelatedEvent(struct dom_event *evt::evt);
+init AutocompleteErrorEvent(struct dom_event *evt::evt);
+init TrackEvent(struct dom_event *evt::evt);
+
+
+/* html elements */
+#include "HTMLElement.bnd"
+
+/* specialisations of html_element */
+#include "HTMLAnchorElement.bnd"
+#include "HTMLAppletElement.bnd"
+#include "HTMLOptGroupElement.bnd"
+#include "HTMLModElement.bnd"
+#include "HTMLTableHeaderCellElement.bnd"
+#include "HTMLTableDataCellElement.bnd"
+#include "HTMLDataElement.bnd"
+#include "HTMLTimeElement.bnd"
+#include "HTMLDListElement.bnd"
+#include "HTMLUListElement.bnd"
+#include "HTMLAreaElement.bnd"
+#include "HTMLBaseElement.bnd"
+#include "HTMLBodyElement.bnd"
+#include "HTMLButtonElement.bnd"
+#include "HTMLBRElement.bnd"
+#include "HTMLCanvasElement.bnd"
+#include "HTMLDivElement.bnd"
+#include "HTMLFontElement.bnd"
+#include "HTMLFormElement.bnd"
+#include "HTMLFrameElement.bnd"
+#include "HTMLFrameSetElement.bnd"
+#include "HTMLHeadingElement.bnd"
+#include "HTMLHRElement.bnd"
+#include "HTMLHTMLElement.bnd"
+#include "HTMLIFrameElement.bnd"
+#include "HTMLImageElement.bnd"
+#include "HTMLInputElement.bnd"
+#include "HTMLLabelElement.bnd"
+#include "HTMLLegendElement.bnd"
+#include "HTMLLIElement.bnd"
+#include "HTMLLinkElement.bnd"
+#include "HTMLMapElement.bnd"
+#include "HTMLMarqueeElement.bnd"
+#include "HTMLMenuElement.bnd"
+#include "HTMLMetaElement.bnd"
+#include "HTMLObjectElement.bnd"
+#include "HTMLEmbedElement.bnd"
+#include "HTMLTrackElement.bnd"
+#include "HTMLFieldSetElement.bnd"
+#include "HTMLOutputElement.bnd"
+#include "HTMLOptionElement.bnd"
+#include "HTMLOListElement.bnd"
+#include "HTMLParagraphElement.bnd"
+#include "HTMLParamElement.bnd"
+#include "HTMLPreElement.bnd"
+#include "HTMLQuoteElement.bnd"
+#include "HTMLScriptElement.bnd"
+#include "HTMLSelectElement.bnd"
+#include "HTMLStyleElement.bnd"
+#include "HTMLTableCaptionElement.bnd"
+#include "HTMLTableCellElement.bnd"
+#include "HTMLTableColElement.bnd"
+#include "HTMLTableElement.bnd"
+#include "HTMLTableRowElement.bnd"
+#include "HTMLTableSectionElement.bnd"
+#include "HTMLTextAreaElement.bnd"
+#include "HTMLTitleElement.bnd"
+/* Media. HTMLMediaElement must come before HTMLVideoElement and the
+ * HTMLAudioElement init below, both of which derive from it. */
+#include "HTMLMediaElement.bnd"
+#include "HTMLVideoElement.bnd"
+#include "MediaError.bnd"
+#include "TimeRanges.bnd"
+
+init HTMLUnknownElement(struct dom_html_element *html_unknown_element::html_element);
+/* <slot>: libdom has no tag type for it, nsq_node_class() picks this
+ * prototype by name. Empty here; polyfill.js supplies the slot API. */
+init HTMLSlotElement(struct dom_html_element *html_slot_element::html_element);
+init HTMLDirectoryElement(struct dom_html_element *html_directory_element::html_element);
+init HTMLTemplateElement(struct dom_html_element *html_template_element::html_element);
+
+/* template.content: the DocumentFragment the parser put the template's
+ * children into. `'content' in template` is the feature test every
+ * templating helper runs before doing anything, and
+ * `tpl.content.cloneNode(true)` is what it does next -- without the property
+ * the whole idiom is dead, whatever the DOM underneath looks like. */
+getter HTMLTemplateElement::content ()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_node *content = NULL;
+
+	if (dom_html_template_get_content(node, &content) != DOM_NO_ERR ||
+	    content == NULL) {
+		return JS_NULL;
+	}
+
+	return nsq_node_take(ctx, content);
+%}
+
+/* template.shadowRootMode: the reflection of `shadowrootmode`, and the whole
+ * of the standard "does this browser do declarative shadow DOM?" test --
+ *
+ *	Object.prototype.hasOwnProperty.call(
+ *		HTMLTemplateElement.prototype, 'shadowRootMode')
+ *
+ * -- which is why the property has to exist even where nothing reads its
+ * value. This browser DOES resolve declarative shadow roots (html/shadow.c
+ * attaches them, assigns slots and gives libcss the tree scope), so answering
+ * "no" here was a lie with teeth: PayPal's global nav takes the answer as
+ * permission to polyfill, and its fallback path (no attachShadow either)
+ * clones each `<template shadowrootmode>`'s content into the host and then
+ * REMOVES the template -- destroying the only copy of the markup the shadow
+ * pass renders from. The page's header shadow host was left with no children
+ * at all and the masthead never appeared. Reporting support leaves the
+ * templates alone, and the header renders from the server's own markup the
+ * same way the footer already did.
+ *
+ * Enumerated attribute: "open" and "closed" are the only valid values and
+ * anything else, including absence, reflects as the empty string. */
+getter HTMLTemplateElement::shadowRootMode()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_string *val = NULL;
+	const char *out = "";
+
+	if (dom_element_get_attribute((dom_element *)node,
+			corestring_dom_shadowrootmode, &val) == DOM_NO_ERR &&
+	    val != NULL) {
+		const char *d = dom_string_data(val);
+		size_t n = dom_string_byte_length(val);
+
+		if (n == 4 && strncasecmp(d, "open", 4) == 0) {
+			out = "open";
+		} else if (n == 6 && strncasecmp(d, "closed", 6) == 0) {
+			out = "closed";
+		}
+		dom_string_unref(val);
+	}
+
+	return JS_NewString(ctx, out);
+%}
+
+setter HTMLTemplateElement::shadowRootMode()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_shadowrootmode, val);
+%}
+class HTMLDialogElement {
+	private JSValue return_value;
+};
+init HTMLDialogElement(struct dom_html_element *html_dialog_element::html_element);
+init HTMLMenuItemElement(struct dom_html_element *html_menu_item_element::html_element);
+init HTMLDetailsElement(struct dom_html_element *html_details_element::html_element);
+init HTMLFieldSetElement(struct dom_html_element *html_field_set_element::html_element);
+init HTMLMeterElement(struct dom_html_element *html_meter_element::html_element);
+init HTMLProgressElement(struct dom_html_element *html_progress_element::html_element);
+init HTMLOutputElement(struct dom_html_element *html_output_element::html_element);
+/* ---- <details> and <dialog> ----------------------------------------------
+ *
+ * Both elements' `open` reflects the content attribute, and both were
+ * declared and unimplemented -- so `details.open = true` did nothing at all
+ * (the attribute is what the renderer reads, so the disclosure never
+ * expanded) and reading it back gave undefined, which is falsy, so a toggle
+ * built on `d.open = !d.open` was stuck open after one click.
+ */
+getter HTMLDetailsElement::open()
+%{
+	bool has = false;
+
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node,
+				  corestring_dom_open, &has);
+	return JS_NewBool(ctx, has);
+%}
+
+setter HTMLDetailsElement::open()
+%{
+	nsk_set_bool_attr(((node_private_t *)priv)->node, corestring_dom_open,
+			  (JS_ToBool(ctx, val) == 1));
+	return JS_UNDEFINED;
+%}
+
+getter HTMLDialogElement::open()
+%{
+	bool has = false;
+
+	dom_element_has_attribute((dom_element *)((node_private_t *)priv)->node,
+				  corestring_dom_open, &has);
+	return JS_NewBool(ctx, has);
+%}
+
+setter HTMLDialogElement::open()
+%{
+	nsk_set_bool_attr(((node_private_t *)priv)->node, corestring_dom_open,
+			  (JS_ToBool(ctx, val) == 1));
+	return JS_UNDEFINED;
+%}
+
+/* returnValue is plain script state -- it reflects no attribute -- so it
+ * lives on the instance. */
+getter HTMLDialogElement::returnValue()
+%{
+	if (!JS_IsString(priv->return_value)) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	return JS_DupValue(ctx, priv->return_value);
+%}
+
+setter HTMLDialogElement::returnValue()
+%{
+	JSValue s = JS_ToString(ctx, val);
+
+	if (JS_IsException(s)) {
+		return s;
+	}
+	JS_FreeValue(ctx, priv->return_value);
+	priv->return_value = s;
+	return JS_UNDEFINED;
+%}
+
+/* show() / showModal() / close().
+ *
+ * There is no top layer and no backdrop here, so showModal() is show(): the
+ * dialog becomes visible because the UA sheet keys off the open attribute.
+ * What matters is that the methods exist and flip that attribute -- a
+ * <dialog> whose showModal() threw stayed invisible, and the page behind it
+ * usually stayed disabled waiting for a close event that never came.
+ */
+method HTMLDialogElement::show()
+%{
+	nsk_set_bool_attr(((node_private_t *)priv)->node, corestring_dom_open,
+			  true);
+	return JS_UNDEFINED;
+%}
+
+method HTMLDialogElement::showModal()
+%{
+	nsk_set_bool_attr(((node_private_t *)priv)->node, corestring_dom_open,
+			  true);
+	return JS_UNDEFINED;
+%}
+
+method HTMLDialogElement::close()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	bool was_open = false;
+
+	dom_element_has_attribute((dom_element *)node, corestring_dom_open,
+				  &was_open);
+	if (!JS_IsUndefined(argv[0])) {
+		JSValue s = JS_ToString(ctx, argv[0]);
+
+		if (JS_IsException(s)) {
+			return s;
+		}
+		JS_FreeValue(ctx, priv->return_value);
+		priv->return_value = s;
+	}
+	nsk_set_bool_attr(node, corestring_dom_open, false);
+	if (was_open) {
+		fire_generic_dom_event(corestring_dom_close, node,
+				       false, false);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* ---- HTMLProgressElement ---- */
+
+getter HTMLProgressElement::value ()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	double max = nsk_progress_max(node);
+	double v = nsk_el_attr_double(node, corestring_dom_value, 0.0);
+
+	if (v < 0.0) {
+		v = 0.0;
+	}
+	if (v > max) {
+		v = max;
+	}
+
+	return JS_NewFloat64(ctx, v);
+%}
+
+setter HTMLProgressElement::value ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_value, v);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLProgressElement::max ()
+%{
+	return JS_NewFloat64(ctx, nsk_progress_max(((node_private_t *)priv)->node));
+%}
+
+setter HTMLProgressElement::max ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_max, v);
+	return JS_UNDEFINED;
+%}
+
+/* -1 means indeterminate, and that is the whole reason the property exists:
+ * a spinner reads `position < 0` to decide between an animated bar and a
+ * filled one. */
+getter HTMLProgressElement::position ()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	double max, v;
+
+	if (!nsk_el_has_value(node)) {
+		return JS_NewFloat64(ctx, -1.0);
+	}
+
+	max = nsk_progress_max(node);
+	v = nsk_el_attr_double(node, corestring_dom_value, 0.0);
+	if (v < 0.0) {
+		v = 0.0;
+	}
+	if (v > max) {
+		v = max;
+	}
+
+	return JS_NewFloat64(ctx, v / max);
+%}
+
+/* ---- HTMLMeterElement ---- */
+
+getter HTMLMeterElement::value ()
+%{
+	struct nsk_meter_values m;
+
+	nsk_meter_values(((node_private_t *)priv)->node, &m);
+	return JS_NewFloat64(ctx, m.value);
+%}
+
+setter HTMLMeterElement::value ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_value, v);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMeterElement::min ()
+%{
+	struct nsk_meter_values m;
+
+	nsk_meter_values(((node_private_t *)priv)->node, &m);
+	return JS_NewFloat64(ctx, m.min);
+%}
+
+setter HTMLMeterElement::min ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_min, v);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMeterElement::max ()
+%{
+	struct nsk_meter_values m;
+
+	nsk_meter_values(((node_private_t *)priv)->node, &m);
+	return JS_NewFloat64(ctx, m.max);
+%}
+
+setter HTMLMeterElement::max ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_max, v);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMeterElement::low ()
+%{
+	struct nsk_meter_values m;
+
+	nsk_meter_values(((node_private_t *)priv)->node, &m);
+	return JS_NewFloat64(ctx, m.low);
+%}
+
+setter HTMLMeterElement::low ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_low, v);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMeterElement::high ()
+%{
+	struct nsk_meter_values m;
+
+	nsk_meter_values(((node_private_t *)priv)->node, &m);
+	return JS_NewFloat64(ctx, m.high);
+%}
+
+setter HTMLMeterElement::high ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_high, v);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMeterElement::optimum ()
+%{
+	struct nsk_meter_values m;
+
+	nsk_meter_values(((node_private_t *)priv)->node, &m);
+	return JS_NewFloat64(ctx, m.optimum);
+%}
+
+setter HTMLMeterElement::optimum ()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_optimum, v);
+	return JS_UNDEFINED;
+%}
+
+/* ---- HTMLOutputElement ----
+ *
+ * output has no attribute behind its value: the element's text content IS
+ * the value, which is what `out.value = a + b` in an oninput handler -- the
+ * one thing <output> is ever used for -- has to write.
+ */
+
+getter HTMLOutputElement::value ()
+%{
+	dom_string *text = NULL;
+
+	if (dom_node_get_text_content(((node_private_t *)priv)->node, &text) != DOM_NO_ERR) {
+		text = NULL;
+	}
+	return nsq_dom_string_take(ctx, text, false);
+%}
+
+setter HTMLOutputElement::value ()
+%{
+	dom_string *text = NULL;
+
+	if (nsq_to_dom_string(ctx, val, &text) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_node_set_text_content(((node_private_t *)priv)->node, text);
+	dom_string_unref(text);
+	return JS_UNDEFINED;
+%}
+
+/* defaultValue tracks the same text; there is no separate default here
+ * because nothing resets a form in this port. */
+getter HTMLOutputElement::defaultValue ()
+%{
+	dom_string *text = NULL;
+
+	if (dom_node_get_text_content(((node_private_t *)priv)->node, &text) != DOM_NO_ERR) {
+		text = NULL;
+	}
+	return nsq_dom_string_take(ctx, text, false);
+%}
+
+getter HTMLOutputElement::type ()
+%{
+	return JS_NewStringLen(ctx, "output", 6);
+%}
+
+
+init HTMLKeygenElement(struct dom_html_element *html_keygen_element::html_element);
+init HTMLOptGroupElement(struct dom_html_element *html_opt_group_element::html_element);
+init HTMLDataListElement(struct dom_html_element *html_data_list_element::html_element);
+init HTMLTrackElement(struct dom_html_element *html_track_element::html_element);
+init HTMLEmbedElement(struct dom_html_element *html_embed_element::html_element);
+init HTMLSourceElement(struct dom_html_element *html_source_element::html_element);
+
+/* <source> carried no properties at all, so `sourceEl.src` was undefined and
+ * samsung.com's responsive-video component died on `src.indexOf(...)` while
+ * picking the desktop or mobile file. src reflects as a resolved URL, the
+ * rest as plain strings.
+ *
+ * Written out rather than left as empty `getter X::y();` bodies: that form
+ * generates a call to dom_html_source_element_get_y(), and libdom has no
+ * HTMLSourceElement of its own -- <source> is a plain dom_html_element there
+ * (see the init above), so those symbols do not exist and the link fails. */
+getter HTMLSourceElement::src()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	nsurl *url = nsk_attr_url(node, corestring_dom_src);
+	JSValue ret;
+
+	if (url == NULL) {
+		/* Absent, or a value that will not resolve: IDL says such a
+		 * src reflects literally rather than as the empty string. */
+		return nsk_reflect_get(ctx, node, corestring_dom_src);
+	}
+	ret = JS_NewString(ctx, nsurl_access(url));
+	nsurl_unref(url);
+	return ret;
+%}
+
+setter HTMLSourceElement::src()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_set(ctx, node, corestring_dom_src, val);
+%}
+
+getter HTMLSourceElement::type()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_get(ctx, node, corestring_dom_type);
+%}
+
+setter HTMLSourceElement::type()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_set(ctx, node, corestring_dom_type, val);
+%}
+
+getter HTMLSourceElement::srcset()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_get(ctx, node, corestring_dom_srcset);
+%}
+
+setter HTMLSourceElement::srcset()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_set(ctx, node, corestring_dom_srcset, val);
+%}
+
+getter HTMLSourceElement::sizes()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_get(ctx, node, corestring_dom_sizes);
+%}
+
+setter HTMLSourceElement::sizes()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_set(ctx, node, corestring_dom_sizes, val);
+%}
+
+getter HTMLSourceElement::media()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_get(ctx, node, corestring_dom_media);
+%}
+
+setter HTMLSourceElement::media()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	return nsk_reflect_set(ctx, node, corestring_dom_media, val);
+%}
+
+init HTMLPictureElement(struct dom_html_element *html_picture_element::html_element);
+init HTMLModElement(struct dom_html_element *html_mod_element::html_element);
+init HTMLSpanElement(struct dom_html_element *html_span_element::html_element);
+init HTMLTimeElement(struct dom_html_element *html_time_element::html_element);
+init HTMLDataElement(struct dom_html_element *html_data_element::html_element);
+init HTMLDListElement(struct dom_html_element *html_d_list_element::html_element);
+init HTMLUListElement(struct dom_html_element *html_u_list_element::html_element);
+init HTMLHeadElement(struct dom_html_element *html_head_element::html_element);
+
+/* specialisations of HTMLTableCellElement */
+init HTMLTableHeaderCellElement(struct dom_html_element *html_table_header_cell_element::html_table_cell_element);
+init HTMLTableDataCellElement(struct dom_html_element *html_table_data_cell_element::html_table_cell_element);
+
+/* specialisations of html_media_element */
+init HTMLAudioElement(struct dom_html_element *html_audio_element::html_media_element);
+
+init Text(struct dom_node_text *text::character_data);
+
+/* Text.splitText() is DOM 1 and still what range/editing shims lean on; it
+ * cuts the node at an offset and returns the tail.  wholeText joins the
+ * run of adjacent text nodes, which is what a caller normalising whitespace
+ * reads before deciding to merge. */
+method Text::splitText()
+%{
+	dom_text *tail = NULL;
+	dom_exception err;
+	uint32_t offset;
+
+	if (JS_ToUint32(ctx, &offset, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_text_split_text((dom_text *)((node_private_t *)priv)->node, offset, &tail);
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "splitText");
+	}
+	return nsq_node_take(ctx, (dom_node *)tail);
+%}
+
+getter Text::wholeText()
+%{
+	dom_string *s = NULL;
+
+	if (dom_text_get_whole_text((dom_text *)((node_private_t *)priv)->node, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, false);
+%}
+
+/* A PI's target is its node name in libdom's model. The sheet getter is the
+ * LinkStyle half of xml-stylesheet processing, which this port does not do:
+ * null, the answer for a PI that names no sheet. */
+getter ProcessingInstruction::target()
+%{
+	dom_string *name = NULL;
+
+	if (dom_node_get_node_name(((node_private_t *)priv)->node, &name) != DOM_NO_ERR) {
+		name = NULL;
+	}
+	return nsq_dom_string_take(ctx, name, false);
+%}
+
+getter ProcessingInstruction::sheet()
+%{
+	return JS_NULL;
+%}
+
+init Comment(struct dom_node_comment *comment::character_data);
+init ProcessingInstruction(struct dom_node_text *text::character_data);
+/* Named so the interface object exists (see dom.idl); libdom models a CDATA
+ * section as a text node, and this port never creates one. */
+init CDATASection(struct dom_node_text *text::text);
+
+init XMLDocument(struct dom_document *document);
+
+/* Attr derives from Node now (see dom.idl), so it needs an init that names
+ * the parent -- without one nsgenbind emits an empty private and no members
+ * at all, which is silent. */
+init Attr(struct dom_attr *attr::node);
+init CharacterData(struct dom_node_character_data *character_data::node);
+init DocumentFragment(struct dom_document *document::node);
+init DocumentType(struct dom_document *document::node);
+
+init PropertyNodeList(struct dom_nodelist *nodes);
+
+init HTMLAllCollection(struct dom_html_collection *coll);
+/* These two are the collections actually handed out (form.elements and
+ * select.options).  The generated init chains to HTMLCollection's, which
+ * stores and refs the pointer, so length/item/namedItem inherited from
+ * HTMLCollection work with no extra code here.  dom_html_options_collection
+ * embeds a dom_html_collection as its first member, so the base API drives
+ * both and the base ref/unref keep the one shared refcount.
+ */
+init HTMLFormControlsCollection(struct dom_html_collection *coll);
+init HTMLOptionsCollection(struct dom_html_collection *coll);
+
+prologue HTMLOptionsCollection()
+%{
+/* The <select> owning an HTMLOptionsCollection: up from its first option.
+ * A reference, or NULL for an empty collection. */
+static dom_node *nsk_options_select(struct dom_html_collection *coll)
+{
+	dom_node *opt = NULL, *n;
+
+	if (dom_html_collection_item(coll, 0, &opt) != DOM_NO_ERR ||
+	    opt == NULL) {
+		return NULL;
+	}
+	n = opt;
+	while (n != NULL) {
+		dom_node *up = NULL;
+		dom_string *name = NULL;
+
+		if (dom_node_get_node_name(n, &name) == DOM_NO_ERR &&
+		    name != NULL) {
+			bool is_select = dom_string_caseless_lwc_isequal(
+					name, corestring_lwc_select);
+
+			dom_string_unref(name);
+			if (is_select) {
+				return n;
+			}
+		}
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR) {
+			up = NULL;
+		}
+		dom_node_unref(n);
+		n = up;
+	}
+	return NULL;
+}
+%}
+init HTMLPropertiesCollection(struct dom_html_collection *coll);
+
+/* select.options is not just a view: the collection is specified to edit the
+ * select it came from.  dom_html_options_collection embeds the base
+ * collection, whose `ctx` field is NULL for a plain collection, so the select
+ * is recovered from the first option's ancestry -- the collection cannot be
+ * non-empty without its options being in the select. */
+
+/* Assigning options.length truncates, the same contract as select.length --
+ * the two spellings reach the same list.  add()/remove() are left to the
+ * polyfill, which routes them at the owning select. */
+setter HTMLOptionsCollection::length()
+%{
+	dom_node *sel;
+	uint32_t want, len = 0;
+
+	if (JS_ToUint32(ctx, &want, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	sel = nsk_options_select(priv->parent.coll);
+	if (sel == NULL) {
+		return JS_UNDEFINED;
+	}
+	if (dom_html_select_element_get_length((dom_html_select_element *)sel,
+					       &len) == DOM_NO_ERR) {
+		while (len > want) {
+			len--;
+			if (dom_html_select_element_remove(
+					(dom_html_select_element *)sel,
+					len) != DOM_NO_ERR) {
+				break;
+			}
+		}
+	}
+	dom_node_unref(sel);
+	return JS_UNDEFINED;
+%}
+
+/* add()/remove() edit the owning select, found the same way
+ * selectedIndex finds it below. */
+method HTMLOptionsCollection::add()
+%{
+	dom_node *opt, *sel, *spare = NULL;
+
+	opt = nsq_arg_node(ctx, argv[0], "HTMLOptionsCollection", "add", 1);
+	if (opt == NULL) {
+		return JS_EXCEPTION;
+	}
+	sel = nsk_options_select(priv->parent.coll);
+	if (sel == NULL) {
+		return JS_UNDEFINED;
+	}
+	if (dom_node_append_child(sel, opt, &spare) == DOM_NO_ERR &&
+	    spare != NULL) {
+		dom_node_unref(spare);
+	}
+	dom_node_unref(sel);
+	return JS_UNDEFINED;
+%}
+
+method HTMLOptionsCollection::remove()
+%{
+	dom_node *opt = NULL, *parent = NULL, *spare = NULL;
+	int32_t idx;
+	uint32_t len = 0;
+
+	if (JS_ToInt32(ctx, &idx, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (idx < 0 ||
+	    dom_html_collection_get_length(priv->parent.coll, &len) !=
+			DOM_NO_ERR || (uint32_t)idx >= len ||
+	    dom_html_collection_item(priv->parent.coll, (uint32_t)idx,
+				     &opt) != DOM_NO_ERR || opt == NULL) {
+		return JS_UNDEFINED;
+	}
+	if (dom_node_get_parent_node(opt, &parent) == DOM_NO_ERR &&
+	    parent != NULL) {
+		if (dom_node_remove_child(parent, opt, &spare) == DOM_NO_ERR &&
+		    spare != NULL) {
+			dom_node_unref(spare);
+		}
+		dom_node_unref(parent);
+	}
+	dom_node_unref(opt);
+	return JS_UNDEFINED;
+%}
+
+getter HTMLOptionsCollection::selectedIndex()
+%{
+	dom_node *opt = NULL, *n;
+	int32_t idx = -1;
+
+	if (dom_html_collection_item(priv->parent.coll, 0, &opt) !=
+			DOM_NO_ERR || opt == NULL) {
+		return JS_NewInt32(ctx, -1);
+	}
+
+	n = dom_node_ref(opt);
+	dom_node_unref(opt);
+	while (n != NULL) {
+		dom_node *up = NULL;
+		dom_string *name = NULL;
+
+		if (dom_node_get_node_name(n, &name) == DOM_NO_ERR &&
+		    name != NULL) {
+			bool is_select = dom_string_caseless_lwc_isequal(
+					name, corestring_lwc_select);
+
+			dom_string_unref(name);
+			if (is_select) {
+				dom_html_select_element_get_selected_index(
+					(dom_html_select_element *)n, &idx);
+				dom_node_unref(n);
+				n = NULL;
+				break;
+			}
+		}
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR)
+			up = NULL;
+		dom_node_unref(n);
+		n = up;
+	}
+
+	return JS_NewInt32(ctx, idx);
+%}
+
+setter HTMLOptionsCollection::selectedIndex()
+%{
+	dom_node *sel;
+	int32_t idx;
+
+	if (JS_ToInt32(ctx, &idx, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	sel = nsk_options_select(priv->parent.coll);
+	if (sel != NULL) {
+		dom_html_select_element_set_selected_index(
+			(dom_html_select_element *)sel, idx);
+		dom_node_unref(sel);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* Stuff to do with canvasses */
+
+#include "CanvasRenderingContext2D.bnd"
+#include "ImageData.bnd"
+#include "XMLHttpRequest.bnd"
+#include "WebSocket.bnd"
+
+/* CSS Object model */
+
+#include "CSS.bnd"
+#include "CSSRule.bnd"
+#include "CSSStyleRule.bnd"
+#include "CSSRuleKinds.bnd"
+#include "CSSStyleSheet.bnd"
+#include "CSSRuleList.bnd"
+#include "CSSStyleDeclaration.bnd"
+
+/* CSSOM View and Web Crypto.
+ *
+ * A .bnd is only read if it is included HERE -- the build's *.bnd wildcard is
+ * a dependency list, not an input list. A binding that is merely present in
+ * the directory is silently ignored, and nsgenbind still emits the interface
+ * from its IDL with every accessor an empty stub, so the object exists and
+ * every property on it reads undefined. */
+#include "Screen.bnd"
+#include "Crypto.bnd"
+#include "SubtleCrypto.bnd"
+
+/* returnValue is the legacy way to arm the leave-page prompt.  This port
+ * never shows one, but the value must round-trip: half the libraries that
+ * set it read it back to decide whether some other handler already armed
+ * the dialog. */
+getter BeforeUnloadEvent::returnValue()
+%{
+	if (!JS_IsString(priv->return_value)) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	return JS_DupValue(ctx, priv->return_value);
+%}
+
+setter BeforeUnloadEvent::returnValue()
+%{
+	JSValue s = JS_ToString(ctx, val);
+
+	if (JS_IsException(s)) {
+		return s;
+	}
+	JS_FreeValue(ctx, priv->return_value);
+	priv->return_value = s;
+	return JS_UNDEFINED;
+%}
+
+/* hasFeature() is specified to return true for everything now; the feature
+ * strings it used to arbitrate died with DOM 2. */
+method DOMImplementation::hasFeature()
+%{
+	return JS_NewBool(ctx, true);
+%}
+
+/* The legacy init* family.  Each sets what the modern constructor would
+ * have; the ones whose payload libdom does not model stash it on the
+ * wrapper, where the matching getter looks first.  createEvent+init+dispatch
+ * is how pre-constructor code -- and every CustomEvent polyfill -- builds
+ * events, so a stub here broke the dispatch idiom entirely. */
+method CustomEvent::initCustomEvent()
+%{
+	dom_string *type = NULL;
+
+	if (nsq_to_dom_string(ctx, argv[0], &type) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_event_init(priv->parent.evt, type, JS_ToBool(ctx, argv[1]) == 1,
+		       JS_ToBool(ctx, argv[2]) == 1);
+	dom_string_unref(type);
+	JS_FreeValue(ctx, priv->detail);
+	priv->detail = JS_DupValue(ctx, argv[3]);
+	return JS_UNDEFINED;
+%}
+
+getter CustomEvent::detail()
+%{
+	if (JS_IsUndefined(priv->detail)) {
+		return JS_NULL;
+	}
+	return JS_DupValue(ctx, priv->detail);
+%}
+
+method KeyboardEvent::initKeyboardEvent()
+%{
+	dom_string *type = NULL;
+
+	if (nsq_to_dom_string(ctx, argv[0], &type) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_event_init(priv->parent.parent.evt, type, JS_ToBool(ctx, argv[1]) == 1,
+		       JS_ToBool(ctx, argv[2]) == 1);
+	dom_string_unref(type);
+	return JS_UNDEFINED;
+%}
+
+method WheelEvent::initWheelEvent()
+%{
+	dom_string *type = NULL;
+
+	if (nsq_to_dom_string(ctx, argv[0], &type) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_event_init(priv->parent.parent.parent.evt, type, JS_ToBool(ctx, argv[1]) == 1,
+		       JS_ToBool(ctx, argv[2]) == 1);
+	dom_string_unref(type);
+	return JS_UNDEFINED;
+%}
+
+method CompositionEvent::initCompositionEvent()
+%{
+	dom_string *type = NULL;
+
+	if (nsq_to_dom_string(ctx, argv[0], &type) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_event_init(priv->parent.parent.evt, type, JS_ToBool(ctx, argv[1]) == 1,
+		       JS_ToBool(ctx, argv[2]) == 1);
+	dom_string_unref(type);
+	JS_FreeValue(ctx, priv->data);
+	priv->data = JS_DupValue(ctx, argv[4]);
+	return JS_UNDEFINED;
+%}
+
+getter CompositionEvent::data()
+%{
+	if (!JS_IsString(priv->data)) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	return JS_DupValue(ctx, priv->data);
+%}
+
+method FocusEvent::initFocusEvent()
+%{
+	dom_string *type = NULL;
+
+	if (nsq_to_dom_string(ctx, argv[0], &type) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_event_init(priv->parent.parent.evt, type, JS_ToBool(ctx, argv[1]) == 1,
+		       JS_ToBool(ctx, argv[2]) == 1);
+	dom_string_unref(type);
+	return JS_UNDEFINED;
+%}
+
+/* libdom's focus event does not model relatedTarget; null is also what a
+ * focus gained from nowhere (window activation) reports in real engines. */
+getter FocusEvent::relatedTarget()
+%{
+	return JS_NULL;
+%}
+
+/* The two URLs a hashchange carries.  Fired by this port's own navigation,
+ * which stashes them on the wrapper before dispatch; absent that, the
+ * current URL for both is the truthful degenerate answer. */
+getter HashChangeEvent::newURL()
+%{
+	JSValue g = JS_GetGlobalObject(ctx);
+	JSValue loc = JS_GetPropertyStr(ctx, g, "location");
+	JSValue href;
+
+	(void) priv;
+	href = JS_IsObject(loc) ? JS_GetPropertyStr(ctx, loc, "href") :
+				  JS_NewStringLen(ctx, "", 0);
+	JS_FreeValue(ctx, loc);
+	JS_FreeValue(ctx, g);
+	return href;
+%}
+
+getter HashChangeEvent::oldURL()
+%{
+	JSValue g = JS_GetGlobalObject(ctx);
+	JSValue loc = JS_GetPropertyStr(ctx, g, "location");
+	JSValue href;
+
+	(void) priv;
+	href = JS_IsObject(loc) ? JS_GetPropertyStr(ctx, loc, "href") :
+				  JS_NewStringLen(ctx, "", 0);
+	JS_FreeValue(ctx, loc);
+	JS_FreeValue(ctx, g);
+	return href;
+%}
+
+/* Hit regions were withdrawn with the rest of that canvas draft. */
+getter MouseEvent::region()
+%{
+	return JS_NULL;
+%}
+
+/* This port does not keep a bfcache, so no pageshow is ever a restore. */
+getter PageTransitionEvent::persisted()
+%{
+	return JS_NewBool(ctx, false);
+%}
+
+/* history.pushState stores its state via the polyfill, which also stashes
+ * it on the event it dispatches; a popstate from real navigation has none. */
+getter PopStateEvent::state()
+%{
+	(void) priv;
+	return JS_NULL;
+%}
+
+/* The view is the window the event happened in, and there is one window. */
+getter UIEvent::view()
+%{
+	(void) priv;
+	return JS_GetGlobalObject(ctx);
+%}
+
+/* XMLDocument.load() died with DOM 3 Load and Save; report failure rather
+ * than pretend a fetch happened. */
+method XMLDocument::load()
+%{
+	return JS_NewBool(ctx, false);
+%}
+
+/* datalist.options: the <option> descendants, which is what an autocomplete
+ * walks after input.list handed it the datalist. */
+getter HTMLDataListElement::options()
+%{
+	dom_nodelist *nodes = NULL;
+	dom_string *tag = NULL;
+	JSValue ret;
+
+	if (dom_string_create((const uint8_t *)"option", 6, &tag) != DOM_NO_ERR) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	if (dom_element_get_elements_by_tag_name((dom_element *)((node_private_t *)priv)->node, tag,
+			&nodes) != DOM_NO_ERR || nodes == NULL) {
+		dom_string_unref(tag);
+		return JS_UNDEFINED;
+	}
+	dom_string_unref(tag);
+	ret = nsq_node_list___new(ctx, nodes);
+	dom_nodelist_unref(nodes);
+	return ret;
+%}
+
+/* map.areas, the same shape. */
+getter HTMLMapElement::areas()
+%{
+	dom_nodelist *nodes = NULL;
+	dom_string *tag = NULL;
+	JSValue ret;
+
+	if (dom_string_create((const uint8_t *)"area", 4, &tag) != DOM_NO_ERR) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	if (dom_element_get_elements_by_tag_name((dom_element *)((node_private_t *)priv)->node, tag,
+			&nodes) != DOM_NO_ERR || nodes == NULL) {
+		dom_string_unref(tag);
+		return JS_UNDEFINED;
+	}
+	dom_string_unref(tag);
+	ret = nsq_node_list___new(ctx, nodes);
+	dom_nodelist_unref(nodes);
+	return ret;
+%}
+
+/* labels on the two gauge elements, via the shared walker. */
+getter HTMLMeterElement::labels()
+%{
+	return nsk_element_labels(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLProgressElement::labels()
+%{
+	return nsk_element_labels(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* td/th headers="" is a string reflection, not a collection, in DOM 1 --
+ * and the string is what screen-reader-adjacent tooling reads. */
+getter HTMLTableCellElement::headers()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "headers");
+%}
+
+/* <frame> (the frameset one).  This port gives framesets no nested browsing
+ * context, so there is no document or window behind the element; null is
+ * what a detached frame answers everywhere. */
+getter HTMLFrameElement::contentDocument()
+%{
+	return JS_NULL;
+%}
+
+getter HTMLFrameElement::contentWindow()
+%{
+	return JS_NULL;
+%}

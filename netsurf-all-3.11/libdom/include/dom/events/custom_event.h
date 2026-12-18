@@ -14,7 +14,15 @@
 
 typedef struct dom_custom_event dom_custom_event;
 
-dom_exception _dom_custom_event_get_detail(dom_custom_event *evt, 
+struct dom_event;
+
+/* Exact-class test, as for UI/mouse/keyboard events. Distinct from
+ * dom_event_is_custom(), whose flag is never set. */
+bool _dom_event_is_custom_event(struct dom_event *evt);
+#define dom_event_is_custom_event(e) \
+		_dom_event_is_custom_event((struct dom_event *) (e))
+
+dom_exception _dom_custom_event_get_detail(dom_custom_event *evt,
 		void **detail);
 #define dom_custom_event_get_detail(e, d) \
 		_dom_custom_event_get_detail((dom_custom_event *) (e),\

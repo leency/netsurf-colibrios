@@ -1,0 +1,251 @@
+/* Navigator binding for browser using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue Navigator()
+%{
+#include "utils/useragent.h"
+#include "content/fetchers/nsk_request.h"
+%}
+
+method Navigator::taintEnabled()
+%{
+	return JS_NewBool(ctx, false);
+%}
+
+getter Navigator::appCodeName()
+%{
+	return JS_NewString(ctx, "Mozilla");
+%}
+
+getter Navigator::appName()
+%{
+	return JS_NewString(ctx, "Netscape");
+%}
+
+getter Navigator::appVersion()
+%{
+	return JS_NewString(ctx, user_agent_app_version());
+%}
+
+/* These three are STRINGS in every browser -- "" where there is nothing to
+ * say -- and duk_push_string(NULL) pushes JS null, not "". A page that does
+ * `navigator.vendor.toLowerCase()` therefore threw instead of matching
+ * nothing: that is seznam.cz's platform saga (Ybe -> "cannot read property
+ * 'toLowerCase' of null"), which takes UPDATE_PLATFORM_INFO down with it.
+ *
+ * They come from useragent.c so they follow the `user_agent` option rather
+ * than being pinned to the Firefox spelling the port used to always send.
+ * Sniffing code reads these next to the UA header, and a "Chrome/131" user
+ * agent beside a Gecko vendor is not a browser that exists -- which is
+ * exactly the mismatch bot detection looks for. */
+getter Navigator::platform()
+%{
+	return JS_NewString(ctx, user_agent_platform());
+%}
+
+getter Navigator::product()
+%{
+	(void) priv;
+	return JS_NewString(ctx, "Gecko");
+%}
+
+getter Navigator::productSub()
+%{
+	return JS_NewString(ctx, user_agent_product_sub());
+%}
+
+getter Navigator::vendor()
+%{
+	return JS_NewString(ctx, user_agent_vendor());
+%}
+
+getter Navigator::vendorSub()
+%{
+	return JS_NewString(ctx, "");
+%}
+
+/* Cookies do work: document.cookie is wired to urldb at both ends and both
+ * ColibriOS fetchers emit a Cookie header. Reporting false here was simply
+ * inherited from the stock binding, and it is the exact flag that login and
+ * consent flows test before showing a "please enable cookies" wall. */
+getter Navigator::cookieEnabled()
+%{
+	return JS_NewBool(ctx, true);
+%}
+
+/* navigator.language / .languages, from the ColibriOS system language (fn
+ * 26.5) via the same mapping that fills Accept-Language, so a script and the
+ * request header cannot disagree about what language this browser wants.
+ *
+ * Undefined here is worse than wrong: the common idiom is
+ *     var lang = (navigator.language || 'en').slice(0, 2);
+ * and the slice on undefined throws, taking the rest of the script with it. */
+getter Navigator::language()
+%{
+	return JS_NewString(ctx, nsk_request_language());
+%}
+
+getter Navigator::languages()
+%{
+	JSValue arr = JS_NewArray(ctx);
+
+	(void) priv;
+	if (!JS_IsException(arr)) {
+		JS_SetPropertyUint32(ctx, arr, 0,
+				     JS_NewString(ctx, nsk_request_language()));
+	}
+	return arr;
+%}
+
+/* navigator.onLine. NetSurf has no offline mode -- there is no state in which
+ * this would be false -- but scripts gate their fetches on it, and undefined
+ * is falsy, so leaving it a stub meant they took the offline branch and never
+ * requested anything. */
+getter Navigator::onLine()
+%{
+	return JS_NewBool(ctx, true);
+%}
+
+/* indicate there is no plugin for java installed.
+ *
+ * A METHOD, not a getter: HTML has always spelled this `javaEnabled()`
+ * (NavigatorPlugins), and the IDL shipped here called it a readonly attribute,
+ * so `navigator.javaEnabled()` threw "TypeError: Object.javaEnabled is not a
+ * function" on the boolean it found instead. Apple's ac-analytics builds its
+ * environment string that way and the throw took the rest of its submit path
+ * with it -- `TIMERFAIL handle=25` on every tv.apple.com load. */
+method Navigator::javaEnabled()
+%{
+	return JS_NewBool(ctx, false);
+%}
+
+getter Navigator::userAgent()
+%{
+	return JS_NewString(ctx, user_agent_string());
+%}
+
+/* ---- plugins and mimeTypes -----------------------------------------------
+ *
+ * This browser has no plugins, and the honest answer is an empty list.  The
+ * point of answering at all is that the property has to EXIST: scripts read
+ * `navigator.plugins.length` constantly -- PDF-viewer detection, Flash-era
+ * fallbacks, and every bot-detection script on the web -- and an undefined
+ * `plugins` makes that a TypeError rather than a zero.  A thrown exception
+ * in a detection routine usually takes the rest of the page's bootstrap
+ * with it, which is a far worse outcome than "no plugins installed".
+ *
+ * They are array-like plain objects rather than real PluginArray bindings:
+ * with nothing to put in them, the only observable difference would be the
+ * constructor name.  item() and namedItem() are there because the callers
+ * that walk the list call them.
+ */
+prologue Navigator()
+%{
+static JSValue nsk_plugin_item(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	(void) ctx; (void) this_val; (void) argc; (void) argv;
+	return JS_NULL;
+}
+
+static JSValue nsk_plugin_refresh(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	(void) ctx; (void) this_val; (void) argc; (void) argv;
+	return JS_UNDEFINED;
+}
+
+/* An empty array-like: length 0, and the two lookups the DOM gives these. */
+static JSValue nsk_empty_plugin_list(JSContext *ctx, bool refresh, int klass)
+{
+	/* Bot-detection scripts do not stop at plugins.length: they brand-check
+	 * with {}.toString.call(navigator.plugins) and `instanceof PluginArray`,
+	 * and "[object Object]" from a bare object is itself the tell. */
+	JSValue proto = nsq_proto(ctx, klass);
+	JSValue o = JS_NewObjectProto(ctx, proto);
+
+	JS_FreeValue(ctx, proto);
+	if (JS_IsException(o)) {
+		return o;
+	}
+	JS_DefinePropertyValueStr(ctx, o, "length", JS_NewInt32(ctx, 0),
+				  JS_PROP_CONFIGURABLE);
+	JS_DefinePropertyValueStr(ctx, o, "item",
+		JS_NewCFunction(ctx, nsk_plugin_item, "item", 1),
+		JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+	JS_DefinePropertyValueStr(ctx, o, "namedItem",
+		JS_NewCFunction(ctx, nsk_plugin_item, "namedItem", 1),
+		JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+	if (refresh) {
+		JS_DefinePropertyValueStr(ctx, o, "refresh",
+			JS_NewCFunction(ctx, nsk_plugin_refresh, "refresh", 1),
+			JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+	}
+	return o;
+}
+%}
+
+getter Navigator::plugins()
+%{
+	(void) priv;
+	return nsk_empty_plugin_list(ctx, true, NSQ_CLASS_PLUGIN_ARRAY);
+%}
+
+getter Navigator::mimeTypes()
+%{
+	(void) priv;
+	return nsk_empty_plugin_list(ctx, false, NSQ_CLASS_MIME_TYPE_ARRAY);
+%}
+
+/* ---- the content and protocol handler registry ---------------------------
+ *
+ * registerProtocolHandler() is how a web mail client asks to own mailto:.
+ * There is no registry to put it in, so the registrations are accepted and
+ * dropped -- but the pair of "is it registered" queries must answer, and
+ * must answer "new": a script that reads undefined from
+ * isProtocolHandlerRegistered() and treats it as "already registered" stops
+ * offering the feature, while one told "new" simply offers a button that
+ * does nothing when pressed.
+ */
+method Navigator::registerProtocolHandler()
+%{
+	return JS_UNDEFINED;
+%}
+
+method Navigator::registerContentHandler()
+%{
+	return JS_UNDEFINED;
+%}
+
+method Navigator::unregisterProtocolHandler()
+%{
+	return JS_UNDEFINED;
+%}
+
+method Navigator::unregisterContentHandler()
+%{
+	return JS_UNDEFINED;
+%}
+
+method Navigator::isProtocolHandlerRegistered()
+%{
+	return JS_NewString(ctx, "new");
+%}
+
+method Navigator::isContentHandlerRegistered()
+%{
+	return JS_NewString(ctx, "new");
+%}
+
+/* A no-op in every engine that ever shipped it. */
+method Navigator::yieldForStorageUpdates()
+%{
+	return JS_UNDEFINED;
+%}

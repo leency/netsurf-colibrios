@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>output / progress / meter / template</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+table { border-collapse: collapse; }
+td { padding: 2px 10px 2px 0; border-bottom: 1px solid #ddd; }
+.ok  { color: #060; }
+.bad { color: #c00; font-weight: bold; }
+.row { margin: 4px 0; }
+.row b { display: inline-block; width: 12em; }
+</style>
+</head>
+<body>
+
+<h3>Rendering</h3>
+<div class="row"><b>progress 0/1</b><progress value="0" max="1"></progress></div>
+<div class="row"><b>progress 0.35</b><progress value="35" max="100"></progress></div>
+<div class="row"><b>progress 1/1</b><progress value="1"></progress>fallback text must not show</div>
+<div class="row"><b>progress indeterminate</b><progress></progress></div>
+<div class="row"><b>meter 0.2 (low)</b><meter value="0.2" low="0.3" high="0.7" optimum="0.9"></meter></div>
+<div class="row"><b>meter 0.5 (fair)</b><meter value="0.5" low="0.3" high="0.7" optimum="0.9"></meter></div>
+<div class="row"><b>meter 0.9 (good)</b><meter value="0.9" low="0.3" high="0.7" optimum="0.9"></meter></div>
+<div class="row"><b>meter, wide</b><meter value="60" min="0" max="100" style="width:20em;height:1.4em"></meter></div>
+
+<h3>&lt;template&gt;</h3>
+<template id="tpl"><li class="item">from the template</li></template>
+<p>Nothing from the template may appear above this line.</p>
+<ul id="dest"></ul>
+
+<h3>&lt;output&gt;</h3>
+<form oninput="sum.value = Number(a.value) + Number(b.value)">
+  <input type="number" id="a" name="a" value="3"> +
+  <input type="number" id="b" name="b" value="4"> =
+  <output name="sum" for="a b">7</output>
+</form>
+
+<h3>Results</h3>
+<table id="out"></table>
+
+<script>
+var rows = [];
+function put(name, got, want) {
+    var ok = (want === undefined) ? !!got : (String(got) === String(want));
+    rows.push('<tr><td>' + name + '</td><td class="' + (ok ? 'ok' : 'bad') +
+              '">' + (ok ? 'PASS' : 'FAIL') + '</td><td>' + got +
+              '</td><td>want ' + want + '</td></tr>');
+}
+
+/* --- interfaces --- */
+put('HTMLProgressElement exists', typeof HTMLProgressElement, 'function');
+put('HTMLMeterElement exists', typeof HTMLMeterElement, 'function');
+put('HTMLOutputElement exists', typeof HTMLOutputElement, 'function');
+put('HTMLTemplateElement exists', typeof HTMLTemplateElement, 'function');
+
+var pr = document.createElement('progress');
+var me = document.createElement('meter');
+var ou = document.createElement('output');
+var tp = document.createElement('template');
+
+put('progress instanceof', pr instanceof HTMLProgressElement, true);
+put('meter instanceof', me instanceof HTMLMeterElement, true);
+put('output instanceof', ou instanceof HTMLOutputElement, true);
+put('template instanceof', tp instanceof HTMLTemplateElement, true);
+
+/* --- progress --- */
+put('fresh progress .value', pr.value, 0);
+put('fresh progress .max', pr.max, 1);
+put('fresh progress .position (indeterminate)', pr.position, -1);
+pr.value = 0.25;
+put('after value=0.25, .value', pr.value, 0.25);
+put('after value=0.25, .position', pr.position, 0.25);
+pr.max = 4;
+pr.value = 3;
+put('max=4 value=3 -> position', pr.position, 0.75);
+pr.value = 99;
+put('value clamped to max', pr.value, 4);
+pr.max = 0;
+put('max<=0 falls back to 1', pr.max, 1);
+
+/* --- meter --- */
+put('fresh meter .value', me.value, 0);
+put('fresh meter .min', me.min, 0);
+put('fresh meter .max', me.max, 1);
+put('fresh meter .low', me.low, 0);
+put('fresh meter .high', me.high, 1);
+put('fresh meter .optimum', me.optimum, 0.5);
+me.min = 10; me.max = 20; me.value = 5;
+put('value clamped up to min', me.value, 10);
+me.value = 50;
+put('value clamped down to max', me.value, 20);
+me.value = 15;
+put('value in range', me.value, 15);
+
+/* --- output --- */
+put('output .type', ou.type, 'output');
+ou.value = 'hello';
+put('output .value round-trips', ou.value, 'hello');
+put('output value is its text', ou.textContent, 'hello');
+put('markup output starts at 7',
+    document.getElementsByTagName('output')[0].value, '7');
+
+/* --- template --- */
+var tpl = document.getElementById('tpl');
+put("'content' in template", 'content' in tpl, true);
+put('template.content is a fragment',
+    tpl.content && tpl.content.nodeType, 11);
+put('template.content has the li',
+    tpl.content && tpl.content.childNodes.length, 1);
+put('template element itself has no children', tpl.childNodes.length, 0);
+put('template content is not in the document',
+    document.querySelectorAll('.item').length, 0);
+
+var clone = tpl.content.cloneNode(true);
+document.getElementById('dest').appendChild(clone);
+put('after cloning into the page, .item is found',
+    document.querySelectorAll('.item').length, 1);
+put('cloning did not empty the template',
+    tpl.content.childNodes.length, 1);
+
+var t2 = document.createElement('template');
+t2.innerHTML = '<span class="dyn">x</span>';
+put('template.innerHTML fills content',
+    t2.content && t2.content.childNodes.length, 1);
+put('template.innerHTML reads back', t2.innerHTML,
+    '<span class="dyn">x</span>');
+put('template.innerHTML left the element empty', t2.childNodes.length, 0);
+
+document.getElementById('out').innerHTML = rows.join('');
+</script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>scroll-margin / scroll-padding: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+#spacer { height: 1500px; background: linear-gradient(#eee, #ccc); }
+#target { height: 40px; background: #8c8; scroll-margin-top: 50px;
+	  scroll-margin-block-end: 20px; }
+#tail { height: 1200px; }
+</style>
+</head>
+<body>
+
+<h1>CSS Scroll Snap 1: scroll-margin-* and scroll-padding-*</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+<div id="spacer"></div>
+<div id="target">target: scrollIntoView() must leave 50px above me</div>
+<div id="tail"></div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function supports(decl, want) {
+	check("CSS.supports(" + decl + ")", CSS.supports(decl),
+		want === undefined ? true : want);
+}
+
+window.onload = function () {
+	var props = ["scroll-margin", "scroll-margin-block",
+		"scroll-margin-block-end", "scroll-margin-block-start",
+		"scroll-margin-bottom", "scroll-margin-inline",
+		"scroll-margin-inline-start", "scroll-margin-inline-end",
+		"scroll-margin-left", "scroll-margin-right", "scroll-margin-top",
+		"scroll-padding", "scroll-padding-block",
+		"scroll-padding-block-end", "scroll-padding-block-start",
+		"scroll-padding-bottom", "scroll-padding-inline",
+		"scroll-padding-inline-end", "scroll-padding-inline-start",
+		"scroll-padding-left", "scroll-padding-right", "scroll-padding-top"];
+	var i, t, cs;
+
+	for (i = 0; i < props.length; i++)
+		supports(props[i] + ": " + (props[i].indexOf("padding") >= 0 ?
+			"auto" : "1px"));
+	supports("scroll-margin: 1px 2px 3px 4px");
+	supports("scroll-padding: 1px auto 5%");
+	supports("scroll-margin-top: 5%", false);
+	supports("scroll-padding-left: -1px", false);
+	supports("scroll-margin: 1px 2px 3px 4px 5px", false);
+
+	t = document.getElementById("target");
+	cs = getComputedStyle(t);
+	check("getComputedStyle scroll-margin-top", cs.scrollMarginTop, "50px");
+	check("getComputedStyle scroll-margin-bottom (logical)",
+		cs.scrollMarginBottom, "20px");
+	check("getComputedStyle scroll-padding-top initial",
+		cs.scrollPaddingTop, "auto");
+
+	t.scrollIntoView();
+	/* The box lands 50px below the top edge: its scroll-margin-top. */
+	check("scrollIntoView honours scroll-margin-top",
+		Math.round(t.getBoundingClientRect().top), 50);
+
+	t.scrollIntoView(false);
+	check("scrollIntoView(false) honours scroll-margin-bottom",
+		Math.round(window.innerHeight - t.getBoundingClientRect().bottom),
+		20);
+
+	window.scrollTo(0, 0);
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "scroll-margin / scroll-padding: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

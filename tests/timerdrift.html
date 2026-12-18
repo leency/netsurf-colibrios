@@ -1,0 +1,111 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- measures drift for 30s and only then writes its verdict -->
+<meta name="ns-sweep" content="slow:35000">
+<title>Timer drift</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+#verdict { font-weight: bold; padding: 6px; margin: 8px 0; }
+.ok { background: #cfc; }
+.bad { background: #fcc; }
+table { border-collapse: collapse; margin-top: 8px; }
+td, th { border: 1px solid #999; padding: 2px 8px; text-align: right; }
+th { background: #eee; }
+td.name { text-align: left; }
+.late { background: #fcc; }
+</style>
+</head>
+<body>
+<h1>Timer drift</h1>
+
+<p>Arms four timers during parse and four more from inside an XHR callback,
+and runs a 100&nbsp;ms heartbeat for 30&nbsp;s. Every row should be late by a
+few tens of milliseconds at most, and the heartbeat should record no gap
+larger than 300&nbsp;ms.</p>
+
+<p>What this catches: a clock that is corrected by <em>stepping</em> rather
+than slewing makes every timer whose window spans a step look seconds late,
+and freezes the heartbeat for exactly as long as the step. Before the fix in
+<code>frontends/kolibrios/kolibri_time.c</code> the step was &ge;&nbsp;2&nbsp;s
+and happened whenever the 1/100&nbsp;s tick counter had drifted that far behind
+the RTC.</p>
+
+<div id="verdict">running...</div>
+<div id="hb"></div>
+<table id="t">
+<tr><th class="name">timer</th><th>armed at</th><th>delay</th><th>late by</th></tr>
+</table>
+
+<script>
+var t0 = Date.now();
+var rows = 0, worst = 0, gaps = 0, worstGap = 0;
+
+function now() { return Date.now() - t0; }
+
+function row(name, at, delay, late) {
+  var tr = document.createElement('tr');
+  var cells = [name, at + 'ms', delay + 'ms', late + 'ms'];
+  for (var i = 0; i < cells.length; i++) {
+    var td = document.createElement('td');
+    if (i === 0) { td.className = 'name'; }
+    if (i === 3 && late > 300) { td.className = 'late'; }
+    td.appendChild(document.createTextNode(cells[i]));
+    tr.appendChild(td);
+  }
+  document.getElementById('t').appendChild(tr);
+  rows++;
+  if (late > worst) { worst = late; }
+}
+
+function arm(kind) {
+  [0, 300, 1000, 3000].forEach(function (d) {
+    var at = now();
+    setTimeout(function () {
+      row(kind + ' ' + d, at, d, now() - at - d);
+    }, d);
+  });
+}
+
+var hbLast = 0;
+setInterval(function () {
+  var t = now();
+  var d = t - hbLast;
+  if (hbLast !== 0 && d > 300) {
+    gaps++;
+    if (d > worstGap) { worstGap = d; }
+  }
+  hbLast = t;
+}, 100);
+
+arm('parse');
+
+window.addEventListener('load', function () {
+  var x = new XMLHttpRequest();
+  x.onload = function () { arm('xhr'); };
+  x.onerror = function () { arm('xhr(failed fetch)'); };
+  /* Same directory, so this works straight off the test image with no
+     network: any small file the browser can fetch will do. */
+  x.open('GET', 'timerdrift.html?probe=' + (+new Date()), true);
+  x.send(null);
+});
+
+setTimeout(function () {
+  var v = document.getElementById('verdict');
+  var bad = (rows < 8) || (worst > 300) || (gaps > 0);
+
+  while (v.firstChild) { v.removeChild(v.firstChild); }
+  document.getElementById('hb').appendChild(document.createTextNode(
+    'heartbeat: ' + gaps + ' gap(s) over 300ms, worst ' + worstGap + 'ms'));
+  v.className = bad ? 'bad' : 'ok';
+  v.appendChild(document.createTextNode(
+    bad ? ('FAIL - ' + rows + '/8 timers fired, worst late ' + worst +
+           'ms, ' + gaps + ' heartbeat gap(s)')
+        : ('PASS - 8/8 timers fired, worst late ' + worst +
+           'ms, no heartbeat gaps')));
+}, 30000);
+</script>
+</body>
+</html>

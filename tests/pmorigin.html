@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<title>postMessage sender origin during a load</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 14em; }
+#note { color: #444; max-width: 46em; }
+</style>
+<body>
+<h3>postMessage origin while the document is still loading</h3>
+<p id="note">Serve this over HTTP -- <code>python tools/testsrv.py 8000</code> on the
+host, then <code>http://10.0.2.2:8000/pmorigin.html</code> in the guest -- and
+reach it by NAVIGATING from another page, which is what a real load is. A
+fixture opened into a fresh window has no previous document, and it is the
+previous document that used to answer for this one.</p>
+<div id="out">running...</div>
+
+<script>
+/* What this pins down: while a page is being parsed, its window is still
+ * showing the page being replaced. Ask the WINDOW who is sending a message and
+ * you get the previous page's origin -- "null" for the usual start page -- so
+ * a script that posts to itself naming its own origin as the targetOrigin has
+ * the message dropped as a mismatch, by the very window that sent it. That is
+ * redhat.com's oidc-client handshake, and nothing anywhere reports it:
+ * postMessage returns no value and throws nothing.
+ *
+ * Every leg below is sent BEFORE load, which is the only interesting time.
+ * The same sends after load always worked. */
+var out = document.getElementById('out');
+var lines = [];
+var got = {};
+
+function log(t) {
+  lines.push(t);
+  out.textContent = lines.join('\n');
+}
+
+function check(name, cond) {
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+var here = location.origin;
+var opaque = (here === 'null' || here === '' || here === undefined);
+
+/* window.origin has to agree with location.origin from the first script that
+ * runs, not only once the document is on screen. */
+var parseOrigin = window.origin;
+log('window.origin during parse: ' + parseOrigin);
+log('location.origin          : ' + here);
+check('window.origin is this document\'s origin during the parse',
+      parseOrigin === here);
+
+window.addEventListener('message', function (e) {
+  if (!e.data || !e.data.leg) {
+    return;
+  }
+  got[e.data.leg] = e.origin;
+});
+
+function post(leg, targetOrigin) {
+  window.postMessage({ leg: leg }, targetOrigin);
+}
+
+/* 1. targetOrigin "*": no origin check at all, so this arrives even with the
+ *    sender misidentified. It is the control. */
+post('star', '*');
+
+/* 2. targetOrigin "/": shorthand for "my own origin". The sender's origin is
+ *    both sides of the comparison, so this survives being wrong -- which is
+ *    exactly why the bug could hide. */
+post('slash', '/');
+
+if (opaque) {
+  log('(opaque origin: serve over HTTP to exercise the explicit-origin legs)');
+} else {
+  /* 3. The real case: this document names its own origin. */
+  post('explicit', here);
+
+  /* 4. The same, written as a full URL, which is what pages actually pass. */
+  post('fullurl', location.href);
+}
+</script>
+
+<script type="module">
+/* A module script runs after the parse, later still than an inline one and
+ * with the window further out of date -- redhat's failing sends were all
+ * `mode=module`. Reaching the listener at all proves the module's sends are
+ * attributed to this document too. */
+var here = location.origin;
+
+window.postMessage({ leg: 'module-star' }, '*');
+if (here !== 'null' && here !== '') {
+  window.postMessage({ leg: 'module-explicit' }, here);
+}
+</script>
+
+<script>
+window.addEventListener('load', function () {
+  /* Give the queue a couple of turns: delivery is asynchronous by design, and
+   * the module legs are posted after this script's first pass. */
+  window.setTimeout(report, 500);
+});
+
+function arrived(leg) {
+  return Object.prototype.hasOwnProperty.call(got, leg);
+}
+
+function report() {
+  log('--- results ---');
+
+  check('inline send with targetOrigin "*" arrived', arrived('star'));
+  check('inline send with targetOrigin "/" arrived', arrived('slash'));
+  check('module send with targetOrigin "*" arrived', arrived('module-star'));
+
+  if (opaque) {
+    log('SKIP explicit-origin legs (this document has an opaque origin)');
+  } else {
+    check('inline send naming this origin arrived', arrived('explicit'));
+    check('inline send naming this full URL arrived', arrived('fullurl'));
+    check('module send naming this origin arrived',
+          arrived('module-explicit'));
+  }
+
+  /* The event's origin is the other half of the same answer: a page that
+   * checks e.origin before trusting a message rejects its own message if the
+   * sender was misidentified, even when delivery succeeded. */
+  var wrong = [];
+  for (var leg in got) {
+    if (got[leg] !== here) {
+      wrong.push(leg + '=' + got[leg]);
+    }
+  }
+  check('every delivered message carried origin ' + here,
+        wrong.length === 0);
+  if (wrong.length !== 0) {
+    log('  wrong: ' + wrong.join(', '));
+  }
+
+  check('window.origin unchanged now the document is current',
+        window.origin === here && parseOrigin === here);
+
+  log('--- done ---');
+}
+</script>
+</body>

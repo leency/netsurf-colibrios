@@ -1,0 +1,620 @@
+/* Node binding for browser using QuickJS and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class Node {
+	private dom_node *node;
+	private JSValue child_nodes;
+	prologue %{
+/* nodeValue / textContent on a Text or Comment is "replace data": it has
+ * to go through dom_characterdata_set_data(), which dispatches
+ * DOMCharacterDataModified. libdom's own setters swap the string silently,
+ * so the renderer never heard React's `textNode.nodeValue = "12.28"` and
+ * yandex.ru/internet kept showing 0. */
+static dom_exception nsk_node_set_value(dom_node *n, dom_string *v,
+		bool text)
+{
+	dom_node_type t;
+
+	if (dom_node_get_node_type(n, &t) == DOM_NO_ERR &&
+	    (t == DOM_TEXT_NODE || t == DOM_COMMENT_NODE ||
+	     t == DOM_CDATA_SECTION_NODE))
+		return dom_characterdata_set_data((dom_characterdata *) n, v);
+	return text ? dom_node_set_text_content(n, v) :
+		      dom_node_set_node_value(n, v);
+}
+%};
+};
+
+init Node(struct dom_node *node)
+%{
+	priv->node = node;
+	dom_node_ref(node);
+	priv->parent.is_node = true;
+%}
+
+fini Node()
+%{
+	/* child_nodes is freed by the generated code */
+	/* the libdom listeners go with the wrapper that owns the lists */
+	nsq_evtypes_detach(priv->parent.evtypes, priv->node);
+	dom_node_unref(priv->node);
+%}
+
+getter Node::nodeType()
+%{
+	dom_node_type ntype;
+
+	if (dom_node_get_node_type(priv->node, &ntype) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	return JS_NewUint32(ctx, ntype);
+%}
+
+getter Node::nodeName()
+%{
+	dom_string *str = NULL;
+
+	if (dom_node_get_node_name(priv->node, &str) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+getter Node::baseURI()
+%{
+	dom_string *base = NULL;
+
+	if (dom_node_get_base(priv->node, &base) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	return nsq_dom_string_take(ctx, base, false);
+%}
+
+/* node.isConnected -- is this node's root the document?
+ *
+ * The one-line way to ask "is this still in the page", and it was not even
+ * declared, so reading it was undefined rather than false.  Code that
+ * cleans up after a removed element (`if (!el.isConnected) observer
+ * .disconnect()`) therefore never cleaned up, and code that waits for one to
+ * be inserted waited forever.
+ *
+ * Walking to the root is the definition: a node is connected when its
+ * SHADOW-INCLUDING root is the document, and the shadow-including part is
+ * what the plain parent walk gets wrong here. A declarative shadow root is a
+ * `<template shadowrootmode>` whose children libdom keeps in a content
+ * fragment, and a fragment has no parent -- so every element inside every
+ * shadow tree on the page reported false, while the same element in a real
+ * browser (where the root is a ShadowRoot whose host is in the document)
+ * reports true.
+ *
+ * That is not an academic difference. PayPal's component library installs
+ *
+ *	window.getComputedStyle = function (e, n) {
+ *		return !e || !e.nodeType || e.nodeType !== Node.ELEMENT_NODE ||
+ *		       !e.isConnected ? {} : orig.call(this, e, n)
+ *	}
+ *
+ * as a defensive wrapper, so a false answer here hands the page a PLAIN
+ * OBJECT instead of a declaration -- and its own code then dies on
+ * `.getPropertyValue is not a function`, blaming a method we implement
+ * correctly. That is what stopped the country-selector list from scrolling
+ * to the region being picked: the click handler measures the sticky header
+ * through getComputedStyle and never reaches its scrollTo.
+ *
+ * Hopping from a shadow fragment to its host continues the walk exactly as
+ * the spec's shadow-including root does. An ORDINARY `<template>`'s content
+ * is deliberately left disconnected, which is also what browsers report --
+ * only a template carrying shadowrootmode/shadowroot is a shadow root. */
+getter Node::isConnected()
+%{
+	dom_node *cur = priv->node;
+	dom_node_type type = DOM_ELEMENT_NODE;
+	bool connected = false;
+
+	if (cur != NULL) {
+		dom_node_ref(cur);
+	}
+
+	while (cur != NULL) {
+		dom_node *parent = NULL;
+
+		if (dom_node_get_node_type(cur, &type) == DOM_NO_ERR &&
+		    type == DOM_DOCUMENT_NODE) {
+			connected = true;
+			dom_node_unref(cur);
+			break;
+		}
+
+		if (dom_node_get_parent_node(cur, &parent) != DOM_NO_ERR) {
+			parent = NULL;
+		}
+
+		/* No parent: this may be a shadow root's content fragment,
+		 * which libdom can map back to the <template> holding it. */
+		if (parent == NULL) {
+			dom_node *tmpl = NULL;
+
+			if (dom_html_template_get_element(cur, &tmpl) ==
+					DOM_NO_ERR && tmpl != NULL) {
+				dom_string *val = NULL;
+
+				if (dom_element_get_attribute(
+						(dom_element *) tmpl,
+						corestring_dom_shadowrootmode,
+						&val) == DOM_NO_ERR &&
+				    val != NULL) {
+					dom_string_unref(val);
+					parent = tmpl;
+				} else if (dom_element_get_attribute(
+						(dom_element *) tmpl,
+						corestring_dom_shadowroot,
+						&val) == DOM_NO_ERR &&
+					   val != NULL) {
+					dom_string_unref(val);
+					parent = tmpl;
+				} else {
+					dom_node_unref(tmpl);
+				}
+			}
+		}
+
+		dom_node_unref(cur);
+		cur = parent;
+	}
+
+	return JS_NewBool(ctx, connected);
+%}
+
+getter Node::ownerDocument()
+%{
+	dom_node *doc = NULL;
+
+	if (dom_node_get_owner_document(priv->node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, doc);
+%}
+
+getter Node::parentNode()
+%{
+	dom_node *pnode = NULL;
+
+	if (dom_node_get_parent_node(priv->node, &pnode) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, pnode);
+%}
+
+getter Node::parentElement()
+%{
+	dom_node *pnode = NULL;
+	dom_node_type ntype = DOM_NODE_TYPE_COUNT;
+
+	if (dom_node_get_parent_node(priv->node, &pnode) != DOM_NO_ERR ||
+	    pnode == NULL) {
+		return JS_NULL;
+	}
+	if (dom_node_get_node_type(pnode, &ntype) != DOM_NO_ERR ||
+	    ntype != DOM_ELEMENT_NODE) {
+		dom_node_unref(pnode);
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, pnode);
+%}
+
+method Node::hasChildNodes()
+%{
+	bool res = false;
+
+	dom_node_has_child_nodes(priv->node, &res);
+	return JS_NewBool(ctx, res);
+%}
+
+/* [SameObject]: one live NodeList per node, kept with it. */
+getter Node::childNodes()
+%{
+	dom_nodelist *nlist = NULL;
+	JSValue list;
+
+	if (JS_IsObject(priv->child_nodes)) {
+		return JS_DupValue(ctx, priv->child_nodes);
+	}
+	if (dom_node_get_child_nodes(priv->node, &nlist) != DOM_NO_ERR ||
+	    nlist == NULL) {
+		return JS_UNDEFINED;
+	}
+	list = nsq_node_list___new(ctx, nlist);
+	dom_nodelist_unref(nlist);
+	if (JS_IsException(list)) {
+		return list;
+	}
+	priv->child_nodes = JS_DupValue(ctx, list);
+	return list;
+%}
+
+getter Node::firstChild()
+%{
+	dom_node *n = NULL;
+
+	if (dom_node_get_first_child(priv->node, &n) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, n);
+%}
+
+getter Node::lastChild()
+%{
+	dom_node *n = NULL;
+
+	if (dom_node_get_last_child(priv->node, &n) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, n);
+%}
+
+getter Node::previousSibling()
+%{
+	dom_node *n = NULL;
+
+	if (dom_node_get_previous_sibling(priv->node, &n) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, n);
+%}
+
+getter Node::nextSibling()
+%{
+	dom_node *n = NULL;
+
+	if (dom_node_get_next_sibling(priv->node, &n) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_node_take(ctx, n);
+%}
+
+getter Node::nodeValue()
+%{
+	dom_string *content = NULL;
+
+	if (dom_node_get_node_value(priv->node, &content) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_dom_string_take(ctx, content, true);
+%}
+
+setter Node::nodeValue()
+%{
+	dom_string *content;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_null_empty(ctx, val, &content) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = nsk_node_set_value(priv->node, content, false);
+	dom_string_unref(content);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "nodeValue");
+	}
+	return JS_UNDEFINED;
+%}
+
+getter Node::textContent()
+%{
+	dom_string *content = NULL;
+	dom_node_type ntype;
+
+	if (dom_node_get_text_content(priv->node, &content) != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	if (content != NULL) {
+		return nsq_dom_string_take(ctx, content, false);
+	}
+	/* libdom answers NULL both for the nodes whose textContent really is
+	 * null (Document, DocumentType) and for an element that simply has no
+	 * text in it -- one holding nothing but a comment, or an empty one.
+	 * The spec makes the second case the empty string, and undefined is
+	 * worse than either: el.textContent.trim() throws where "" would not. */
+	if (dom_node_get_node_type(priv->node, &ntype) == DOM_NO_ERR &&
+	    (ntype == DOM_DOCUMENT_NODE || ntype == DOM_DOCUMENT_TYPE_NODE)) {
+		return JS_NULL;
+	}
+	return JS_NewStringLen(ctx, "", 0);
+%}
+
+setter Node::textContent()
+%{
+	dom_string *content;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_null_empty(ctx, val, &content) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = nsk_node_set_value(priv->node, content, true);
+	dom_string_unref(content);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "textContent");
+	}
+	return JS_UNDEFINED;
+%}
+
+method Node::normalize()
+%{
+	dom_node_normalize(priv->node);
+	return JS_UNDEFINED;
+%}
+
+method Node::cloneNode()
+%{
+	dom_node *clone = NULL;
+	dom_exception exc;
+	int deep = JS_ToBool(ctx, argv[0]);
+
+	if (deep < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_node_clone_node(priv->node, deep != 0, &clone);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "cloneNode");
+	}
+	/* custom elements in the copy are upgraded before it is handed back,
+	 * as with importNode() */
+	nsq_ce_created_tree(ctx, clone);
+	return nsq_node_take(ctx, clone);
+%}
+
+method Node::isEqualNode()
+%{
+	dom_node *other;
+	bool result = false;
+
+	if (JS_IsNull(argv[0]) || JS_IsUndefined(argv[0])) {
+		return JS_FALSE;
+	}
+	other = nsq_arg_node(ctx, argv[0], "Node", "isEqualNode", 1);
+	if (other == NULL) {
+		return JS_EXCEPTION;
+	}
+	dom_node_is_equal(priv->node, other, &result);
+	return JS_NewBool(ctx, result);
+%}
+
+/* isSameNode is identity, not equality -- the pre-DOM4 spelling of `a === b`.
+ * It stayed in the spec because a wrapper object is not guaranteed to be the
+ * same JS object twice, and old code compares nodes with it rather than ===. */
+method Node::isSameNode()
+%{
+	return JS_NewBool(ctx, nsq_to_node(argv[0]) == priv->node);
+%}
+
+method Node::compareDocumentPosition()
+%{
+	dom_node *other;
+	uint16_t ret = 0;
+	dom_exception exc;
+
+	other = nsq_arg_node(ctx, argv[0], "Node", "compareDocumentPosition",
+			     1);
+	if (other == NULL) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_node_compare_document_position(priv->node, other, &ret);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "compareDocumentPosition");
+	}
+	return JS_NewUint32(ctx, ret);
+%}
+
+method Node::contains()
+%{
+	/* Walk the parent chain rather than lean on
+	 * dom_node_compare_document_position(): that function was an
+	 * unimplemented stub returning DOM_NOT_SUPPORTED_ERR, which made this
+	 * method return `undefined` for every pair of distinct nodes. Every
+	 * "is this click inside my widget" check on the web runs through
+	 * contains(), so the practical effect was tippy/fomantic popups
+	 * (Gitea's clone panel among them) closing themselves on any click
+	 * inside their own content.
+	 *
+	 * Per spec, contains(null) is false and the walk is inclusive: a node
+	 * contains itself. */
+	dom_node *other = nsq_to_node(argv[0]);
+	dom_node *cur;
+	bool found = false;
+
+	if (other == NULL || priv->node == NULL) {
+		return JS_FALSE;
+	}
+	cur = (dom_node *) dom_node_ref(other);
+	while (cur != NULL) {
+		dom_node *parent = NULL;
+
+		if (cur == priv->node) {
+			found = true;
+			break;
+		}
+		if (dom_node_get_parent_node(cur, &parent) != DOM_NO_ERR) {
+			parent = NULL;
+		}
+		dom_node_unref(cur);
+		cur = parent;
+	}
+	if (cur != NULL) {
+		dom_node_unref(cur);
+	}
+	return JS_NewBool(ctx, found);
+%}
+
+method Node::lookupPrefix()
+%{
+	dom_string *ns, *pfx = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_nullable(ctx, argv[0], &ns) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (ns == NULL) {
+		return JS_NULL;
+	}
+	exc = dom_node_lookup_prefix(priv->node, ns, &pfx);
+	dom_string_unref(ns);
+	if (exc != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_dom_string_take(ctx, pfx, true);
+%}
+
+method Node::lookupNamespaceURI()
+%{
+	dom_string *ns = NULL, *pfx;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_nullable(ctx, argv[0], &pfx) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_node_lookup_namespace(priv->node, pfx, &ns);
+	if (pfx != NULL) {
+		dom_string_unref(pfx);
+	}
+	if (exc != DOM_NO_ERR) {
+		return JS_NULL;
+	}
+	return nsq_dom_string_take(ctx, ns, true);
+%}
+
+method Node::isDefaultNamespace()
+%{
+	dom_string *ns;
+	bool ret = false;
+
+	if (nsq_to_dom_string_nullable(ctx, argv[0], &ns) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_node_is_default_namespace(priv->node, ns, &ret);
+	if (ns != NULL) {
+		dom_string_unref(ns);
+	}
+	return JS_NewBool(ctx, ret);
+%}
+
+method Node::insertBefore()
+%{
+	dom_node *child, *before = NULL, *spare = NULL;
+	dom_exception err;
+
+	child = nsq_arg_node(ctx, argv[0], "Node", "insertBefore", 1);
+	if (child == NULL) {
+		return JS_EXCEPTION;
+	}
+	/* A null or absent refChild means "append", per the spec. */
+	if (!JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1])) {
+		before = nsq_arg_node(ctx, argv[1], "Node", "insertBefore", 2);
+		if (before == NULL) {
+			return JS_EXCEPTION;
+		}
+	}
+	/* reddit 2026-09-11: the child handed in here had been freed and
+	 * its block reused (vtable 0); name it while the JS stack is still
+	 * the caller's, not three frames down in the mutation dispatch */
+	if (child->vtable == NULL || !DOM_REFCNT_SANE(child->refcnt)) {
+		if (dom_refcnt_bogus_report != NULL)
+			dom_refcnt_bogus_report(child, priv->node,
+				"js_insertBefore_child(from=parent)");
+		return nsq_throw_dom(ctx, DOM_INVALID_STATE_ERR,
+				     "insertBefore");
+	}
+	err = dom_node_insert_before(priv->node, child, before, &spare);
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "insertBefore");
+	}
+	return nsq_node_take(ctx, spare);
+%}
+
+method Node::appendChild()
+%{
+	dom_node *child, *spare = NULL;
+	dom_exception err;
+
+	child = nsq_arg_node(ctx, argv[0], "Node", "appendChild", 1);
+	if (child == NULL) {
+		return JS_EXCEPTION;
+	}
+	/* same check as insertBefore (reddit, 2026-09-11) */
+	if (child->vtable == NULL || !DOM_REFCNT_SANE(child->refcnt)) {
+		if (dom_refcnt_bogus_report != NULL)
+			dom_refcnt_bogus_report(child, priv->node,
+				"js_appendChild_child(from=parent)");
+		return nsq_throw_dom(ctx, DOM_INVALID_STATE_ERR,
+				     "appendChild");
+	}
+	err = dom_node_append_child(priv->node, child, &spare);
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "appendChild");
+	}
+	return nsq_node_take(ctx, spare);
+%}
+
+method Node::replaceChild()
+%{
+	extern bool nsk_dom_replacing_same_tag;
+	dom_node *child, *old, *spare = NULL;
+	dom_string *nn = NULL, *on = NULL;
+	dom_exception err;
+
+	child = nsq_arg_node(ctx, argv[0], "Node", "replaceChild", 1);
+	if (child == NULL) {
+		return JS_EXCEPTION;
+	}
+	old = nsq_arg_node(ctx, argv[1], "Node", "replaceChild", 2);
+	if (old == NULL) {
+		return JS_EXCEPTION;
+	}
+	/* An element swapped for one of the same tag keeps every sibling's
+	 * index, count and of-type count: the insertion and removal it is
+	 * announced as may skip their positional escalation. */
+	nsk_dom_replacing_same_tag = false;
+	if (dom_node_get_node_name(child, &nn) == DOM_NO_ERR &&
+	    dom_node_get_node_name(old, &on) == DOM_NO_ERR &&
+	    nn != NULL && on != NULL && dom_string_isequal(nn, on)) {
+		dom_node_type t1, t2;
+
+		if (dom_node_get_node_type(child, &t1) == DOM_NO_ERR &&
+		    dom_node_get_node_type(old, &t2) == DOM_NO_ERR &&
+		    t1 == DOM_ELEMENT_NODE && t2 == DOM_ELEMENT_NODE)
+			nsk_dom_replacing_same_tag = true;
+	}
+	if (nn != NULL)
+		dom_string_unref(nn);
+	if (on != NULL)
+		dom_string_unref(on);
+
+	err = dom_node_replace_child(priv->node, child, old, &spare);
+	nsk_dom_replacing_same_tag = false;
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "replaceChild");
+	}
+	return nsq_node_take(ctx, spare);
+%}
+
+method Node::removeChild()
+%{
+	dom_node *child, *spare = NULL;
+	dom_exception err;
+
+	child = nsq_arg_node(ctx, argv[0], "Node", "removeChild", 1);
+	if (child == NULL) {
+		return JS_EXCEPTION;
+	}
+	err = dom_node_remove_child(priv->node, child, &spare);
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "removeChild");
+	}
+	return nsq_node_take(ctx, spare);
+%}

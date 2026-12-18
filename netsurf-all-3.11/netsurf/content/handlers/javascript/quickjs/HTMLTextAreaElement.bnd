@@ -1,0 +1,387 @@
+/* HTML text area element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLTextAreaElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+#include "javascript/quickjs/nsk_textsel.h"
+%}
+
+init HTMLTextAreaElement(struct dom_html_element *html_text_area_element::html_element);
+
+getter HTMLTextAreaElement::defaultValue();
+setter HTMLTextAreaElement::defaultValue();
+
+getter HTMLTextAreaElement::disabled();
+setter HTMLTextAreaElement::disabled();
+
+getter HTMLTextAreaElement::name();
+setter HTMLTextAreaElement::name();
+
+getter HTMLTextAreaElement::readOnly();
+setter HTMLTextAreaElement::readOnly();
+
+getter HTMLTextAreaElement::type();
+
+getter HTMLTextAreaElement::value();
+
+/* As generated, plus the widget sync -- see nsk_textsel_sync_widget(). */
+setter HTMLTextAreaElement::value()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_exception exc;
+	dom_string *str = NULL;
+
+	/* [LegacyNullToEmptyString] */
+	if (nsq_to_dom_string_null_empty(ctx, val, &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_html_text_area_element_set_value(
+		(struct dom_html_text_area_element *)node, str);
+	dom_string_unref(str);
+	if (exc == DOM_NO_ERR) {
+		nsk_textsel_sync_widget(node);
+	}
+	return JS_UNDEFINED;
+%}
+
+
+/* Owning <form> element (same rationale as HTMLInputElement::form). */
+/* The owner is a POSITION, not a stored pointer: the `form` content
+ * attribute names one by id, and failing that it is the nearest ancestor
+ * form. libdom's own `form` field is filled in only by the HTML parser, so a
+ * control that script created -- or CLONED, which is how every Lit component
+ * is stamped -- has none of its own; asking libdom returned the form of
+ * whatever the clone was made FROM. nsk_form_owner() is the spec's rule and
+ * is what the other form-associated elements already use. */
+getter HTMLTextAreaElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* textarea.select() -- see HTMLInputElement::select(); this is the half of the
+ * pair that the "copy to clipboard" fallback actually uses. */
+method HTMLTextAreaElement::select()
+%{
+	dom_string *value = NULL;
+
+	if (dom_html_text_area_element_get_value((struct dom_html_text_area_element *)((node_private_t *)priv)->node, &value) != DOM_NO_ERR ||
+	    value == NULL) {
+		return JS_UNDEFINED;
+	}
+	/* what execCommand('copy') takes while this selection stands */
+	nsq_set_clip_selection(ctx, dom_string_data(value),
+			       dom_string_byte_length(value));
+	dom_string_unref(value);
+	nsk_textsel_select_all(((node_private_t *)priv)->node);
+	return JS_UNDEFINED;
+%}
+/* ---- text selection -----------------------------------------------------
+ *
+ * The whole family lives in nsk_textsel.h, shared with HTMLInputElement,
+ * because the two interfaces define it identically and nsgenbind emits one
+ * translation unit per interface. */
+getter HTMLTextAreaElement::selectionStart()
+%{
+	return nsk_textsel_get(ctx, ((node_private_t *)priv)->node, false);
+%}
+
+setter HTMLTextAreaElement::selectionStart()
+%{
+	return nsk_textsel_set(ctx, ((node_private_t *)priv)->node, false, val);
+%}
+
+getter HTMLTextAreaElement::selectionEnd()
+%{
+	return nsk_textsel_get(ctx, ((node_private_t *)priv)->node, true);
+%}
+
+setter HTMLTextAreaElement::selectionEnd()
+%{
+	return nsk_textsel_set(ctx, ((node_private_t *)priv)->node, true, val);
+%}
+
+/* The widget has a selection anchor for shift-arrow editing but no
+ * script-visible direction, and "none" is the value the DOM gives a control
+ * whose direction was never set. */
+getter HTMLTextAreaElement::selectionDirection()
+%{
+	return JS_NewString(ctx, "none");
+%}
+
+setter HTMLTextAreaElement::selectionDirection()
+%{
+	return JS_UNDEFINED;
+%}
+
+method HTMLTextAreaElement::setSelectionRange()
+%{
+	return nsk_textsel_set_range(ctx, ((node_private_t *)priv)->node, argv);
+%}
+
+
+getter HTMLTextAreaElement::required()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "required");
+%}
+
+setter HTMLTextAreaElement::required()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "required", val);
+%}
+
+getter HTMLTextAreaElement::autofocus()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "autofocus");
+%}
+
+setter HTMLTextAreaElement::autofocus()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "autofocus", val);
+%}
+
+getter HTMLTextAreaElement::placeholder()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "placeholder");
+%}
+
+setter HTMLTextAreaElement::placeholder()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "placeholder", val);
+%}
+
+getter HTMLTextAreaElement::autocomplete()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete");
+%}
+
+setter HTMLTextAreaElement::autocomplete()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete", val);
+%}
+
+getter HTMLTextAreaElement::wrap()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "wrap");
+%}
+
+setter HTMLTextAreaElement::wrap()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "wrap", val);
+%}
+
+getter HTMLTextAreaElement::maxLength()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "maxlength", -1);
+%}
+
+setter HTMLTextAreaElement::maxLength()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "maxlength", val);
+%}
+
+getter HTMLTextAreaElement::minLength()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "minlength", -1);
+%}
+
+setter HTMLTextAreaElement::minLength()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "minlength", val);
+%}
+
+getter HTMLTextAreaElement::cols()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "cols", 20);
+%}
+
+setter HTMLTextAreaElement::cols()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "cols", val);
+%}
+
+getter HTMLTextAreaElement::rows()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "rows", 2);
+%}
+
+setter HTMLTextAreaElement::rows()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "rows", val);
+%}
+
+/* ---- constraint validation ----------------------------------------------
+ *
+ * Implemented once in nsk_forms.c and wired up on every control, because the
+ * IDL has always claimed all of this and nothing answered: `validity` read
+ * back as undefined while `'validity' in element` said true. */
+
+getter HTMLTextAreaElement::willValidate()
+%{
+	return JS_NewBool(ctx, nsk_will_validate(((node_private_t *)priv)->node));
+%}
+
+getter HTMLTextAreaElement::validity()
+%{
+	return nsk_push_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLTextAreaElement::validationMessage()
+%{
+	return nsk_push_validation_message(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLTextAreaElement::checkValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* reportValidity() differs only by showing the user the message; this front
+ * end has no validation bubble, so the two coincide. */
+method HTMLTextAreaElement::reportValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLTextAreaElement::setCustomValidity()
+%{
+	return nsk_set_custom_validity(ctx, ((node_private_t *)priv)->node, argv[0]);
+%}
+
+/* labels: see nsk_element_labels() in netsurf.bnd. */
+getter HTMLTextAreaElement::labels()
+%{
+	return nsk_element_labels(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLTextAreaElement::dirName()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_dirname);
+%}
+
+setter HTMLTextAreaElement::dirName()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_dirname, val);
+%}
+
+getter HTMLTextAreaElement::inputMode()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_inputmode);
+%}
+
+setter HTMLTextAreaElement::inputMode()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_inputmode, val);
+%}
+
+/* textLength is the value's length in characters -- the DOM's own shorthand
+ * for `value.length`, and used by character counters. */
+getter HTMLTextAreaElement::textLength()
+%{
+	dom_string *value = NULL;
+	uint32_t len = 0;
+
+	if (dom_html_text_area_element_get_value((struct dom_html_text_area_element *)((node_private_t *)priv)->node, &value) == DOM_NO_ERR &&
+	    value != NULL) {
+		len = dom_string_length(value);
+		dom_string_unref(value);
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+/* Same splice input.setRangeText does, over the textarea's value. */
+method HTMLTextAreaElement::setRangeText()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct dom_html_text_area_element *el =
+			(struct dom_html_text_area_element *)node;
+	dom_string *cur = NULL, *nv = NULL;
+	size_t rlen = 0, olen;
+	const char *rep, *old;
+	unsigned start, end;
+	char *buf;
+
+	if (argc > 2) {
+		uint32_t a, b;
+
+		if (JS_ToUint32(ctx, &a, argv[1]) < 0 ||
+		    JS_ToUint32(ctx, &b, argv[2]) < 0) {
+			return JS_EXCEPTION;
+		}
+		start = a;
+		end = b;
+	} else {
+		nsk_textsel_range(node, &start, &end);
+	}
+	rep = JS_ToCStringLen(ctx, &rlen, argv[0]);
+	if (rep == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (dom_html_text_area_element_get_value(el, &cur) != DOM_NO_ERR ||
+	    cur == NULL) {
+		JS_FreeCString(ctx, rep);
+		return JS_UNDEFINED;
+	}
+
+	old = dom_string_data(cur);
+	olen = dom_string_byte_length(cur);
+	if (start > olen)
+		start = (unsigned)olen;
+	if (end > olen)
+		end = (unsigned)olen;
+	if (end < start) {
+		unsigned t = start;
+
+		start = end;
+		end = t;
+	}
+
+	buf = malloc(olen - (end - start) + rlen + 1);
+	if (buf != NULL) {
+		size_t used = start;
+
+		memcpy(buf, old, start);
+		memcpy(buf + used, rep, rlen);
+		used += rlen;
+		memcpy(buf + used, old + end, olen - end);
+		used += olen - end;
+		if (dom_string_create((const uint8_t *)buf, used, &nv) ==
+				DOM_NO_ERR) {
+			dom_html_text_area_element_set_value(el, nv);
+			dom_string_unref(nv);
+		}
+		free(buf);
+	}
+	dom_string_unref(cur);
+	JS_FreeCString(ctx, rep);
+	return JS_UNDEFINED;
+%}

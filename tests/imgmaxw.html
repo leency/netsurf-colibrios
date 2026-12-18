@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>max-width caps a replaced element's intrinsic contribution</title>
+<!--
+  Reduced from about.gitlab.com's quote carousel, where the customer logo
+  (an image 572px wide under `max-width: 150px`) reported its natural width
+  as the min-content contribution of its flex item. The row is only ~500px
+  wide, so the author block beside it was squeezed to min-content: the name
+  broke over three lines and the job title over five.
+
+  The intrinsic-sizing pass never resolved the box's own min-width/max-width,
+  it passed INT_MIN/INT_MAX straight to layout_get_object_dimensions(), so a
+  replaced element always contributed its natural size no matter what the
+  cap said. The used width was correct all along -- only the measurement that
+  the flex/float algorithms build on was wrong, which is why the logo painted
+  at 150px while still starving everything around it.
+
+  Percentage caps are deliberately NOT resolved here: they scale with a
+  containing block the intrinsic pass does not have, so those rows stay at
+  the natural width by design and are printed, not asserted.
+
+  Expected values were measured in Chrome 141 on this exact markup.
+-->
+<style>
+html, body { margin: 0; font: 16px/22px sans-serif; }
+
+.row {
+	width: 400px;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	outline: 1px solid #888;
+	margin-bottom: 4px;
+}
+.info { display: flex; }
+.text { width: 220px; height: 40px; background: #cfc; }
+.logo img { max-width: 150px; }
+
+/* Control: the same row with no cap at all. */
+.row2 .logo img { max-width: none; }
+/* A percentage cap is unresolvable while measuring. */
+.row3 .logo img { max-width: 50%; }
+/* The cap belongs to the item, not to the picture inside it. */
+.row4 .logo img { max-width: none; }
+.row4 .logo { max-width: 150px; }
+/* A block-level replaced element takes the block measuring path. */
+.row5 .logo img { display: block; }
+
+/* Min-content probes: a float in a zero-width parent shrinks to fit, which
+ * with no space available IS the min-content size. */
+.squeeze { width: 0; }
+.squeeze .probe { float: left; clear: left; outline: 1px solid #39c; }
+.probe img { max-width: 150px; }
+.p2 img { max-width: none; }
+.p3 img { max-width: 50%; }
+.p4 img { display: block; }
+.p5 img { max-width: none; width: 90px; }
+
+#out { font: 13px/18px monospace; white-space: pre; }
+.fail { color: #c00; font-weight: bold; }
+</style>
+
+<div class="row" id="r1">
+	<div class="info"><div class="text"></div></div>
+	<div class="logo"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+</div>
+
+<div class="row row2" id="r2">
+	<div class="info"><div class="text"></div></div>
+	<div class="logo"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+</div>
+
+<div class="row row3" id="r3">
+	<div class="info"><div class="text"></div></div>
+	<div class="logo"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+</div>
+
+<div class="row row4" id="r4">
+	<div class="info"><div class="text"></div></div>
+	<div class="logo"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+</div>
+
+<div class="row row5" id="r5">
+	<div class="info"><div class="text"></div></div>
+	<div class="logo"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+</div>
+
+<div class="squeeze">
+	<div class="probe p1" id="p1"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+	<div class="probe p2" id="p2"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+	<div class="probe p3" id="p3"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+	<div class="probe p4" id="p4"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+	<div class="probe p5" id="p5"><img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='572'%20height='33'%3E%3Crect%20width='572'%20height='33'%20fill='%23c33'/%3E%3C/svg%3E" alt=""></div>
+</div>
+
+<div style="clear:both"></div>
+<div id="out"></div>
+<script>
+window.onload = function () {
+	var lines = [], fails = 0;
+
+	function check(what, got, want) {
+		var ok = got === want;
+		if (!ok) fails++;
+		lines.push((ok ? 'ok   ' : 'FAIL ') + what +
+			': ' + got + (ok ? '' : ' (want ' + want + ')'));
+	}
+
+	function id(x) { return document.getElementById(x); }
+	function logo(row) { return id(row).querySelector('.logo'); }
+	function info(row) { return id(row).querySelector('.info'); }
+
+	/* The cap is the item's whole contribution, so the text block beside
+	 * it keeps its declared width instead of being squeezed. */
+	check('r1 logo width (max-width:150 on a 572px image)',
+		logo('r1').offsetWidth, 150);
+	check('r1 info width (220px block, not squeezed)',
+		info('r1').offsetWidth, 220);
+
+	/* Control: uncapped, the image really does starve its sibling. */
+	check('r2 logo width (no cap)', logo('r2').offsetWidth, 572);
+
+	check('r4 logo width (cap on the item, not the image)',
+		logo('r4').offsetWidth, 150);
+	check('r4 info width', info('r4').offsetWidth, 220);
+
+	check('r5 logo width (block-level replaced, max-width:150)',
+		logo('r5').offsetWidth, 150);
+	check('r5 info width', info('r5').offsetWidth, 220);
+
+	/* Min-content of a block holding the image. */
+	check('p1 min-content (max-width:150)', id('p1').offsetWidth, 150);
+	check('p2 min-content (no cap)', id('p2').offsetWidth, 572);
+	check('p4 min-content (display:block, max-width:150)',
+		id('p4').offsetWidth, 150);
+	check('p5 min-content (width:90, no cap)', id('p5').offsetWidth, 90);
+
+	/* Percentage caps resolve against a containing block the intrinsic
+	 * pass does not have; printed for information only. */
+	lines.push('     r3 logo width (max-width:50%): ' +
+		logo('r3').offsetWidth);
+	lines.push('     p3 min-content (max-width:50%): ' +
+		id('p3').offsetWidth);
+
+	lines.push('');
+	lines.push(fails ? fails + ' FAILED' : 'all passed');
+	var out = document.getElementById('out');
+	out.textContent = lines.join('\n');
+	if (fails) out.className = 'fail';
+};
+</script>

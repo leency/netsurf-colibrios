@@ -63,6 +63,12 @@ bool dirlist_generate_top(char *buffer, int buffer_length)
 	int error = snprintf(buffer, buffer_length,
 		"<html>\n"
 		"<head>\n"
+		/* The leaf names are raw filesystem bytes; readdir() asks the
+		 * kernel for UTF-8 (KSYS_FILE_UTF8). The fetcher says so in
+		 * Content-Type as well; the meta keeps the page right if it is
+		 * ever read back without the header (saved to disk, or served
+		 * by something else). */
+		"<meta charset=\"utf-8\">\n"
 		"<link rel=\"stylesheet\" title=\"Standard\" "
 			"type=\"text/css\" href=\"resource:internal.css\">\n"
 		"<style>\n");

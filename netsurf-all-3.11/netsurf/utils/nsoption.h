@@ -65,6 +65,8 @@
 #include "beos/options.h"
 #elif defined(nsamiga)
 #include "amiga/options.h"
+#elif defined(nskolibrios)
+#include "kolibrios/options.h"
 #elif defined(nsframebuffer)
 #include "framebuffer/options.h"
 #elif defined(nsatari)
@@ -138,6 +140,8 @@ enum nsoption_e {
 #include "beos/options.h"
 #elif defined(nsamiga)
 #include "amiga/options.h"
+#elif defined(nskolibrios)
+#include "kolibrios/options.h"
 #elif defined(nsframebuffer)
 #include "framebuffer/options.h"
 #elif defined(nsatari)
@@ -218,6 +222,55 @@ nserror nsoption_read(const char *path, struct nsoption_s *opts);
  * @return The error status
  */
 nserror nsoption_write(const char *path, struct nsoption_s *opts, struct nsoption_s *defs);
+
+
+/**
+ * Update an existing options file in place, keeping everything around the
+ * values.
+ *
+ * nsoption_write() rewrites the file as a bare list of the options that
+ * differ from their defaults, which is fine for a machine-managed Choices
+ * file and destructive for one a person maintains: the ColibriOS port's
+ * res/settings.cfg is mostly comments explaining each key, and those
+ * comments are the only documentation of what the knobs do. This rewrites
+ * just the value of each `key:value` line and leaves every comment, blank
+ * line, section banner and line ending exactly as it found them.
+ *
+ * A key commented out in the file is left commented while its option still
+ * holds the compiled-in default -- the line is documentation for a setting
+ * nobody has chosen. Once the value differs from the default the line is
+ * written out uncommented, i.e. activated.
+ *
+ * Keys the file does not mention are not appended: the file is a curated
+ * list of the settings this port exposes, not a dump of the option table.
+ *
+ * @param path The file to update. It must already exist.
+ * @param opts The options table to take values from, or NULL for the global.
+ * @param defs The defaults table to compare against, or NULL for the global.
+ * @param only Update only this key, leaving every other line alone; NULL to
+ *             write the whole table back. A caller persisting one deliberate
+ *             choice (a toolbar toggle, say) wants the single key: writing
+ *             everything would also commit whatever scratch toggles the
+ *             session happens to be holding.
+ * @return NSERROR_OK, NSERROR_NOT_FOUND if there is no such file, or
+ *         NSERROR_SAVE_FAILED if it could not be written back.
+ */
+nserror nsoption_update(const char *path, struct nsoption_s *opts, struct nsoption_s *defs, const char *only);
+
+
+/**
+ * Set an option from its string spelling, as an options file writes it.
+ *
+ * The same conversion nsoption_read() applies to a `key:value` line, exposed
+ * so a caller holding a value that came from outside (a form field, an
+ * argument) does not have to re-implement the per-type parsing.
+ *
+ * @param opts The options table to set in, or NULL for the global table.
+ * @param option_idx The option to set.
+ * @param value The value in options-file syntax.
+ * @return NSERROR_OK or NSERROR_BAD_PARAMETER.
+ */
+nserror nsoption_set_str(struct nsoption_s *opts, enum nsoption_e option_idx, const char *value);
 
 
 /**
@@ -304,6 +357,20 @@ int nsoption_snoptionf(char *string, size_t size, enum nsoption_e option, const 
  * @note option type is unchecked so care must be taken in caller.
  */
 #define nsoption_colour(OPTION) (nsoptions[NSOPTION_##OPTION].value.c)
+
+
+/**
+ * Get a boolean option that fast mode forces off.
+ *
+ * Fast mode (see the fast_mode comment in desktop/options.h) is an override
+ * laid over the option table rather than a preset written into it: the user's
+ * own value stays exactly as they set it and comes back the moment the mode is
+ * turned off. The price of that is that every read site of an option in the
+ * bundle must come through here -- one left as a plain nsoption_bool() is an
+ * option the mode silently fails to cover.
+ */
+#define nsoption_fast_off(OPTION) \
+	(nsoption_bool(fast_mode) ? false : nsoption_bool(OPTION))
 
 
 /** set a boolean option in the default table */

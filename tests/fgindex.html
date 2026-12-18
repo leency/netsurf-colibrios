@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- an index of the flex/grid cards, not a test of its own -->
+<meta name="ns-sweep" content="visual">
+<title>flex + grid conformance fixtures</title>
+<link rel="stylesheet" href="fgcheck.css">
+<style>
+ul { margin: 4px 0 12px 20px; padding: 0; }
+li { margin: 2px 0; }
+code { background: #f2f2f2; padding: 0 3px; }
+p { max-width: 60em; }
+</style>
+</head>
+<body>
+<h1>flex + grid conformance fixtures</h1>
+
+<p>Four pages of small cards. Each card is one property or one value, drawn
+with fixed 240px containers and 40x20 blocks so the geometry is exact, and
+each carries a <b>PASS</b>/<b>FAIL</b> badge written by the shared harness in
+<code>fgcheck.js</code>. A failing card also turns its outline red, so a
+single screenshot of a page is the whole verdict; the banner at the top gives
+the count and the log at the bottom lists every failed check with got/want.</p>
+
+<ul>
+<li><a href="flex1.html">flex1.html</a> &mdash; display, flex-direction,
+	flex-flow, flex-wrap, justify-content, align-items, align-content,
+	gap/row-gap/column-gap (30 cards)</li>
+<li><a href="flex2.html">flex2.html</a> &mdash; order, flex-grow, flex-shrink,
+	flex-basis (auto/0/px/%/content), the <code>flex</code> shorthand,
+	align-self, auto margins, the automatic minimum size, nesting
+	(27 cards)</li>
+<li><a href="grid1.html">grid1.html</a> &mdash; track lists (px/fr/%/auto,
+	repeat, minmax, min-content, max-content, auto-fill, auto-fit), rows,
+	implicit tracks, auto-flow incl. dense, line placement, spans, negative
+	lines, named areas, named lines, the <code>grid-template</code> and
+	<code>grid</code> shorthands (25 cards)</li>
+<li><a href="grid2.html">grid2.html</a> &mdash; gaps (incl. percentage),
+	justify/align/place-items, justify/align/place-content,
+	justify/align/place-self, auto margins, order, nesting, spans with
+	alignment (35 cards)</li>
+</ul>
+
+<p><b>With JS off</b> the pages are still the point: every card is a labelled
+picture of what the property should do, and the <code>.desc</code> line under
+the title states the expected numbers. <b>With JS on</b> the harness measures
+in <code>window.onload</code> and turns that into a count.</p>
+
+<p>Expected values are Chrome's: all four report <code>ALL PASS</code> there
+(84 + 57 + 85 + 79 = 305 checks over 117 cards), so any FAIL in NetSurf is a
+NetSurf bug, not a wrong expectation.</p>
+
+<p>Serve them over HTTP (a <code>file://</code> load runs no JS in NetSurf):
+<code>python -m http.server 8000</code> in <code>tests/</code>, then open
+<code>http://10.0.2.2:8000/fgindex.html</code> in the guest.</p>
+</body>
+</html>

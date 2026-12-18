@@ -57,6 +57,7 @@
 #expected
 | *
 |  background-image: url('foo.png')
+|  background-layers: none
 |  color: inherit
 #reset
 

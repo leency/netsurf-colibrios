@@ -1,0 +1,142 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>css counters</title>
+<style>
+body{margin:12px;font:15px sans-serif;background:#fff;color:#111}
+h2{font-size:15px;margin:18px 0 6px}
+.case{border-bottom:1px solid #ddd;padding:4px 0}
+/* Both sides are inline-blocks in the same font, so the generated text and
+   the literal it should equal have the same width when -- and only when --
+   they are the same string. That is the automatable half of the check; the
+   rendering itself is the other half. */
+.gen,.ref{display:inline-block;font:15px monospace;padding:0;margin:0}
+.ref{color:#888}
+.lbl{display:inline-block;width:250px;color:#444;font-size:13px}
+
+/* 1. the lahuel.neocities.org "Correrlo" idiom: the number lives entirely in
+      a ::before, and the grid gives it its own 56px column. With no generated
+      box the text div fell into that column and wrapped one word per line. */
+ol.steps{list-style:none;counter-reset:s;margin:0;padding:0}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:56px 1fr;
+	gap:0 16px;padding:6px 0}
+ol.steps li::before{content:counter(s,decimal-leading-zero);
+	font:15px monospace;color:#0a7}
+
+/* 2. counter styles */
+.c2{counter-reset:a 0}
+.c2 .gen{counter-increment:a}
+.c2 .gen::before{content:counter(a,decimal-leading-zero)}
+.c3{counter-reset:b 3}
+.c3 .gen::before{content:counter(b,upper-roman)}
+.c4{counter-reset:c 0}
+.c4 .gen::before{content:"[" counter(c) "]"}
+
+/* 3. nesting and counters() */
+.outer{counter-reset:n 0}
+.outer .lvl{counter-increment:n}
+.outer .lvl .lvl{counter-reset:n 0}
+.probe::before{content:counters(n,".")}
+
+/* 4. no counter-reset anywhere: an implicit reset on the root */
+.c5 .gen{counter-increment:never_reset}
+.c5 .gen::before{content:counter(never_reset)}
+
+/* 5. ::after */
+.c6{counter-reset:d 41}
+.c6 .gen{counter-increment:d}
+.c6 .gen::after{content:counter(d)}
+</style></head><body>
+
+<h2>1. grid steps (the fgraph case)</h2>
+<ol class="steps" id="steps">
+  <li><div class="txt">Conseguí KolibriOS. Bajá la ISO nightly de kolibrios.org y bootéala en QEMU, VirtualBox o hardware real.</div></li>
+  <li><div class="txt">Copiá los archivos. Por imagen de disquete, FTP, o carpeta compartida de la VM.</div></li>
+  <li><div class="txt">O compilalo desde el propio sistema.</div></li>
+</ol>
+
+<h2>2. counter styles</h2>
+<div class="case c2"><span class="lbl">counter(a,decimal-leading-zero) x3</span
+  ><span class="gen"></span><span class="gen"></span><span class="gen"></span
+  ><span class="ref">010203</span></div>
+<div class="case c3"><span class="lbl">counter(b,upper-roman), b=3</span
+  ><span class="gen"></span><span class="ref">III</span></div>
+<div class="case c4"><span class="lbl">"[" counter(c) "]", c=0</span
+  ><span class="gen"></span><span class="ref">[0]</span></div>
+
+<h2>3. nesting</h2>
+<div class="case outer">
+  <div class="lvl">
+    <div class="lvl">
+      <div class="lvl">
+        <span class="lbl">counters(n,".") three deep</span
+        ><span class="gen probe"></span><span class="ref">1.1.1</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2>4. increment with no reset</h2>
+<div class="case c5"><span class="lbl">counter(never_reset) x2</span
+  ><span class="gen"></span><span class="gen"></span
+  ><span class="ref">12</span></div>
+
+<h2>5. ::after</h2>
+<div class="case c6"><span class="lbl">::after counter(d), d starts at 41</span
+  ><span class="gen"></span><span class="ref">42</span></div>
+
+<h2>results</h2>
+<pre id="out">JS is off (toolbar "JS" button) -- compare each grey reference against the
+text to its left by eye, and check the steps above have their 01/02/03.</pre>
+
+<script>
+/* NetSurf defers layout, so everything is measured from onload; a zero width
+   here means "not laid out yet", not "empty", and is reported as a failure
+   rather than silently passing. */
+window.onload = function () {
+	var out = [], fails = 0;
+
+	function report(name, ok, detail) {
+		if (!ok) fails++;
+		var line = (ok ? "ok   " : "FAIL ") + name +
+			(detail ? "   " + detail : "");
+		out.push(line);
+		console.log("CNTR " + line);
+	}
+
+	/* Each case: the generated run(s) side by side against the literal. */
+	var cases = document.querySelectorAll(".case");
+	for (var i = 0; i < cases.length; i++) {
+		var gens = cases[i].querySelectorAll(".gen");
+		var ref = cases[i].querySelector(".ref");
+		var label = cases[i].querySelector(".lbl");
+		var w = 0;
+
+		if (!ref || gens.length === 0) continue;
+
+		for (var j = 0; j < gens.length; j++) w += gens[j].offsetWidth;
+
+		/* Compared with a small tolerance: NetSurf rounds every box to
+		   whole pixels and Chrome rounds each inline-block separately,
+		   so a case built from three runs can differ from the single
+		   reference string by a pixel or two while being the same
+		   text. Anything missing or misformatted is far bigger. */
+		report(label ? label.textContent : ("case " + i),
+			w > 0 && Math.abs(w - ref.offsetWidth) <= 3,
+			"generated " + w + "px, reference " + ref.offsetWidth + "px");
+	}
+
+	/* The bug itself was placement, not text: with no ::before box the text
+	   div was auto-placed into the 56px number column and wrapped one word
+	   per line. Its column should be the wide one.
+
+	   Needs a real viewport: a zero-width one (a headless preview pane)
+	   collapses the 1fr column and this reports a false failure. */
+	var txt = document.getElementById("steps").querySelector(".txt");
+	report("steps text is in the 1fr column", txt.offsetWidth > 200,
+		"text column " + txt.offsetWidth + "px");
+
+	out.push("");
+	out.push(fails === 0 ? "PASS" : ("FAIL (" + fails + ")"));
+	document.getElementById("out").textContent = out.join("\n");
+	console.log("CNTR " + (fails === 0 ? "PASS" : "FAIL " + fails));
+};
+</script>
+</body></html>

@@ -1,0 +1,1580 @@
+/* HTML element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLElement()
+%{
+#include <strings.h>
+
+#include <utils/corestrings.h>
+#include <nsutils/time.h>
+#include "netsurf/browser_window.h"
+#include "html/box.h"
+#include "html/box_construct.h"
+#include "html/box_manipulate.h"
+#include "html/box_inspect.h"
+#include "html/private.h"
+#include "html/html.h"
+#include "html/dom_event.h"
+#include "html/interaction.h"
+/* scrollbar_get_offset/scrollbar_set for an element's own scrollbox, and the
+ * rendered-text walk innerText reports. */
+#include "desktop/scrollbar.h"
+#include "desktop/save_text.h"
+/* download_set_suggested_filename() for <a download="..."> */
+#include "desktop/download.h"
+/* CSSOM-view box metrics, shared with the Element binding: the same box
+ * arithmetic answers gBCR() on an Element and offsetWidth here. */
+#include "javascript/quickjs/nsk_boxmetrics.h"
+
+
+/* ColibriOS: the spec's "click in progress" flag, which is what stops
+ * element.click() from recursing forever.
+ *
+ * HTMLElement.click() fires a real, bubbling click, so a click handler that
+ * calls click() on an element inside its own subtree re-enters itself. The
+ * HTML standard's very first step in click() is "if this element's click in
+ * progress flag is set, then return", and without it bing.com's homepage spins
+ * on its own search box: ~250 ms per round, forever, which is why a keystroke
+ * took twenty seconds to land -- the key event was queued behind the loop.
+ *
+ * A stack rather than a per-node flag because click() is synchronous, so
+ * in-progress elements are exactly the ones on the C stack. Nesting clicks on
+ * *different* elements is legal and stays legal; only the same element twice
+ * is refused. The depth cap is a second backstop: a cycle through several
+ * elements (a clicks b, b clicks a) has no single repeated element to catch. */
+#define NSK_CLICK_DEPTH_MAX 16
+static dom_node *nsk_click_in_progress[NSK_CLICK_DEPTH_MAX];
+static unsigned nsk_click_depth;
+
+static bool nsk_click_begin(dom_node *node)
+{
+	unsigned i;
+
+	if (nsk_click_depth >= NSK_CLICK_DEPTH_MAX) {
+		return false;
+	}
+
+	for (i = 0; i < nsk_click_depth; i++) {
+		if (nsk_click_in_progress[i] == node) {
+			return false;
+		}
+	}
+
+	nsk_click_in_progress[nsk_click_depth++] = node;
+
+	return true;
+}
+
+static void nsk_click_end(void)
+{
+	if (nsk_click_depth > 0) {
+		nsk_click_depth--;
+	}
+}
+
+/* ColibriOS: cap a synthetic click STORM -- the same loop as above once it has
+ * escaped through a task boundary, where the in-progress flag cannot see it.
+ *
+ * bing.com's search box is the case. Its wrapper re-clicks the box from its own
+ * click handler, one hop per timer:
+ *
+ *     onClick: function () { var e = _ge("sb_form_q");
+ *         e && (C(!1), setTimeout(function () {
+ *                 e.click(); C(!0); e.focus(); }, 0)); }
+ *
+ * The synthetic click bubbles back to the wrapper, which arms the next timer,
+ * forever. This is NOT a bug in our dispatch: the same page in Chrome loops
+ * identically (measured with tests/clickloop.html -- 41 wrapper entries from
+ * one click, capped only because the fixture counts). Real browsers survive it
+ * because bing's AutoSuggest module binds stopPropagation on the box during
+ * init(), so the wrapper never sees the synthetic click -- and because a round
+ * costs them under a millisecond. Here a round is a 300-900ms preact diff, so
+ * one click on the search box means minutes at 100% CPU and a page that cannot
+ * be typed into. Whenever AutoSuggest fails to load -- for any reason, on any
+ * page with this shape -- the browser is simply lost.
+ *
+ * So: a page may synthesise clicks freely, but not unboundedly at one element
+ * with nothing else happening. The budget is per element, and it refills on
+ * either of the two things a runaway chain never manages:
+ *
+ *   - any real key or mouse event (nsk_user_input_seq) -- the reader is
+ *     demonstrably driving, so whatever the page does next is on their behalf;
+ *   - a quiet second with no synthetic click at this element -- a chain that
+ *     re-arms itself from its own handler is back within one timer hop, so it
+ *     never sees the quiet, while every legitimate periodic use does.
+ *
+ * The quiet rule is what keeps the honest cases out of it: a carousel that
+ * advances by clicking its own "next" every few seconds, a poller, a retry.
+ * The count alone would eventually catch those too, having waited minutes for
+ * a reader who is simply reading.
+ *
+ * Once refused, the chain is dead rather than throttled: click() fires no
+ * event, so the wrapper handler never runs, so no further timer is armed.
+ * Nothing restarts it, which is why the cap can be low. At bing's ~400ms per
+ * round, 20 bounds the damage of one stray click at about eight seconds --
+ * and, since the scheduler now yields every 50ms, eight seconds during which
+ * the page is still typeable. */
+#define NSK_CLICK_STORM_MAX 20
+#define NSK_CLICK_STORM_QUIET_MS 1000
+static dom_node *nsk_click_storm_node;
+static unsigned nsk_click_storm_count;
+static unsigned nsk_click_storm_seq;
+static uint64_t nsk_click_storm_last_ms;
+
+static bool nsk_click_storm_ok(dom_node *node)
+{
+	uint64_t now = 0;
+
+	nsu_getmonotonic_ms(&now);
+
+	if (nsk_click_storm_seq != nsk_user_input_seq ||
+	    nsk_click_storm_node != node ||
+	    now - nsk_click_storm_last_ms >= NSK_CLICK_STORM_QUIET_MS) {
+		nsk_click_storm_node = node;
+		nsk_click_storm_seq = nsk_user_input_seq;
+		nsk_click_storm_count = 0;
+	}
+	nsk_click_storm_last_ms = now;
+
+	if (++nsk_click_storm_count > NSK_CLICK_STORM_MAX) {
+		/* One line for the whole storm, not one per refusal. */
+		if (nsk_click_storm_count == NSK_CLICK_STORM_MAX + 1) {
+			char b[160];
+			dom_string *nn = NULL;
+
+			dom_node_get_node_name(node, &nn);
+			snprintf(b, sizeof(b),
+				 "CLICKSTORM capped at %u on %s "
+				 "(no user input since)\n",
+				 (unsigned) NSK_CLICK_STORM_MAX,
+				 nn ? dom_string_data(nn) : "(null)");
+			if (nn != NULL) {
+				dom_string_unref(nn);
+			}
+			nsk_log(b);
+		}
+		return false;
+	}
+
+	return true;
+}
+
+/* ColibriOS: is this element a submit control -- an input whose type is
+ * submit/image, or a button whose type is absent or submit (submit is the
+ * button default)? */
+static bool nsk_is_submit_control(dom_node *node)
+{
+	dom_string *name = NULL;
+	dom_string *type = NULL;
+	bool is_submit = false;
+
+	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR ||
+	    name == NULL) {
+		return false;
+	}
+
+	if (dom_string_caseless_isequal(name, corestring_dom_INPUT)) {
+		if (dom_element_get_attribute((dom_element *)node,
+					      corestring_dom_type,
+					      &type) == DOM_NO_ERR &&
+		    type != NULL) {
+			is_submit = dom_string_caseless_isequal(type,
+						corestring_dom_submit) ||
+				    dom_string_caseless_isequal(type,
+						corestring_dom_image);
+			dom_string_unref(type);
+		}
+	} else if (dom_string_caseless_isequal(name, corestring_dom_BUTTON)) {
+		if (dom_element_get_attribute((dom_element *)node,
+					      corestring_dom_type,
+					      &type) == DOM_NO_ERR &&
+		    type != NULL) {
+			is_submit = dom_string_caseless_isequal(type,
+						corestring_dom_submit);
+			dom_string_unref(type);
+		} else {
+			is_submit = true;
+		}
+	}
+
+	dom_string_unref(name);
+
+	return is_submit;
+}
+
+/* ColibriOS: default action for a clicked submit control -- fire a cancelable
+ * submit event at the owning form.  Returns true when the click was consumed
+ * (the element is a submit control), whether or not a form was found.
+ *
+ * When nothing cancels the submit event nothing further happens: real
+ * submission runs through the frontend form code (form_submit and friends),
+ * and a synthetic click must not navigate behind the page's back -- scripts
+ * that fire click() at submit buttons install an onsubmit handler that
+ * preventDefault()s and take over from there.
+ */
+static bool nsk_click_submit_default(dom_node *node)
+{
+	dom_node *cur = NULL;
+	dom_node *parent;
+
+	if (!nsk_is_submit_control(node)) {
+		return false;
+	}
+
+	dom_node_get_parent_node(node, &cur);
+	while (cur != NULL) {
+		dom_string *nname = NULL;
+		bool is_form = false;
+
+		if (dom_node_get_node_name(cur, &nname) == DOM_NO_ERR &&
+		    nname != NULL) {
+			is_form = dom_string_caseless_isequal(nname,
+					corestring_dom_FORM);
+			dom_string_unref(nname);
+		}
+		if (is_form) {
+			break;
+		}
+
+		parent = NULL;
+		dom_node_get_parent_node(cur, &parent);
+		dom_node_unref(cur);
+		cur = parent;
+	}
+
+	if (cur == NULL) {
+		/* A submit control without a form submits nothing */
+		return true;
+	}
+
+	fire_generic_dom_event(corestring_dom_submit, cur, true, true);
+	dom_node_unref(cur);
+
+	return true;
+}
+
+/* ColibriOS: default action for a synthesised click -- follow the enclosing
+ * link, if there is one.
+ *
+ * A real click reaches the core through the box tree, which resolves the href
+ * itself; a scripted element.click() has no box involved, so the href has to
+ * be read off the DOM and resolved against the document base here.  Three
+ * default actions are implemented: submitting for submit controls, opening
+ * the picker for file inputs, and anchors -- the one scripts actually rely
+ * on (the "build a link, click it" idiom used for downloads, language
+ * switchers and the like).
+ *
+ * Returns true if the action blocked waiting for the user, which is the
+ * caller's cue to restart the runaway-script watchdog.
+ *
+ * Not static: EventTarget::dispatchEvent needs it too.  Activation behaviour
+ * belongs to DISPATCH, not to click(), so a page that builds a MouseEvent and
+ * dispatches it -- which is how photopea.com's File > Open reaches its hidden
+ * upload input -- must get the same default action.
+ */
+bool nsk_click_default_action(dom_node *node)
+{
+	html_content *htmlc = nsk_node_content(node);
+	dom_node *cur = node;
+	dom_string *href = NULL;
+	dom_string *download = NULL;
+	nsurl *url = NULL;
+	struct browser_window *bw;
+
+	/* Firing the submit event needs no browser window, so this comes
+	 * before the bw guard. */
+	if (nsk_click_submit_default(node)) {
+		return false;
+	}
+
+	/* <input type=file>: open the picker.  A file input styled to look
+	 * like anything at all is invisible (display:none, or a zero-opacity
+	 * shim under a real button) with a click handler forwarding to it,
+	 * so this -- not the mouse path -- is how an upload button is
+	 * actually pressed.  board.kolibrios.org's "Add files" is plupload
+	 * doing exactly that: its handler preventDefault()s the click on the
+	 * visible button and calls click() on the shim input. */
+	if (html_script_file_gadget_click(htmlc, node)) {
+		return true;
+	}
+
+	/* Not htmlc->bw: html_open() sets that at READY, so a link a script
+	 * clicked while its own document was still loading (an inline
+	 * script, DOMContentLoaded) went nowhere. Same trap as form.submit()
+	 * on reddit -- see nsk_form_window() in HTMLFormElement.bnd. */
+	if (htmlc == NULL) {
+		return false;
+	}
+	bw = html_kos_owner_window(htmlc);
+	if (bw == NULL) {
+		return false;
+	}
+
+	dom_node_ref(cur);
+
+	while (cur != NULL) {
+		dom_node_type type;
+		dom_node *parent = NULL;
+
+		if (dom_node_get_node_type(cur, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			dom_exception err;
+
+			err = dom_element_get_attribute((dom_element *)cur,
+							corestring_dom_href,
+							&href);
+			if (err == DOM_NO_ERR && href != NULL) {
+				break;
+			}
+		}
+
+		dom_node_get_parent_node(cur, &parent);
+		dom_node_unref(cur);
+		cur = parent;
+	}
+
+	if (cur == NULL) {
+		return false;
+	}
+
+	/* <a download> means "save this, do not display it", and its value is
+	 * the name to save it under -- for the data:/blob: URLs this idiom
+	 * builds, the only name there is. */
+	if (dom_element_get_attribute((dom_element *)cur,
+				      corestring_dom_download,
+				      &download) != DOM_NO_ERR) {
+		download = NULL;
+	}
+
+	dom_node_unref(cur);
+
+	if (href == NULL) {
+		if (download != NULL) {
+			dom_string_unref(download);
+		}
+		return false;
+	}
+
+	if (nsurl_join(htmlc->base_url, dom_string_data(href), &url) ==
+	    NSERROR_OK) {
+		/* The document doing the asking, as the mouse path already
+		 * passes (interaction.c). Without it the request goes out with
+		 * no Referer and `Sec-Fetch-Site: none` -- indistinguishable
+		 * from a URL typed into the address bar -- and a server
+		 * entitled to expect its own origin refuses. That is
+		 * compressor.io's per-file Download button: the fetch of
+		 * /dl/e/<id>.png came back `500 not authorized`, while the same
+		 * URL had loaded fine as an <img> a moment earlier, which is
+		 * the whole tell -- the image fetch carried a referer. */
+		nsurl *referer = content_get_url((struct content *) htmlc);
+
+		if (download != NULL) {
+			download_set_suggested_filename(
+					dom_string_data(download));
+			browser_window_navigate(bw, url, referer,
+						BW_NAVIGATE_DOWNLOAD,
+						NULL, NULL, NULL);
+		} else {
+			/* As the mouse path: href="#" must not refetch. */
+			enum browser_window_nav_flags nf = BW_NAVIGATE_HISTORY;
+
+			if (dom_string_length(href) == 0 ||
+			    dom_string_data(href)[0] == '#') {
+				nf |= BW_NAVIGATE_FRAGMENT;
+			}
+			browser_window_navigate(bw, url, referer, nf,
+						NULL, NULL, NULL);
+		}
+		nsurl_unref(url);
+	}
+
+	if (download != NULL) {
+		dom_string_unref(download);
+	}
+	dom_string_unref(href);
+
+	return false;
+}
+
+/* offsetParent: the element offsetLeft/offsetTop are measured against.
+ *
+ * CSSOM-view's definition, near enough: the nearest ancestor that is
+ * positioned, is a table or table cell, or is the body -- and null for an
+ * element that is not rendered, is the root or the body, or is fixed.
+ *
+ * It used to be a stub returning undefined, with offsetLeft/offsetTop
+ * reporting absolute coordinates so that the classic
+ *     while (o) { x += o.offsetLeft; o = o.offsetParent; }
+ * loop still landed on the right number. That works only for code shaped
+ * exactly like that loop: anything reading offsetParent for its own sake --
+ * to find the positioning context before placing a popup, or to test whether
+ * an element is rendered at all (`el.offsetParent === null`) -- got undefined
+ * and had to guess. Both are answered properly now, which means offsetLeft
+ * and offsetTop have to be relative to this box, as they are in a browser.
+ *
+ * Returns an owned reference, or NULL.
+ */
+static dom_node *nsk_offset_parent_walk(dom_node *node);
+
+static void nsk_offpar_desc(dom_node *n, char *out, size_t outsz)
+{
+	dom_string *name = NULL;
+	dom_string *cls = NULL;
+
+	out[0] = '\0';
+	if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
+		if (dom_element_get_attribute(n, corestring_dom_class,
+				&cls) != DOM_NO_ERR) {
+			cls = NULL;
+		}
+		snprintf(out, outsz, "%.24s.%.30s", dom_string_data(name),
+			 cls != NULL ? dom_string_data(cls) : "");
+		if (cls != NULL) {
+			dom_string_unref(cls);
+		}
+		dom_string_unref(name);
+	}
+}
+
+/* TEMPORARY (reddit "..." popup, 2026-09-10): say what the walk answered
+ * for an element inside a shadow tree, and why. */
+static dom_node *nsk_offset_parent(dom_node *node)
+{
+	dom_node *ret = nsk_offset_parent_walk(node);
+	static int budget = 60;
+
+	if (budget > 0 && node != NULL) {
+		dom_node *root = html_shadow_retarget(node, NULL);
+
+		if (root != node) {
+			char b[240];
+			char nd[72], rd[72];
+			struct box *box = box_for_node(node);
+
+			budget--;
+			nsk_offpar_desc(node, nd, sizeof(nd));
+			rd[0] = '\0';
+			if (ret != NULL) {
+				nsk_offpar_desc(ret, rd, sizeof(rd));
+			}
+			snprintf(b, sizeof(b),
+				 "OFFPAR <%s> box=%d pos=%d -> <%s>\n",
+				 nd, box != NULL,
+				 (box != NULL && box->style != NULL) ?
+					(int) css_computed_position(box->style)
+					: -1,
+				 ret != NULL ? rd : "(null)");
+			nsk_log(b);
+		}
+		if (root != NULL) {
+			dom_node_unref(root);
+		}
+	}
+	return ret;
+}
+
+static dom_node *nsk_offset_parent_walk(dom_node *node)
+{
+	struct box *box;
+	dom_node *n;
+
+	if (node == NULL) {
+		return NULL;
+	}
+
+	html_kos_flush_reconvert(nsk_node_content(node));
+
+	box = box_for_node(node);
+	if (box == NULL) {
+		/* display:none, or not laid out: not rendered, so null. */
+		return NULL;
+	}
+
+	if (nsk_is_root_element(node) || nsk_is_body(node)) {
+		return NULL;
+	}
+
+	if (box->style != NULL &&
+	    css_computed_position(box->style) == CSS_POSITION_FIXED) {
+		return NULL;
+	}
+
+	n = dom_node_ref(node);
+
+	/* The walk is over the FLAT tree (html_shadow_parent(): a slotted
+	 * node continues at its slot, a shadow tree at its host), because
+	 * that is the tree layout positions against -- and, as CSSOM-View
+	 * says, an ancestor inside a shadow tree the element is not itself
+	 * in is skipped, so the answer is always a node the caller can see.
+	 *
+	 * Walking DOM parents instead dead-ended at a shadow root's content
+	 * fragment and answered null. floating-ui then took the popup's
+	 * offsets to be document coordinates while layout placed the
+	 * `position:absolute` popup against the post header's
+	 * `position:relative` row -- reddit.com's "..." menu opened 72px
+	 * below and 16px right of where it should, over the video. */
+	while (true) {
+		dom_node *parent;
+		dom_node_type type = DOM_ELEMENT_NODE;
+		struct box *pbox;
+
+		parent = html_shadow_parent(n);
+		dom_node_unref(n);
+		n = parent;
+
+		if (n == NULL) {
+			return NULL;
+		}
+
+		if (dom_node_get_node_type(n, &type) != DOM_NO_ERR ||
+		    type != DOM_ELEMENT_NODE) {
+			continue;
+		}
+
+		if (nsk_is_body(n)) {
+			return n;
+		}
+
+		pbox = box_for_node(n);
+		if (pbox == NULL) {
+			continue;
+		}
+
+		if (pbox->type == BOX_TABLE || pbox->type == BOX_TABLE_CELL ||
+		    (pbox->style != NULL &&
+		     css_computed_position(pbox->style) !=
+				CSS_POSITION_STATIC)) {
+			/* In a shadow tree the element is not in? Then it is
+			 * hidden from the element and the walk goes on. */
+			dom_node *seen = html_shadow_retarget(n, node);
+			bool visible = (seen == n);
+
+			if (seen != NULL) {
+				dom_node_unref(seen);
+			}
+			if (visible) {
+				return n;
+			}
+		}
+	}
+}
+
+/* The document-coordinate origin offsetLeft/offsetTop are measured from: the
+ * offset parent's padding edge, or the document origin when there is none.
+ *
+ * CSSOM-view carves out one exception, and it is the common case: when the
+ * offset parent is the body element and the element itself is static or
+ * relative, the offsets are relative to the initial containing block, not to
+ * the body. So a plain div in a body with `margin: 1em` reports offsetLeft 16
+ * in a browser even though its offsetParent is the body -- which is what makes
+ * offsetLeft agree with getBoundingClientRect().left on an unscrolled page.
+ * Measuring from the body's padding edge instead answered 0 and put every such
+ * element one body margin off. */
+static void nsk_offset_origin(dom_node *node, int *ox, int *oy)
+{
+	dom_node *parent = nsk_offset_parent(node);
+	struct box *box;
+	int x, y, w, h, bl, bt;
+
+	*ox = 0;
+	*oy = 0;
+
+	if (parent == NULL) {
+		return;
+	}
+
+	if (nsk_is_body(parent)) {
+		box = box_for_node(node);
+		if (box == NULL || box->style == NULL ||
+		    css_computed_position(box->style) == CSS_POSITION_STATIC ||
+		    css_computed_position(box->style) ==
+				CSS_POSITION_RELATIVE) {
+			dom_node_unref(parent);
+			return;
+		}
+	}
+
+	if (nsk_border_box(parent, &x, &y, &w, &h) &&
+	    nsk_padding_box(parent, &bl, &bt, &w, &h)) {
+		*ox = x + bl;
+		*oy = y + bt;
+	}
+
+	dom_node_unref(parent);
+}
+
+/* What box_coords() subtracted on the way here and offsetLeft/offsetTop must
+ * put back: the scroll offsets of the containers between the element and its
+ * offset parent. See nsk_scroll_between(). */
+static void nsk_offset_unscroll(dom_node *node, int *sx, int *sy)
+{
+	dom_node *parent = nsk_offset_parent(node);
+
+	nsk_scroll_between(node, parent, sx, sy);
+
+	if (parent != NULL) {
+		dom_node_unref(parent);
+	}
+}
+
+/* ColibriOS: replace a node's children with text, newlines becoming <br>.
+ *
+ * This is the innerText setter's job, and the one place it differs from
+ * textContent: assigning "a\nb" has to produce a line break element, because
+ * the newline itself would collapse to a space when rendered.
+ */
+static void nsk_set_inner_text(dom_node *node, const char *text, size_t len)
+{
+	dom_document *doc = NULL;
+
+	if (node == NULL) {	/* not a node receiver -- nothing to fill */
+		return;
+	}
+
+	dom_node *child = NULL;
+	dom_string *br_name = NULL;
+	size_t start = 0, i;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		return;
+	}
+
+	if (dom_string_create((const uint8_t *)"br", 2, &br_name) !=
+	    DOM_NO_ERR) {
+		dom_node_unref(doc);
+		return;
+	}
+
+	/* Empty it first. */
+	while (dom_node_get_first_child(node, &child) == DOM_NO_ERR &&
+	       child != NULL) {
+		dom_node *spare = NULL;
+
+		if (dom_node_remove_child(node, child, &spare) != DOM_NO_ERR) {
+			dom_node_unref(child);
+			break;
+		}
+		dom_node_unref(spare);
+		dom_node_unref(child);
+		child = NULL;
+	}
+
+	for (i = 0; i <= len; i++) {
+		bool eol = (i == len) || (text[i] == '\n') || (text[i] == '\r');
+		dom_string *str = NULL;
+		dom_text *tnode = NULL;
+		dom_element *br = NULL;
+		dom_node *spare = NULL;
+
+		if (!eol) {
+			continue;
+		}
+
+		if (i > start &&
+		    dom_string_create((const uint8_t *)(text + start),
+				      i - start, &str) == DOM_NO_ERR) {
+			if (dom_document_create_text_node(doc, str, &tnode) ==
+			    DOM_NO_ERR && tnode != NULL) {
+				if (dom_node_append_child(node, (dom_node *)
+							  tnode, &spare) ==
+				    DOM_NO_ERR) {
+					dom_node_unref(spare);
+				}
+				dom_node_unref(tnode);
+			}
+			dom_string_unref(str);
+		}
+
+		if (i == len) {
+			break;
+		}
+
+		/* CRLF is one break, not two. */
+		if (text[i] == '\r' && (i + 1) < len && text[i + 1] == '\n') {
+			i++;
+		}
+
+		if (dom_document_create_element_ns(doc,
+						  corestring_dom_html_namespace,
+						  br_name, &br) ==
+		    DOM_NO_ERR && br != NULL) {
+			spare = NULL;
+			if (dom_node_append_child(node, (dom_node *)br,
+						  &spare) == DOM_NO_ERR) {
+				dom_node_unref(spare);
+			}
+			dom_node_unref(br);
+		}
+
+		start = i + 1;
+	}
+
+	dom_string_unref(br_name);
+	dom_node_unref(doc);
+}
+
+/* ColibriOS: push the RENDERED text of a node, the way innerText/outerText
+ * both report it.  Shared so the two getters cannot drift apart -- they differ
+ * only in what their setters do, never in what they read. */
+static JSValue nsk_push_rendered_text(JSContext *ctx, dom_node *node)
+{
+	struct box *box;
+	char *text;
+	size_t len = 0;
+
+	/* A receiver that is not a node renders no text; see NSK_PRIV_NODE(). */
+	if (node == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+
+	html_kos_flush_reconvert(nsk_node_content(node));
+
+	box = box_for_node(node);
+	if (box != NULL) {
+		text = save_text_from_box(box, &len);
+		if (text != NULL) {
+			JSValue r = JS_NewStringLen(ctx, text, len);
+
+			free(text);
+			return r;
+		}
+		/* A box with no text in it is legitimately "". */
+		return JS_NewStringLen(ctx, "", 0);
+	}
+
+	/* Not rendered at all (display:none, or before the first layout): the
+	 * spec falls back to textContent. */
+	{
+		dom_string *content = NULL;
+
+		if (dom_node_get_text_content(node, &content) != DOM_NO_ERR) {
+			content = NULL;
+		}
+		return nsq_dom_string_take(ctx, content, false);
+	}
+}
+
+/* ColibriOS: replace the node ITSELF with text, newlines becoming <br>.
+ *
+ * outerText's setter, the one place it is not just innerText: the element
+ * disappears and its text stands in its place.  Built by filling a detached
+ * <span> with nsk_set_inner_text() and then moving that span's children into
+ * the parent in front of the node -- the newline-to-<br> rule is the same, and
+ * writing it twice is how the two would drift apart.
+ *
+ * Returns false with nothing changed when the node has no parent; the spec
+ * makes that a NoModificationAllowedError.
+ */
+static bool nsk_set_outer_text(dom_node *node, const char *text, size_t len)
+{
+	dom_document *doc = NULL;
+
+	if (node == NULL) {	/* not a node receiver -- nothing to replace */
+		return false;
+	}
+
+	dom_node *parent = NULL;
+	dom_element *holder = NULL;
+	dom_string *span_name = NULL;
+	dom_node *child = NULL;
+	dom_node *spare = NULL;
+	bool ok = false;
+
+	if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR ||
+	    parent == NULL) {
+		return false;
+	}
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		dom_node_unref(parent);
+		return false;
+	}
+
+	if (dom_string_create((const uint8_t *)"span", 4, &span_name) !=
+	    DOM_NO_ERR) {
+		goto out;
+	}
+	if (dom_document_create_element_ns(doc, corestring_dom_html_namespace,
+					   span_name, &holder) != DOM_NO_ERR ||
+	    holder == NULL) {
+		goto out;
+	}
+
+	nsk_set_inner_text((dom_node *)holder, text, len);
+
+	/* Move, do not copy: the nodes were built for this. */
+	while (dom_node_get_first_child((dom_node *)holder, &child) ==
+	       DOM_NO_ERR && child != NULL) {
+		spare = NULL;
+		if (dom_node_remove_child((dom_node *)holder, child, &spare) !=
+		    DOM_NO_ERR) {
+			dom_node_unref(child);
+			goto out;
+		}
+		dom_node_unref(spare);
+
+		spare = NULL;
+		if (dom_node_insert_before(parent, child, node, &spare) ==
+		    DOM_NO_ERR) {
+			dom_node_unref(spare);
+		}
+		dom_node_unref(child);
+		child = NULL;
+	}
+
+	spare = NULL;
+	if (dom_node_remove_child(parent, node, &spare) == DOM_NO_ERR) {
+		dom_node_unref(spare);
+		ok = true;
+	}
+
+out:
+	if (holder != NULL) {
+		dom_node_unref(holder);
+	}
+	if (span_name != NULL) {
+		dom_string_unref(span_name);
+	}
+	dom_node_unref(doc);
+	dom_node_unref(parent);
+	return ok;
+}
+%}
+
+init HTMLElement(struct dom_html_element *html_element::element);
+
+getter HTMLElement::dir();
+setter HTMLElement::dir();
+
+getter HTMLElement::lang();
+setter HTMLElement::lang();
+
+getter HTMLElement::title();
+setter HTMLElement::title();
+
+/* element.dataset: a live DOMStringMap over the data-* attributes.
+ *
+ * Cached on the element the way Element::attributes is, because the IDL
+ * marks it [SameObject] and scripts compare and mutate it across calls --
+ * handing back a fresh Proxy each time would make el.dataset !== el.dataset.
+ */
+getter HTMLElement::dataset()
+%{
+	return nsq_dataset(ctx, &priv->parent.dataset,
+			   ((node_private_t *)priv)->node);
+%}
+
+getter HTMLElement::onchange();
+setter HTMLElement::onchange();
+
+setter HTMLElement::onclick();
+getter HTMLElement::onclick();
+
+getter HTMLElement::onabort();
+setter HTMLElement::onabort();
+getter HTMLElement::onautocompleteerror();
+setter HTMLElement::onautocompleteerror();
+getter HTMLElement::onautocomplete();
+setter HTMLElement::onautocomplete();
+getter HTMLElement::onblur();
+setter HTMLElement::onblur();
+getter HTMLElement::oncancel();
+setter HTMLElement::oncancel();
+getter HTMLElement::oncanplaythrough();
+setter HTMLElement::oncanplaythrough();
+getter HTMLElement::oncanplay();
+setter HTMLElement::oncanplay();
+getter HTMLElement::onclose();
+setter HTMLElement::onclose();
+getter HTMLElement::oncontextmenu();
+setter HTMLElement::oncontextmenu();
+getter HTMLElement::oncuechange();
+setter HTMLElement::oncuechange();
+getter HTMLElement::ondblclick();
+setter HTMLElement::ondblclick();
+getter HTMLElement::ondragend();
+setter HTMLElement::ondragend();
+getter HTMLElement::ondragenter();
+setter HTMLElement::ondragenter();
+getter HTMLElement::ondragexit();
+setter HTMLElement::ondragexit();
+getter HTMLElement::ondragleave();
+setter HTMLElement::ondragleave();
+getter HTMLElement::ondragover();
+setter HTMLElement::ondragover();
+getter HTMLElement::ondragstart();
+setter HTMLElement::ondragstart();
+getter HTMLElement::ondrag();
+setter HTMLElement::ondrag();
+getter HTMLElement::ondrop();
+setter HTMLElement::ondrop();
+getter HTMLElement::ondurationchange();
+setter HTMLElement::ondurationchange();
+getter HTMLElement::onemptied();
+setter HTMLElement::onemptied();
+getter HTMLElement::onended();
+setter HTMLElement::onended();
+/* onerror was the one GlobalEventHandlers member missing from this list, so
+ * `el.onerror = fn` set a plain property that nothing ever consulted -- while
+ * `el.onload = fn` worked. Every loader that distinguishes "arrived" from
+ * "failed" therefore hung on the failure path only: bing.com's RMS loader
+ * injects <link rel=stylesheet> per bundle and advances from either handler,
+ * and a 404 bundle stopped the chain with nothing in the log. */
+getter HTMLElement::onerror();
+setter HTMLElement::onerror();
+getter HTMLElement::onfocus();
+setter HTMLElement::onfocus();
+getter HTMLElement::oninput();
+setter HTMLElement::oninput();
+getter HTMLElement::oninvalid();
+setter HTMLElement::oninvalid();
+getter HTMLElement::onkeydown();
+setter HTMLElement::onkeydown();
+getter HTMLElement::onkeypress();
+setter HTMLElement::onkeypress();
+getter HTMLElement::onkeyup();
+setter HTMLElement::onkeyup();
+getter HTMLElement::onloadeddata();
+setter HTMLElement::onloadeddata();
+getter HTMLElement::onloadedmetadata();
+setter HTMLElement::onloadedmetadata();
+getter HTMLElement::onloadstart();
+setter HTMLElement::onloadstart();
+getter HTMLElement::onload();
+setter HTMLElement::onload();
+getter HTMLElement::onmousedown();
+setter HTMLElement::onmousedown();
+getter HTMLElement::onmouseenter();
+setter HTMLElement::onmouseenter();
+getter HTMLElement::onmouseleave();
+setter HTMLElement::onmouseleave();
+getter HTMLElement::onmousemove();
+setter HTMLElement::onmousemove();
+getter HTMLElement::onmouseout();
+setter HTMLElement::onmouseout();
+getter HTMLElement::onmouseover();
+setter HTMLElement::onmouseover();
+getter HTMLElement::onmouseup();
+setter HTMLElement::onmouseup();
+getter HTMLElement::onpause();
+setter HTMLElement::onpause();
+getter HTMLElement::onplaying();
+setter HTMLElement::onplaying();
+getter HTMLElement::onplay();
+setter HTMLElement::onplay();
+getter HTMLElement::onprogress();
+setter HTMLElement::onprogress();
+getter HTMLElement::onratechange();
+setter HTMLElement::onratechange();
+getter HTMLElement::onreset();
+setter HTMLElement::onreset();
+getter HTMLElement::onresize();
+setter HTMLElement::onresize();
+getter HTMLElement::onscroll();
+setter HTMLElement::onscroll();
+getter HTMLElement::onseeked();
+setter HTMLElement::onseeked();
+getter HTMLElement::onseeking();
+setter HTMLElement::onseeking();
+getter HTMLElement::onselect();
+setter HTMLElement::onselect();
+getter HTMLElement::onshow();
+setter HTMLElement::onshow();
+getter HTMLElement::onsort();
+setter HTMLElement::onsort();
+getter HTMLElement::onstalled();
+setter HTMLElement::onstalled();
+getter HTMLElement::onsubmit();
+setter HTMLElement::onsubmit();
+getter HTMLElement::onsuspend();
+setter HTMLElement::onsuspend();
+getter HTMLElement::ontimeupdate();
+setter HTMLElement::ontimeupdate();
+getter HTMLElement::ontoggle();
+setter HTMLElement::ontoggle();
+getter HTMLElement::onvolumechange();
+setter HTMLElement::onvolumechange();
+getter HTMLElement::onwaiting();
+setter HTMLElement::onwaiting();
+getter HTMLElement::onwheel();
+setter HTMLElement::onwheel();
+
+/* Pointer event handler attributes.  addEventListener("pointerdown")
+ * has worked for a while, but `el.onpointerdown = fn` -- which is what
+ * the terser half of component code writes, and what a framework uses
+ * to swap a handler without tracking the old one -- was a generated
+ * stub that dropped the function on the floor.  Declaring them is all
+ * nsgenbind needs to emit the same handler plumbing onclick gets. */
+getter HTMLElement::onpointerdown();
+setter HTMLElement::onpointerdown();
+getter HTMLElement::onpointerup();
+setter HTMLElement::onpointerup();
+getter HTMLElement::onpointermove();
+setter HTMLElement::onpointermove();
+getter HTMLElement::onpointerover();
+setter HTMLElement::onpointerover();
+getter HTMLElement::onpointerout();
+setter HTMLElement::onpointerout();
+getter HTMLElement::onpointerenter();
+setter HTMLElement::onpointerenter();
+getter HTMLElement::onpointerleave();
+setter HTMLElement::onpointerleave();
+getter HTMLElement::onpointercancel();
+setter HTMLElement::onpointercancel();
+getter HTMLElement::ongotpointercapture();
+setter HTMLElement::ongotpointercapture();
+getter HTMLElement::onlostpointercapture();
+setter HTMLElement::onlostpointercapture();
+
+/* The popover attribute, reflected. Enumerated, so an absent attribute
+ * reads as null rather than "" -- `if (el.popover)` is how a script
+ * asks whether an element is a popover at all.
+ */
+getter HTMLElement::popover()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_string *val = NULL;
+
+	if (node == NULL ||
+	    dom_element_get_attribute(node, corestring_dom_popover,
+			&val) != DOM_NO_ERR) {
+		val = NULL;
+	}
+	return nsq_dom_string_take(ctx, val, true);
+%}
+
+setter HTMLElement::popover()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if (node == NULL) {
+		return JS_UNDEFINED;
+	}
+	/* null removes the attribute, which un-popovers the element. */
+	if (nsq_is_nullish(val)) {
+		dom_element_remove_attribute(node, corestring_dom_popover);
+		return JS_UNDEFINED;
+	}
+	return nsk_reflect_set(ctx, node, corestring_dom_popover, val);
+%}
+
+/* showPopover() / hidePopover() / togglePopover(). The state they move
+ * is the same one `<button popovertarget>` moves and the same one
+ * `:popover-open` reads -- see html/popover.c.
+ */
+method HTMLElement::showPopover()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if (node != NULL) {
+		html_popover_show(nsk_node_content(node), node);
+	}
+	return JS_UNDEFINED;
+%}
+
+method HTMLElement::hidePopover()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if (node != NULL) {
+		html_popover_hide(nsk_node_content(node), node);
+	}
+	return JS_UNDEFINED;
+%}
+
+method HTMLElement::togglePopover()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if (node == NULL) {
+		return JS_FALSE;
+	}
+	html_popover_toggle(nsk_node_content(node), node);
+	return JS_NewBool(ctx, html_popover_is_showing(node));
+%}
+
+/* element.click(): dispatch a click at this element and, unless a handler
+ * cancels it, run the default action.
+ */
+method HTMLElement::click()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+
+	if (node == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	/* "If this element's click in progress flag is set, then return." */
+	if (nsk_click_begin(node) == false) {
+		return JS_UNDEFINED;
+	}
+
+	/* ...and the same refusal for a storm that hops through timers, which
+	 * the flag above cannot see. Checked after it so the cheap test runs
+	 * first, and before any state is touched so a refused click is a
+	 * complete no-op -- no checkbox toggled, no event fired. */
+	if (nsk_click_storm_ok(node) == false) {
+		nsk_click_end();
+		return JS_UNDEFINED;
+	}
+
+	/* Pre-click activation: a click on a checkbox toggles it and on a
+	 * radio checks it (which unchecks its group), before the event is
+	 * fired -- scripts observe the new state from the click handler. */
+	{
+		dom_html_element_type tag_type;
+
+		if (dom_html_element_get_tag_type((dom_html_element *)node,
+				&tag_type) == DOM_NO_ERR &&
+		    tag_type == DOM_HTML_ELEMENT_TYPE_INPUT) {
+			dom_string *ts = NULL;
+
+			if (dom_element_get_attribute((dom_element *)node,
+					corestring_dom_type, &ts) ==
+					DOM_NO_ERR && ts != NULL) {
+				bool cur = false;
+
+				if (dom_string_caseless_lwc_isequal(ts,
+						corestring_lwc_checkbox)) {
+					dom_html_input_element_get_checked(
+						(dom_html_input_element *)node,
+						&cur);
+					dom_html_input_element_set_checked(
+						(dom_html_input_element *)node,
+						!cur);
+				} else if (dom_string_caseless_lwc_isequal(ts,
+						corestring_lwc_radio)) {
+					dom_html_input_element_set_checked(
+						(dom_html_input_element *)node,
+						true);
+				}
+				dom_string_unref(ts);
+			}
+		}
+	}
+
+	if (fire_dom_synthetic_click(node)) {
+		if (nsk_click_default_action(node)) {
+			/* The file picker held the UI for as long as the user
+			 * took to choose; none of that is this script running
+			 * away. */
+			nsq_restart_timeout(ctx);
+		}
+	}
+
+	/* A click can flip checkedness (radio/checkbox), which is element
+	 * state with no mutation event; retire cached styles so :checked
+	 * matching follows. */
+	{
+		html_content *htmlc = nsk_node_content(node);
+
+		if (htmlc != NULL) {
+			html_style_cache_flush(htmlc);
+			html_kos_schedule_style_reconvert(htmlc);
+		}
+	}
+
+	nsk_click_end();
+
+	return JS_UNDEFINED;
+%}
+
+
+
+
+
+
+/* style, and the HTMLOrSVGElement mixin -- focus(), blur() and tabIndex --
+ * now live on Element (see Element.bnd) so SVG nodes get them too. */
+
+/* The border box in absolute document coordinates -- the same box
+ * getBoundingClientRect() reports, only unscrolled, so offsetWidth and
+ * gBCR().width agree as they do in a real browser. */
+
+getter HTMLElement::offsetParent()
+%{
+	return nsq_node_take(ctx, nsk_offset_parent(NSK_PRIV_NODE(priv)));
+%}
+
+/* CSSOM-view opens both offsetLeft and offsetTop with the same special case:
+ * the HTML body element reports zero, whatever its margin put it at. It reads
+ * like a quirk and it matters, because the classic
+ *
+ *     while (n) { x += n.offsetLeft; n = n.offsetParent; }
+ *
+ * loop ends ON the body -- so a body reporting its own 8px margin adds that
+ * margin to every accumulated document position. tests/gcsview.html measures
+ * the loop against getBoundingClientRect() and caught it: the sum came out
+ * one body margin past the rect in both axes. */
+getter HTMLElement::offsetLeft()
+%{
+	dom_node *node = NSK_PRIV_NODE(priv);
+	int x, y, w, h, ox, oy, sx, sy;
+
+	if (nsk_is_body(node)) {
+		return JS_NewInt32(ctx, 0);
+	}
+
+	nsk_border_box(node, &x, &y, &w, &h);
+	nsk_offset_origin(node, &ox, &oy);
+	nsk_offset_unscroll(node, &sx, &sy);
+	return JS_NewInt32(ctx, x - ox + sx);
+%}
+
+getter HTMLElement::offsetTop()
+%{
+	dom_node *node = NSK_PRIV_NODE(priv);
+	int x, y, w, h, ox, oy, sx, sy;
+
+	if (nsk_is_body(node)) {
+		return JS_NewInt32(ctx, 0);
+	}
+
+	nsk_border_box(node, &x, &y, &w, &h);
+	nsk_offset_origin(node, &ox, &oy);
+	nsk_offset_unscroll(node, &sx, &sy);
+	return JS_NewInt32(ctx, y - oy + sy);
+%}
+
+getter HTMLElement::offsetWidth()
+%{
+	int x, y, w, h;
+
+	nsk_border_box(NSK_PRIV_NODE(priv), &x, &y, &w, &h);
+	return JS_NewInt32(ctx, w);
+%}
+
+getter HTMLElement::offsetHeight()
+%{
+	int x, y, w, h;
+
+	nsk_border_box(NSK_PRIV_NODE(priv), &x, &y, &w, &h);
+	return JS_NewInt32(ctx, h);
+%}
+
+/* innerText -- the RENDERED text, as opposed to textContent's DOM text.
+ *
+ * The difference is the whole reason scripts reach for it: it collapses
+ * whitespace the way the page does, turns block boundaries into newlines, and
+ * leaves out what is not rendered (display:none, <script>, <style>). So it
+ * comes from the box tree rather than the DOM, through the same walk
+ * "save page as text" uses.
+ *
+ * An element that is not rendered at all has no box; the spec says to fall
+ * back to textContent there, which is also what keeps this useful before the
+ * first layout.
+ */
+getter HTMLElement::innerText()
+%{
+	return nsk_push_rendered_text(ctx, NSK_PRIV_NODE(priv));
+%}
+
+setter HTMLElement::innerText()
+%{
+	NSQ_CSTR(text) = nsq_cstr(ctx, val);
+
+	if (text.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	nsk_set_inner_text(NSK_PRIV_NODE(priv), text.s, text.len);
+	return JS_UNDEFINED;
+%}
+
+/* outerText -- reads exactly like innerText, but assigning to it replaces the
+ * element instead of filling it.  The pair is the text-level twin of
+ * innerHTML/outerHTML, and editors reach for it because it is the shortest way
+ * to swap a node for plain text without touching the parent's markup. */
+getter HTMLElement::outerText()
+%{
+	return nsk_push_rendered_text(ctx, NSK_PRIV_NODE(priv));
+%}
+
+setter HTMLElement::outerText()
+%{
+	NSQ_CSTR(text) = nsq_cstr(ctx, val);
+
+	if (text.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (!nsk_set_outer_text(NSK_PRIV_NODE(priv), text.s, text.len)) {
+		return nsq_throw_dom_named(ctx, "NoModificationAllowedError",
+					   "outerText on a node with no parent");
+	}
+	return JS_UNDEFINED;
+%}
+
+/* ---- global HTML attributes --------------------------------------------
+ *
+ * All declared, none implemented.  `el.hidden = true` is the plainest way to
+ * hide something and it did nothing at all -- the renderer reads the
+ * attribute, and nothing was writing it.  contentEditable and draggable are
+ * the same shape; accessKey, spellcheck and translate are read back by
+ * editors and a11y code.
+ */
+/* `hidden` is not a boolean any more: HTML made it an enumerated attribute
+ * with a third state, `until-found`, and the IDL reflects it as
+ * `(boolean or unrestricted double or DOMString)` -- false when absent, the
+ * string "until-found" in that state, true otherwise.
+ *
+ * Reporting it as a plain boolean is what browserscore.dev's feature detect
+ * looks for: it assigns "until-found", reads the property back, and takes
+ * `true` for "the attribute exists but the value does not". Answering
+ * truthfully matters because the page ACTS on the answer -- with no support
+ * it leaves 526 collapsed subtrees rendered as raw JSON.stringify() output,
+ * one unbreakable 8000px line each, and the flex item holding them takes
+ * that as its automatic minimum size. The document came out 8255px wide. */
+getter HTMLElement::hidden()
+%{
+	dom_string *val = NULL;
+	bool until_found;
+
+	if (dom_element_get_attribute(
+			(dom_element *)((node_private_t *)priv)->node,
+			corestring_dom_hidden, &val) != DOM_NO_ERR ||
+	    val == NULL) {
+		return JS_FALSE;
+	}
+	until_found = dom_string_caseless_lwc_isequal(val,
+			corestring_lwc_until_found);
+	dom_string_unref(val);
+	return until_found ? JS_NewString(ctx, "until-found") : JS_TRUE;
+%}
+
+setter HTMLElement::hidden()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	const char *set = NULL;
+
+	/* A string is looked at before anything coerces it: only
+	 * "until-found" reaches the third state, an empty one removes the
+	 * attribute, and everything else is the plain hidden state. */
+	if (JS_IsString(val)) {
+		NSQ_CSTR(s) = nsq_cstr(ctx, val);
+
+		if (s.s == NULL) {
+			return JS_EXCEPTION;
+		}
+		if (strcasecmp(s.s, "until-found") == 0) {
+			set = "until-found";
+		} else if (s.s[0] != 0) {
+			set = "";
+		}
+	} else if (JS_ToBool(ctx, val) == 1) {
+		set = "";
+	}
+
+	if (set != NULL) {
+		dom_string *ds = NULL;
+
+		if (dom_string_create((const uint8_t *)set, strlen(set),
+				&ds) == DOM_NO_ERR) {
+			dom_element_set_attribute((dom_element *)node,
+					corestring_dom_hidden, ds);
+			dom_string_unref(ds);
+		}
+	} else {
+		dom_element_remove_attribute((dom_element *)node,
+					     corestring_dom_hidden);
+	}
+	return JS_UNDEFINED;
+%}
+
+getter HTMLElement::accessKey()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_accesskey);
+%}
+
+setter HTMLElement::accessKey()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_accesskey, val);
+%}
+
+/* No platform accelerator prefix to advertise, so the label is the key. */
+getter HTMLElement::accessKeyLabel()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_accesskey);
+%}
+
+/* contentEditable is tri-state ("true"/"false"/"inherit"), not a boolean;
+ * isContentEditable is the resolved answer, which means walking up. */
+getter HTMLElement::contentEditable()
+%{
+	dom_string *val = NULL;
+
+	if (dom_element_get_attribute(
+		    (dom_element *)((node_private_t *)priv)->node,
+		    corestring_dom_contenteditable, &val) == DOM_NO_ERR &&
+	    val != NULL) {
+		bool on = dom_string_caseless_lwc_isequal(val,
+					corestring_lwc_true_) ||
+			  dom_string_byte_length(val) == 0;
+		bool off = dom_string_caseless_lwc_isequal(val,
+					corestring_lwc_false_);
+
+		dom_string_unref(val);
+		return JS_NewString(ctx, on ? "true" : (off ? "false" : "inherit"));
+	}
+
+	return JS_NewString(ctx, "inherit");
+%}
+
+setter HTMLElement::contentEditable()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_contenteditable, val);
+%}
+
+getter HTMLElement::isContentEditable()
+%{
+	dom_node *cur = ((node_private_t *)priv)->node;
+	bool editable = false;
+
+	if (cur != NULL) {
+		dom_node_ref(cur);
+	}
+
+	while (cur != NULL) {
+		dom_node *parent = NULL;
+		dom_string *val = NULL;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(cur, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE &&
+		    dom_element_get_attribute((dom_element *)cur,
+				corestring_dom_contenteditable,
+				&val) == DOM_NO_ERR && val != NULL) {
+			bool on = dom_string_caseless_lwc_isequal(val,
+						corestring_lwc_true_) ||
+				  dom_string_byte_length(val) == 0;
+			bool off = dom_string_caseless_lwc_isequal(val,
+						corestring_lwc_false_);
+
+			dom_string_unref(val);
+			if (on || off) {
+				editable = on;
+				dom_node_unref(cur);
+				break;
+			}
+		}
+
+		if (dom_node_get_parent_node(cur, &parent) != DOM_NO_ERR) {
+			parent = NULL;
+		}
+		dom_node_unref(cur);
+		cur = parent;
+	}
+
+	return JS_NewBool(ctx, editable);
+%}
+
+getter HTMLElement::draggable()
+%{
+	dom_string *val = NULL;
+	bool draggable = false;
+
+	if (dom_element_get_attribute(
+		    (dom_element *)((node_private_t *)priv)->node,
+		    corestring_dom_draggable, &val) == DOM_NO_ERR &&
+	    val != NULL) {
+		draggable = dom_string_caseless_lwc_isequal(val,
+					corestring_lwc_true_);
+		dom_string_unref(val);
+	}
+
+	return JS_NewBool(ctx, draggable);
+%}
+
+setter HTMLElement::draggable()
+%{
+	dom_string *ds_val = NULL;
+	const char *s = (JS_ToBool(ctx, val) == 1) ? "true" : "false";
+
+	if (dom_string_create((const uint8_t *)s, strlen(s), &ds_val) ==
+			DOM_NO_ERR) {
+		dom_element_set_attribute(
+			(dom_element *)((node_private_t *)priv)->node,
+			corestring_dom_draggable, ds_val);
+		dom_string_unref(ds_val);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* No spell checker and no translator here, so both report their defaults
+ * unless the author said otherwise; what matters is that the round trip
+ * works rather than that the feature exists. */
+getter HTMLElement::spellcheck()
+%{
+	dom_string *val = NULL;
+	bool on = true;
+
+	if (dom_element_get_attribute(
+		    (dom_element *)((node_private_t *)priv)->node,
+		    corestring_dom_spellcheck, &val) == DOM_NO_ERR &&
+	    val != NULL) {
+		on = !dom_string_caseless_lwc_isequal(val,
+					corestring_lwc_false_);
+		dom_string_unref(val);
+	}
+
+	return JS_NewBool(ctx, on);
+%}
+
+setter HTMLElement::spellcheck()
+%{
+	dom_string *ds_val = NULL;
+	const char *s = (JS_ToBool(ctx, val) == 1) ? "true" : "false";
+
+	if (dom_string_create((const uint8_t *)s, strlen(s), &ds_val) ==
+			DOM_NO_ERR) {
+		dom_element_set_attribute(
+			(dom_element *)((node_private_t *)priv)->node,
+			corestring_dom_spellcheck, ds_val);
+		dom_string_unref(ds_val);
+	}
+	return JS_UNDEFINED;
+%}
+
+getter HTMLElement::translate()
+%{
+	dom_string *val = NULL;
+	bool on = true;
+
+	if (dom_element_get_attribute(
+		    (dom_element *)((node_private_t *)priv)->node,
+		    corestring_dom_translate, &val) == DOM_NO_ERR &&
+	    val != NULL) {
+		on = !dom_string_caseless_lwc_isequal(val,
+					corestring_lwc_no) &&
+		     dom_string_byte_length(val) != 0;
+		dom_string_unref(val);
+	}
+
+	return JS_NewBool(ctx, on);
+%}
+
+setter HTMLElement::translate()
+%{
+	dom_string *ds_val = NULL;
+	const char *s = (JS_ToBool(ctx, val) == 1) ? "yes" : "no";
+
+	if (dom_string_create((const uint8_t *)s, strlen(s), &ds_val) ==
+			DOM_NO_ERR) {
+		dom_element_set_attribute(
+			(dom_element *)((node_private_t *)priv)->node,
+			corestring_dom_translate, ds_val);
+		dom_string_unref(ds_val);
+	}
+	return JS_UNDEFINED;
+%}

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>A lifted relative wrapper must not swallow its ancestor's floats</title>
+<style>
+/* hackaday.com's page frame, reduced.
+ *
+ * `overflow-x: hidden` on BODY makes BODY the block formatting context, so
+ * the two page columns -- floats written inside #content -- are on BODY's
+ * float list, not on #content's. #content is `position: relative`, and the
+ * absolutely positioned badge in the header ahead of it is enough to lift
+ * #content into the step-8 pass.
+ *
+ * The lift cannot take the floats with it: they paint from BODY's float
+ * pass, below it. Nothing shows -- #content is transparent -- but the hit
+ * test runs the same passes backwards, so #content, a 100%-wide rectangle
+ * over the whole page, was tried BEFORE the columns and answered every
+ * point in them. Every link in both columns was dead. */
+body { margin: 0; font: 14px sans-serif; background: #fff;
+       overflow-x: hidden; }
+
+#header { position: relative; height: 60px; background: #eee; }
+#badge  { position: absolute; left: 8px; top: 8px;
+          width: 44px; height: 44px; background: #fc0; }
+
+#content { position: relative; }
+#primary   { float: left;  width: 60%; background: #dfe8ff; }
+#secondary { float: right; width: 34%; background: #ffe8df; }
+#primary p, #secondary p { margin: 0; padding: 12px; }
+
+a { display: block; padding: 10px; color: #036; }
+
+#log { clear: both; padding: 8px; }
+.row  { padding: 2px 0; }
+.pass { color: #060; }
+.fail { color: #c00; font-weight: bold; }
+.note { color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+
+<div id="header"><div id="badge"></div></div>
+
+<div id="content">
+	<div id="primary">
+		<p>article river</p>
+		<a href="#" id="storylink">a story in the main column</a>
+	</div>
+	<div id="secondary">
+		<p>IF YOU MISSED IT</p>
+		<a href="#" id="sidelink">a story in the sidebar</a>
+	</div>
+</div>
+
+<div id="log"></div>
+
+<script>
+window.addEventListener('load', function () { run(0); });
+
+function run(attempt) {
+  var log = document.getElementById('log');
+
+  function say(cls, text) {
+    var d = document.createElement('div');
+    d.className = 'row ' + cls;
+    d.textContent = text;
+    log.appendChild(d);
+    console.log('FLOATLIFT ' + text);
+  }
+
+  function id(el) { return (el && el.id) ? '#' + el.id : String(el); }
+
+  var res = [], nothing = 0, i;
+
+  function probe(name, el, want) {
+    var r = el.getBoundingClientRect();
+    var x = r.left + r.width / 2, y = r.top + r.height / 2;
+    var got = document.elementFromPoint(x, y);
+
+    if (got === null)
+      nothing++;
+    res.push({ name: name, x: x, y: y, got: got, want: want });
+  }
+
+  var side = document.getElementById('sidelink');
+  var story = document.getElementById('storylink');
+
+  probe('sidebar link answers its own middle', side, side);
+  probe('main-column link answers its own middle', story, story);
+
+  /* Nothing anywhere: a context that hit-tests nothing at all says nothing
+   * about this, so give the layout one more moment and then bail out. */
+  if (nothing === res.length && attempt === 0) {
+    setTimeout(function () { run(1); }, 500);
+    return;
+  }
+
+  for (i = 0; i < res.length; i++) {
+    var e = res[i];
+
+    if (e.got === null && nothing === res.length) {
+      say('note', 'n/a  ' + e.name +
+          ' -- elementFromPoint answers null everywhere here');
+      continue;
+    }
+    say(e.got === e.want ? 'pass' : 'fail',
+        (e.got === e.want ? 'PASS ' : 'FAIL ') + e.name +
+        ' -- topmost at (' + Math.round(e.x) + ',' + Math.round(e.y) +
+        ') is ' + id(e.got) +
+        (e.got === e.want ? '' : ', expected ' + id(e.want)));
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Form events and select/form bindings</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+fieldset { margin-bottom: 10px; }
+#log { border: 1px solid #888; padding: 6px; height: 180px; overflow: auto;
+       font-family: monospace; font-size: 12px; white-space: pre-wrap; }
+.ok { color: #060; } .bad { color: #a00; }
+</style>
+</head>
+<body>
+
+<h3>Form events / bindings test</h3>
+
+<form id="f" action="test.htm" method="get">
+<fieldset>
+<legend>select</legend>
+<select id="sel" name="lang">
+  <option value="ru">Russian</option>
+  <option value="en" selected>English</option>
+  <option value="it">Italiano</option>
+</select>
+<button type="button" id="setidx">set selectedIndex = 2 (must NOT log change)</button>
+</fieldset>
+
+<fieldset>
+<legend>text</legend>
+<input type="text" id="txt" name="who" value="initial">
+<textarea id="ta" name="note" rows="2">note text</textarea>
+<br><small>type, then click elsewhere: input while typing, change on blur</small>
+</fieldset>
+
+<fieldset>
+<legend>checkbox / radio</legend>
+<input type="checkbox" id="cb" name="cb"> tick
+<input type="radio" name="r" value="a" checked> a
+<input type="radio" name="r" value="b"> b
+</fieldset>
+
+<fieldset>
+<legend>form</legend>
+<input type="reset" value="reset button (core)">
+<button type="button" id="jsreset">form.reset() from JS</button>
+<button type="button" id="probe">probe bindings</button>
+</fieldset>
+</form>
+
+<div id="log"></div>
+
+<script>
+var log = document.getElementById('log');
+function say(msg, cls) {
+  var d = document.createElement('div');
+  if (cls) { d.className = cls; }
+  d.appendChild(document.createTextNode(msg));
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+
+var f = document.getElementById('f');
+var sel = document.getElementById('sel');
+
+/* Events. addEventListener and the on* property are both exercised. */
+sel.addEventListener('change', function (e) {
+  var o = sel.options[sel.selectedIndex];
+  say('select change: index=' + sel.selectedIndex +
+      ' value=' + sel.value +
+      ' option.text=' + (o ? o.text : '?'), 'ok');
+});
+sel.oninput = function () { say('select input', 'ok'); };
+
+document.getElementById('txt').addEventListener('input', function (e) {
+  say('text input: ' + e.target.value, 'ok');
+});
+document.getElementById('txt').addEventListener('change', function (e) {
+  say('text change (blur): ' + e.target.value, 'ok');
+});
+document.getElementById('ta').addEventListener('input', function (e) {
+  say('textarea input: ' + e.target.value.length + ' chars', 'ok');
+});
+document.getElementById('ta').addEventListener('change', function () {
+  say('textarea change (blur)', 'ok');
+});
+document.getElementById('cb').addEventListener('change', function (e) {
+  say('checkbox change: checked=' + e.target.checked, 'ok');
+});
+var rr = f.elements;
+for (var i = 0; i < rr.length; i++) {
+  if (rr[i].type === 'radio') {
+    rr[i].addEventListener('change', function (e) {
+      say('radio change: value=' + e.target.value, 'ok');
+    });
+  }
+}
+
+/* A scripted assignment must move the widget but fire nothing. */
+document.getElementById('setidx').onclick = function () {
+  sel.selectedIndex = 2;
+  say('assigned selectedIndex=2, now reads ' + sel.selectedIndex +
+      ', value=' + sel.value + ' (no change event expected above)');
+};
+
+document.getElementById('jsreset').onclick = function () {
+  f.reset();
+  say('called form.reset(): select index now ' + sel.selectedIndex +
+      ', text now "' + document.getElementById('txt').value + '"');
+};
+
+document.getElementById('probe').onclick = function () {
+  say('--- bindings ---');
+  say('select.length = ' + sel.length);
+  say('select.options.length = ' + sel.options.length);
+  say('select.options[0].value = ' + sel.options[0].value);
+  say('select.options.item(1).text = ' + sel.options.item(1).text);
+  say('select.item(2).value = ' + sel.item(2).value);
+  say('form.length = ' + f.length);
+  say('form.elements.length = ' + f.elements.length);
+  say('form.elements[0].tagName = ' + f.elements[0].tagName);
+  say('form.elements.namedItem("who") = ' +
+      (f.elements.namedItem('who') ? 'found' : 'MISSING'));
+};
+
+say('ready. select starts at index ' + sel.selectedIndex);
+</script>
+
+</body>
+</html>

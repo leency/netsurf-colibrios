@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>background-repeat space/round: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+/* a 20x20 tile: red square with a white centre, as a data: PNG would be,
+   but drawn by an SVG so the test carries no binary */
+.cell { width: 190px; height: 50px; border: 1px solid #888; margin: 6px 0;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Crect width='20' height='20' fill='%23c00'/%3E%3Crect x='6' y='6' width='8' height='8' fill='%23fff'/%3E%3C/svg%3E"); }
+#rep { background-repeat: repeat; }
+#spc { background-repeat: space; }
+#rnd { background-repeat: round; }
+#spx { background-repeat: space no-repeat; background-position: 0 15px; }
+#rdx { background-repeat: round no-repeat; }
+#one { background-repeat: space; width: 30px; background-position: 5px 5px; }
+</style>
+</head>
+<body>
+
+<h1>CSS Backgrounds 3: background-repeat space and round</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<p>190x50 cells, 20x20 tile. Expected: <b>repeat</b> tiles run off the right and bottom edges (9.5 x 2.5 tiles); <b>space</b> shows 9 whole tiles across with equal gaps, first and last flush with the edges, 2 rows with a gap; <b>round</b> shows 10 x 3 tiles, each squeezed to 19x16.7 with no gaps; <b>space no-repeat</b> one spaced row at y=15; <b>round no-repeat</b> one row of 10 squeezed tiles at the top; <b>one</b> is 30px wide so only one tile fits and it sits at 5,5.</p>
+<div class="cell" id="rep">&nbsp;</div>
+<div class="cell" id="spc">&nbsp;</div>
+<div class="cell" id="rnd">&nbsp;</div>
+<div class="cell" id="spx">&nbsp;</div>
+<div class="cell" id="rdx">&nbsp;</div>
+<div class="cell" id="one">&nbsp;</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+
+window.onload = function () {
+	check("computed repeat", cs("rep").backgroundRepeat, "repeat");
+	check("computed space", cs("spc").backgroundRepeat, "space");
+	check("computed round", cs("rnd").backgroundRepeat, "round");
+	check("computed space no-repeat", cs("spx").backgroundRepeat, "space no-repeat");
+	check("computed round no-repeat", cs("rdx").backgroundRepeat, "round no-repeat");
+	check("layout untouched (cell width)", document.getElementById("spc").clientWidth, 190);
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total +
+		" (the cells below are the visual check)";
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "background-repeat space/round: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

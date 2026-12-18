@@ -167,7 +167,32 @@ bool nsfb_plot_glyph8(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int 
  */
 bool nsfb_plot_glyph1(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int pitch, nsfb_colour_t c);
 
+/** Plot a subpixel (LCD) glyph.
+ *
+ * Three coverage bytes per destination pixel -- red, green, blue -- as produced
+ * by FreeType's FT_RENDER_MODE_LCD, blended per channel. \a loc is in whole
+ * pixels, so the source rows are three times as wide; \a pitch is in bytes.
+ *
+ * \return false if the active plotter has no subpixel path, in which case the
+ *         caller should fall back to a greyscale render.
+ */
+bool nsfb_plot_glyph_lcd(nsfb_t *nsfb, nsfb_bbox_t *loc, const uint8_t *pixel, int pitch, nsfb_colour_t c);
+
 /* read rectangle into buffer */
 bool nsfb_plot_readrect(nsfb_t *nsfb, nsfb_bbox_t *rect, nsfb_colour_t *buffer);
+
+/** Bilinear filtering for scaled bitmaps.
+ *
+ * When false (the default) a scaled bitmap is sampled nearest-neighbour, which
+ * is what libnsfb has always done: fast, but photographs shrunk to fit a column
+ * come out crawling with aliasing and thumbnails scaled up come out blocky.
+ * When true, bitmap_scaled() interpolates the four neighbouring source pixels
+ * instead, at a cost of roughly four times the per-pixel work.
+ *
+ * Global rather than per-surface because it is a user preference about how
+ * images should look, not a property of any one framebuffer, and the plotters
+ * are reached through a table that has nowhere to hang state.
+ */
+extern bool nsfb_plot_smooth_scale;
 
 #endif /* _LIBNSFB_PLOT_H */

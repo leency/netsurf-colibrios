@@ -1,0 +1,2 @@
+:root{--base:#ff0000}
+.g{--stops:var(--base) 0%,#ffffff 100%;background:linear-gradient(90deg,var(--stops))}

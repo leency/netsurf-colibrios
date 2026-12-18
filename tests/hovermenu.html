@@ -1,0 +1,30 @@
+<!doctype html>
+<title>hover menu: display:none child revealed by ancestor :hover</title>
+<meta name="ns-sweep" content="manual">
+<style>
+body { font: 15px sans-serif; }
+.nav { display: flex; gap: 24px; border-bottom: 2px solid #ccc; padding: 0 16px; }
+.item { position: relative; padding: 12px; }
+.item:hover { background: #eee; }
+.drop { display: none; position: absolute; top: 100%; left: 0; background: #fff;
+        border: 1px solid #888; padding: 8px 16px; white-space: nowrap; z-index: 300; }
+/* the cnn.com shape: a compound :not() guard in front of the hover rule */
+body:not(.a.b):not(.c.d) .item:hover > .drop { display: block; }
+.menu { display: none; margin: 16px; padding: 16px; background: #ffd; border: 1px solid #aa0; }
+.header--active .menu { display: block; }
+</style>
+<div id="hdr">
+<div class="nav">
+  <div class="item">More <div class="drop">Hover shows this dropdown<br>Line two<br>Line three</div></div>
+  <div class="item">Other <div class="drop">Second dropdown</div></div>
+  <button id="btn"><svg width="20" height="20" viewBox="0 0 20 20"><rect y="3" width="20" height="3"/><rect y="9" width="20" height="3"/><rect y="15" width="20" height="3"/></svg></button>
+</div>
+<div class="menu">Menu opened by the button click (class toggle on #hdr)</div>
+</div>
+<p>1. Hover "More": a dropdown must appear under it and go away when the pointer leaves.<br>
+2. Click the hamburger button: the yellow menu must toggle.</p>
+<script>
+document.getElementById('btn').addEventListener('click', function () {
+  document.getElementById('hdr').classList.toggle('header--active');
+});
+</script>

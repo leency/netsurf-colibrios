@@ -14,10 +14,65 @@
 #include "select/properties/properties.h"
 #include "select/properties/helpers.h"
 
+/**
+ * width is `auto | <length> | fit-content` -- fit-content takes it out of
+ * the plain length-or-auto shape css__cascade_length_auto() handles, so it
+ * gets its own cascade (the css__cascade_min_width() precedent).
+ * bing.com's search-box wrapper is `width: fit-content; margin: auto`
+ * overriding an earlier `width: 62.4%`; with the declaration dropped the
+ * percentage won and the 800px form inside overflowed it to the right.
+ */
 css_error css__cascade_width(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
-	return css__cascade_length_auto(opv, style, state, set_width);
+	uint16_t value = CSS_WIDTH_INHERIT;
+	css_fixed length = 0;
+	uint32_t unit = UNIT_PX;
+
+	if (hasFlagValue(opv) == false) {
+		switch (getValue(opv)) {
+		case WIDTH_SET:
+			value = CSS_WIDTH_SET;
+			length = *((css_fixed *) style->bytecode);
+			advance_bytecode(style, sizeof(length));
+			unit = *((uint32_t *) style->bytecode);
+			advance_bytecode(style, sizeof(unit));
+			break;
+		case WIDTH_FIT_CONTENT_LEN:
+			/* fit-content(<length-percentage>): the argument
+			 * follows exactly as a SET length does. */
+			value = CSS_WIDTH_FIT_CONTENT_LEN;
+			length = *((css_fixed *) style->bytecode);
+			advance_bytecode(style, sizeof(length));
+			unit = *((uint32_t *) style->bytecode);
+			advance_bytecode(style, sizeof(unit));
+			break;
+		case WIDTH_AUTO:
+			value = CSS_WIDTH_AUTO;
+			break;
+		case WIDTH_FIT_CONTENT:
+			value = CSS_WIDTH_FIT_CONTENT;
+			break;
+		case WIDTH_MIN_CONTENT:
+			value = CSS_WIDTH_MIN_CONTENT;
+			break;
+		case WIDTH_MAX_CONTENT:
+			value = CSS_WIDTH_MAX_CONTENT;
+			break;
+		case WIDTH_STRETCH:
+			value = CSS_WIDTH_STRETCH;
+			break;
+		}
+	}
+
+	unit = css__to_css_unit(unit);
+
+	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+			getFlagValue(opv))) {
+		return set_width(state->computed, value, length, unit);
+	}
+
+	return CSS_OK;
 }
 
 css_error css__set_width_from_hint(const css_hint *hint,

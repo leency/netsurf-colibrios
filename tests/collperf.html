@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>live collection length: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<h1>HTMLCollection.length on a mutating document</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+<div id="host"></div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+window.onload = function () {
+	var host = document.getElementById("host");
+	var divs = document.getElementsByTagName("div");
+	var i, t0, t1, n = 0, reads = 0, base, cached, loop;
+
+	/* Calibrate: 20000 reads of a plain attribute through the same
+	 * binding path. Every bound below is relative to this, so a VM that
+	 * is starved by its host (another build running) does not fail a
+	 * test about caching. */
+	t0 = Date.now();
+	for (i = 0; i < 20000; i++)
+		n += host.id.length;
+	base = Date.now() - t0;
+
+	/* A Vue-style render: 2000 nodes go in one at a time, and the
+	 * framework reads a live collection's length between inserts. Each
+	 * read after a mutation has to recount, so this is the worst case
+	 * for a live collection; what it must not be is 12 ms a read. */
+	t0 = Date.now();
+	for (i = 0; i < 2000; i++) {
+		var d = document.createElement("div");
+		d.textContent = "row " + i;
+		host.insertBefore(d, host.firstChild);
+		n = divs.length;
+		reads++;
+	}
+	loop = Date.now() - t0;
+	/* verdict, report, host + the 2000 rows */
+	check("the collection saw every insert", n, 2000 + 3);
+	/* 2000 inserts with a recount each: under 1 ms per insert on an idle
+	 * VM (750 ms measured), so 2 s scaled by the calibration */
+	check("2000 inserts + 2000 length reads under 2 s (scaled)",
+		loop < 2000 * Math.max(1, base / 40), true);
+	report.appendChild(document.createTextNode(
+		"insert+read loop: " + loop + " ms for " + reads + " reads"));
+
+	/* Reads with no mutation in between are cached: 20000 of them must
+	 * cost about what 20000 plain attribute reads cost (2x measured). */
+	t0 = Date.now();
+	for (i = 0; i < 20000; i++)
+		n += divs.length;
+	cached = Date.now() - t0;
+	/* 10x, not 4x: the point is O(1) cached length against an O(n) rescan,
+	 * and one idle host gave 2.2x, 3.4x and 5.4x on the SAME binary in
+	 * three consecutive runs -- at 4x this fixture reported host load as a
+	 * regression on every other sweep. */
+	check("20000 unmutated reads within 10x of 20000 attribute reads",
+		cached <= 10 * Math.max(base, 10), true);
+	report.appendChild(document.createElement("br"));
+	report.appendChild(document.createTextNode(
+		"cached reads: " + cached + " ms for 20000; baseline host.id reads: " +
+		base + " ms"));
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "live collection length: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

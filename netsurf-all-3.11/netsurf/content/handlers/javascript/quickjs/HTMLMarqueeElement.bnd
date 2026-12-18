@@ -1,0 +1,214 @@
+/* HTML marquee element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class HTMLMarqueeElement {
+	private JSValue onbounce;
+	private JSValue onfinish;
+	private JSValue onstart;
+};
+
+init HTMLMarqueeElement(struct dom_html_element *html_marquee_element::html_element);
+
+/* <marquee> still scrolls across the retro corners of the web, and its
+ * attributes are plain reflection.  The port does not animate it -- the
+ * element renders as a block -- so start()/stop() and the three on* handlers
+ * are accepted, stored where relevant, and drive nothing.  What matters is
+ * that reading scrollAmount after writing it round-trips: archived pages
+ * configure the tag from script and then read their own settings back. */
+
+prologue HTMLMarqueeElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLMarqueeElement::behavior()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "behavior");
+%}
+
+setter HTMLMarqueeElement::behavior()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "behavior", val);
+%}
+
+getter HTMLMarqueeElement::bgColor()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "bgcolor");
+%}
+
+setter HTMLMarqueeElement::bgColor()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "bgcolor", val);
+%}
+
+getter HTMLMarqueeElement::direction()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "direction");
+%}
+
+setter HTMLMarqueeElement::direction()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "direction", val);
+%}
+
+getter HTMLMarqueeElement::height()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "height");
+%}
+
+setter HTMLMarqueeElement::height()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "height", val);
+%}
+
+getter HTMLMarqueeElement::hspace()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "hspace");
+%}
+
+setter HTMLMarqueeElement::hspace()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "hspace", val);
+%}
+
+getter HTMLMarqueeElement::vspace()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "vspace");
+%}
+
+setter HTMLMarqueeElement::vspace()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "vspace", val);
+%}
+
+getter HTMLMarqueeElement::width()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "width");
+%}
+
+setter HTMLMarqueeElement::width()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "width", val);
+%}
+
+getter HTMLMarqueeElement::loop()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "loop", -1);
+%}
+
+setter HTMLMarqueeElement::loop()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "loop", val);
+%}
+
+getter HTMLMarqueeElement::scrollAmount()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "scrollamount", 6);
+%}
+
+setter HTMLMarqueeElement::scrollAmount()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "scrollamount", val);
+%}
+
+getter HTMLMarqueeElement::scrollDelay()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "scrolldelay", 85);
+%}
+
+setter HTMLMarqueeElement::scrollDelay()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "scrolldelay", val);
+%}
+
+getter HTMLMarqueeElement::trueSpeed()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "truespeed");
+%}
+
+setter HTMLMarqueeElement::trueSpeed()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "truespeed", val);
+%}
+
+method HTMLMarqueeElement::start()
+%{
+	return JS_UNDEFINED;
+%}
+
+method HTMLMarqueeElement::stop()
+%{
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMarqueeElement::onbounce()
+%{
+	return JS_IsFunction(ctx, priv->onbounce) ?
+		JS_DupValue(ctx, priv->onbounce) : JS_NULL;
+%}
+
+setter HTMLMarqueeElement::onbounce()
+%{
+	JS_FreeValue(ctx, priv->onbounce);
+	priv->onbounce = JS_IsFunction(ctx, val) ?
+		JS_DupValue(ctx, val) : JS_UNDEFINED;
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMarqueeElement::onfinish()
+%{
+	return JS_IsFunction(ctx, priv->onfinish) ?
+		JS_DupValue(ctx, priv->onfinish) : JS_NULL;
+%}
+
+setter HTMLMarqueeElement::onfinish()
+%{
+	JS_FreeValue(ctx, priv->onfinish);
+	priv->onfinish = JS_IsFunction(ctx, val) ?
+		JS_DupValue(ctx, val) : JS_UNDEFINED;
+	return JS_UNDEFINED;
+%}
+
+getter HTMLMarqueeElement::onstart()
+%{
+	return JS_IsFunction(ctx, priv->onstart) ?
+		JS_DupValue(ctx, priv->onstart) : JS_NULL;
+%}
+
+setter HTMLMarqueeElement::onstart()
+%{
+	JS_FreeValue(ctx, priv->onstart);
+	priv->onstart = JS_IsFunction(ctx, val) ?
+		JS_DupValue(ctx, val) : JS_UNDEFINED;
+	return JS_UNDEFINED;
+%}
+

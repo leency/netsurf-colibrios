@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>sourcepoint modal repro — heading pushed above scroll top</title>
+<meta name="ns-sweep" content="measure">
+<style>
+  html,body { margin:0; padding:0; height:100%; font:14px/1.21 "Helvetica Neue", arial, sans-serif; }
+  /* message-container */
+  .message-container {
+    display:flex; justify-content:center;
+    width:997px; height:637px; position:relative; background:#555;
+  }
+  /* .message from customCss @media (min-width:768px) */
+  .message {
+    display:flex; flex-direction:column;
+    position:absolute; top:0; right:0;
+    height:517px;               /* calc(100vh - 60px) - 2*30 padding at 637 viewport */
+    padding:30px;
+    max-width:420px;
+    background:#fff; overflow:hidden;
+  }
+  /* .main-content-row from customCss */
+  .main-content-row {
+    display:flex; flex-direction:row;
+    overflow:scroll;
+    padding-right:24px;
+    width:100%;
+  }
+  /* Column: align=flex-start, vertical=center */
+  .message-column {
+    display:flex; flex-direction:column;
+    justify-content:center; align-items:flex-start;
+  }
+  .heading { font-size:29px; font-weight:bold; margin:0; }
+  .txt { font-size:14px; margin:10px 0; }
+  .btnrow { display:flex; flex-direction:row; margin-top:20px; width:100%; }
+  .btnrow button { flex:1; margin:5px; padding:10px; background:#000; color:#fff; border:0; }
+  .manage { text-align:center; text-decoration:underline; font-weight:600; padding:10px; }
+</style>
+</head>
+<body>
+<div class="message-container">
+  <div class="message">
+    <div class="main-content-row">
+      <div class="message-column">
+        <p class="heading">Our Cookies. Your Choice.</p>
+        <p class="txt">The Weather Channel uses data, cookies and other similar
+        technologies on this browser to optimise our website, and to provide
+        you with weather features and deliver personalised ads. We also use
+        cookies set by 179 other vendors to help us provide services such as
+        content, technology and more.</p>
+        <ul class="txt">
+          <li>Essential cookies can't be turned off because they are used to make our website work.</li>
+          <li>Optional cookies are in your control. Choose which ones to accept in Manage Cookie Settings.</li>
+        </ul>
+        <p class="txt">See our Privacy Policy to learn about the types of personal data we
+        collect, including data about your browser. You can change your
+        preferences any time by going to Cookie Settings at the bottom of all
+        of our web pages.</p>
+        <p class="txt">We use cookies and similar technologies for the following purposes:</p>
+        <ul class="txt">
+          <li>Store and/or access information on a device</li>
+          <li>Personalised advertising and content, advertising and content measurement,
+              audience research and services development</li>
+          <li>Essential technology</li>
+          <li>Functional technology</li>
+          <li>Geographically relevant advertising</li>
+        </ul>
+        <p class="txt">Some vendors process user data on the basis of legitimate interest.</p>
+      </div>
+    </div>
+    <div class="btnrow">
+      <button>Accept all</button>
+      <button>Reject all</button>
+    </div>
+    <div class="manage">Manage cookie settings</div>
+  </div>
+</div>
+<script>
+window.onload = function () {
+  var col = document.querySelector('.message-column');
+  var row = document.querySelector('.main-content-row');
+  var h = document.querySelector('.heading');
+  var out = [
+    'row  h=' + row.clientHeight + ' scrollH=' + row.scrollHeight + ' scrollTop=' + row.scrollTop,
+    'col  h=' + col.offsetHeight,
+    'head top(rel row)=' + (h.getBoundingClientRect().top - row.getBoundingClientRect().top)
+  ].join(' | ');
+  console.log('SPMODAL ' + out);
+  document.title = out;
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>logo mini</title></head>
+<body style="margin:8px">
+<p>A: bare img 300x47</p>
+<img src="cprlogo.svg" width="300" height="47" alt="LOGO-A">
+<p>B: img with max-width:200px</p>
+<img src="cprlogo.svg" width="300" height="47" style="max-width:200px" alt="LOGO-B">
+<p>C: no attrs</p>
+<img src="cprlogo.svg" alt="LOGO-C">
+<p>D: chameleon h30</p>
+<img src="cprpro.svg" style="height:30px" alt="PRO-D">
+<p>E: img in flex a (site-like)</p>
+<div style="display:flex;align-items:center;height:60px;background:#eef">
+<a href="/" style="width:100%;height:100%;display:flex;align-items:center">
+<img src="cprlogo.svg" width="300" height="47" style="max-width:200px" alt="LOGO-E"></a>
+</div>
+<p>F: full logo chain (flex in flex)</p>
+<div style="display:flex;height:60px;background:#efe">
+<div style="flex:1 1;display:flex;align-items:center;justify-content:flex-start">
+<a href="/" style="width:100%;height:100%;display:flex;align-items:center;margin:auto;padding:0">
+<img src="cprlogo.svg" width="300" height="47" style="max-width:200px;margin-right:.75rem" alt="LOGO-F"></a>
+</div>
+<div style="margin-left:auto;width:100%;height:100%;display:flex;align-items:center">
+<span>NAV-HERE</span>
+</div>
+</div>
+<p>G: F + min-width:200 on flex:1 wrapper</p>
+<div style="display:flex;height:60px;background:#fee">
+<div style="flex:1 1;min-width:200px;display:flex;align-items:center">
+<a href="/" style="width:100%;height:100%;display:flex;align-items:center">
+<img src="cprlogo.svg" width="300" height="47" style="max-width:200px" alt="LOGO-G"></a>
+</div>
+<div style="margin-left:auto;width:100%"><span>NAV-G</span></div>
+</div>
+<p>H: F with flex:1 1 auto wrapper</p>
+<div style="display:flex;height:60px;background:#ffe">
+<div style="flex:1 1 auto;display:flex;align-items:center">
+<a href="/" style="width:100%;height:100%;display:flex;align-items:center">
+<img src="cprlogo.svg" width="300" height="47" style="max-width:200px" alt="LOGO-H"></a>
+</div>
+<div style="margin-left:auto;width:100%"><span>NAV-H</span></div>
+</div>
+<p>I: bare div in flex:1 wrapper (no inner flex)</p>
+<div style="display:flex;height:60px;background:#eff">
+<div style="flex:1 1">
+<img src="cprlogo.svg" width="300" height="47" style="max-width:200px" alt="LOGO-I">
+</div>
+<div style="margin-left:auto;width:100%"><span>NAV-I</span></div>
+</div>
+<p>end</p>
+</body></html>

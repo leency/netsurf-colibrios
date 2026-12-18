@@ -40,6 +40,10 @@
 #include "utils/corestrings.h"
 #include "utils/utils.h"
 #include "utils/ring.h"
+#include "utils/file.h"
+
+#include "netsurf/fetch.h"
+#include "desktop/gui_internal.h"
 
 #include "content/fetch.h"
 #include "content/fetchers.h"
@@ -47,6 +51,7 @@
 #include "private.h"
 #include "about.h"
 #include "blank.h"
+#include "srcdoc.h"
 #include "certificate.h"
 #include "config.h"
 #include "chart.h"
@@ -58,6 +63,7 @@
 #include "query_fetcherror.h"
 #include "query_privacy.h"
 #include "query_timeout.h"
+#include "settings.h"
 #include "atestament.h"
 
 typedef bool (*fetch_about_handler)(struct fetch_about_context *);
@@ -322,22 +328,59 @@ static bool fetch_about_logo_handler(struct fetch_about_context *ctx)
 /**
  * Handler to generate about scheme welcome page
  *
+ * Serves res/welcome.html inline rather than redirecting to it. The redirect
+ * upstream uses replaces the address with the resolved file:// path of the
+ * resource, so the start page shows a local filename instead of the name the
+ * user (and the homepage_url setting) knows it by.
+ *
  * \param ctx The fetcher context.
  * \return true if handled false if aborted.
  */
 static bool fetch_about_welcome_handler(struct fetch_about_context *ctx)
 {
-	fetch_msg msg;
+	nsurl *resource_url;
+	char *path = NULL;
+	FILE *fp = NULL;
+	uint8_t buffer[2048];
+	size_t rd;
 
-	/* content is going to return redirect */
-	fetch_set_http_code(ctx->fetchh, 302);
+	resource_url = guit->fetch->get_resource_url("welcome.html");
+	if (resource_url != NULL) {
+		if (netsurf_nsurl_to_path(resource_url, &path) != NSERROR_OK)
+			path = NULL;
+		nsurl_unref(resource_url);
+	}
+	if (path != NULL) {
+		fp = fopen(path, "rb");
+		free(path);
+	}
+	if (fp == NULL) {
+		/* No readable welcome page: the generic error body names the
+		 * URL, which beats a blank window. */
+		return fetch_about_srverror(ctx);
+	}
 
-	msg.type = FETCH_REDIRECT;
-	msg.data.redirect = "resource:welcome.html";
+	fetch_about_set_http_code(ctx, 200);
 
-	fetch_about_send_callback(&msg, ctx);
+	/* Without a charset the page parses as Windows-1252 and its search
+	 * form submits in it: a Cyrillic query has no bytes there. */
+	if (fetch_about_send_header(ctx,
+			"Content-Type: text/html; charset=utf-8"))
+		goto fetch_about_welcome_handler_aborted;
+
+	while ((rd = fread(buffer, 1, sizeof(buffer), fp)) > 0) {
+		if (fetch_about_senddata(ctx, buffer, rd) != NSERROR_OK)
+			goto fetch_about_welcome_handler_aborted;
+	}
+	fclose(fp);
+
+	fetch_about_send_finished(ctx);
 
 	return true;
+
+fetch_about_welcome_handler_aborted:
+	fclose(fp);
+	return false;
 }
 
 
@@ -374,6 +417,16 @@ struct about_handlers about_handler_list[] = {
 		SLEN("welcome"),
 		NULL,
 		fetch_about_welcome_handler,
+		false
+	},
+	{
+		/* the keys of res/settings.cfg, documented and with their
+		 * live values -- the port's own knobs, unlike about:config
+		 * which is every option the core has */
+		"settings",
+		SLEN("settings"),
+		NULL,
+		fetch_about_settings_handler,
 		false
 	},
 	{
@@ -432,6 +485,14 @@ struct about_handlers about_handler_list[] = {
 		SLEN("blank"),
 		NULL,
 		fetch_about_blank_handler,
+		true
+	},
+	{
+		/* the body of an <iframe srcdoc>, parked under ?<id> */
+		"srcdoc",
+		SLEN("srcdoc"),
+		NULL,
+		fetch_about_srcdoc_handler,
 		true
 	},
 	{

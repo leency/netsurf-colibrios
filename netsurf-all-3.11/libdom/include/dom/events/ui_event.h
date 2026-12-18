@@ -13,6 +13,7 @@
 #include <dom/core/string.h>
 
 struct dom_abstract_view;
+struct dom_event;
 
 typedef struct dom_ui_event dom_ui_event;
 
@@ -20,6 +21,9 @@ dom_exception _dom_ui_event_get_view(dom_ui_event *evt,
 		struct dom_abstract_view **view);
 #define dom_ui_event_get_view(e, v) _dom_ui_event_get_view( \
 		(dom_ui_event *) (e), (struct dom_abstract_view **) (v))
+
+bool _dom_event_is_ui_event(struct dom_event *evt);
+#define dom_event_is_ui_event(e) 		_dom_event_is_ui_event((struct dom_event *) (e))
 
 dom_exception _dom_ui_event_get_detail(dom_ui_event *evt,
 		int32_t *detail);

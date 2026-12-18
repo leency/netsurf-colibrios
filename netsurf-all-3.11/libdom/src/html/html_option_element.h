@@ -17,6 +17,8 @@ struct dom_html_option_element {
 			/**< The base class */
 	bool default_selected; /**< Initial selected value */
 	bool default_selected_set; /**< Whether default_selected has been set */
+	bool selected; /**< Selectedness, once dirtied by script or the user */
+	bool selected_set; /**< Whether selectedness has been dirtied */
 };
 
 /* Create a dom_html_option_element object */

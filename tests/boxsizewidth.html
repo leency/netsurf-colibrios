@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>getComputedStyle().width follows box-sizing</title>
+<!--
+  The resolved value of `width` is the used value of the WIDTH PROPERTY, which
+  under `box-sizing: border-box` means the border box, not the content box.
+  Measured in Chrome:
+
+      border-box  width:50% of 900, padding 0 10px -> computed 450px,
+                                                      offsetWidth 450
+      content-box width:50% of 900, padding 0 10px -> computed 450px,
+                                                      offsetWidth 470
+
+  i.e. the same number for a different box, chosen by box-sizing.
+
+  This port answered with the content width either way, so a border-box
+  element read 20px narrower than it is. masonry takes its columnWidth from
+  get-size, which prefers the computed width over offsetWidth, so
+  thegoodocs.com laid three 325px cards out on a 305px pitch and every column
+  overlapped its neighbour by 20px (2026-08-30).
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 34em; }
+
+/* A fixed 900px host so the percentages are exact whatever the window is. */
+#host { position: absolute; left: -9999px; top: 0; width: 900px; }
+#host div { background: #eee; }
+</style>
+
+<h1>Computed width vs <code>box-sizing</code></h1>
+<p class=lede><code>getComputedStyle(el).width</code> is the used value of the
+<em>width property</em>, in the element's own box-sizing.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=host>
+  <div id=bb  style="box-sizing:border-box;width:50%;padding:0 10px"></div>
+  <div id=cb  style="box-sizing:content-box;width:50%;padding:0 10px"></div>
+  <div id=bbp style="box-sizing:border-box;width:200px;padding:1px 2px 3px 4px;
+		     border-style:solid;border-width:1px 2px 3px 4px"></div>
+  <div id=cbp style="box-sizing:content-box;width:200px;padding:0 10px;
+		     border:solid 5px"></div>
+  <div id=bbh style="box-sizing:border-box;height:100px;padding:10px 0"></div>
+  <div id=cbh style="box-sizing:content-box;height:100px;padding:10px 0"></div>
+</div>
+
+<script>
+window.addEventListener('load', function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+
+	function check(name, want, got) {
+		var ok = String(got) === String(want);
+		var cls = ok ? 'ok' : 'bad';
+		var tr;
+
+		if (ok) {
+			pass++;
+		} else {
+			fail++;
+			try {
+				console.log('BOXSIZEWIDTH FAIL ' + name +
+					    ': want ' + want + ', got ' + got);
+			} catch (e) { }
+		}
+		tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = got;
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function w(id) {
+		return Math.round(parseFloat(window.getComputedStyle(
+			document.getElementById(id)).width));
+	}
+	function h(id) {
+		return Math.round(parseFloat(window.getComputedStyle(
+			document.getElementById(id)).height));
+	}
+	function off(id) {
+		return document.getElementById(id).offsetWidth;
+	}
+
+	/* 50% of 900 = 450, exactly: a percentage that needs no rounding, so
+	 * the check is about box-sizing and not about subpixels. */
+	check('border-box 50%: computed width is the BORDER box',
+	      450, w('bb'));
+	check('  ...and offsetWidth agrees', 450, off('bb'));
+	check('content-box 50%: computed width is the CONTENT box',
+	      450, w('cb'));
+	check('  ...and offsetWidth adds the padding', 470, off('cb'));
+
+	check('border-box 200px with padding and border', 200, w('bbp'));
+	check('  ...and offsetWidth agrees', 200, off('bbp'));
+	check('content-box 200px with padding and border', 200, w('cbp'));
+	check('  ...and offsetWidth adds both', 230, off('cbp'));
+
+	check('border-box height:100px is the border box', 100, h('bbh'));
+	check('content-box height:100px is the content box', 100, h('cbh'));
+
+	/* What get-size (masonry, isotope) actually derives from this. */
+	check('get-size style-width == offsetWidth for border-box',
+	      true, w('bb') === off('bb'));
+
+	(function () {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}());
+	try {
+		console.log('BOXSIZEWIDTH pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}, false);
+</script>

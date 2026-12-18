@@ -614,6 +614,49 @@ static size_t nsurl__get_longest_section(struct url_markers *m)
 
 
 /**
+ * Test whether a port is the default for its scheme
+ *
+ * \param scheme_type	Scheme the port was given with
+ * \param port		Port digits (not NUL terminated)
+ * \param len		Number of digits
+ * \return true iff the port is the scheme's default, and so redundant
+ *
+ * A default port is not part of the URL: https://host:443/ is https://host/.
+ * This matters beyond tidiness -- the origin is serialised from scheme, host
+ * and port, so leaving the :443 in splits a site's localStorage into two
+ * areas depending on which form of the URL the code that stored it used.
+ */
+static bool nsurl__port_is_default(enum nsurl_scheme_type scheme_type,
+		const char *port, size_t len)
+{
+	unsigned int val = 0;
+	unsigned int def;
+	size_t i;
+
+	switch (scheme_type) {
+	case NSURL_SCHEME_HTTP:		def = 80;	break;
+	case NSURL_SCHEME_HTTPS:	def = 443;	break;
+	case NSURL_SCHEME_FTP:		def = 21;	break;
+	default:			return false;
+	}
+
+	if (len == 0)
+		return false;
+
+	/* The digits are already known to be digits, but a port written with
+	 * leading zeros, or one too long to be a port at all, must not be
+	 * compared as text. */
+	for (i = 0; i < len; i++) {
+		val = val * 10 + (unsigned int) (port[i] - '0');
+		if (val > 65535)
+			return false;
+	}
+
+	return val == def;
+}
+
+
+/**
  * Create the components of a NetSurf URL object for a section of a URL string
  *
  * \param url_s		URL string
@@ -885,14 +928,12 @@ static nserror nsurl__create_from_section(const char * const url_s,
 				sec_start = norm_start + colon - pegs->at +
 						skip;
 				if (url->scheme != NULL &&
-						url->scheme_type ==
-						NSURL_SCHEME_HTTP &&
+						nsurl__port_is_default(
+						url->scheme_type, sec_start,
 						length -
-						(colon - pegs->at + skip) == 2 &&
-						*sec_start == '8' &&
-						*(sec_start + 1) == '0') {
-					/* Scheme is http, and port is default
-					 * (80) */
+						(colon - pegs->at + skip))) {
+					/* Port is the scheme's default: it is
+					 * not part of the URL */
 					flags |= NSURL_F_NO_PORT;
 				}
 

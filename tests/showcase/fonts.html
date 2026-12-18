@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Шрифты: все семейства и начертания</title>
+<style>
+body { font-family: sans-serif; margin: 16px; font-size: 13px; }
+h1 { font-size: 20px; }
+h2 { font-size: 16px; margin-top: 26px; border-bottom: 1px solid #ccc; }
+table { border-collapse: collapse; margin: 8px 0; }
+td, th { border: 1px solid #ccc; padding: 3px 8px; text-align: left;
+         vertical-align: baseline; }
+th { background: #eee; font-size: 11px; font-weight: bold; }
+.slot { font-size: 11px; color: #666; font-family: monospace; }
+.warn { color: #a00; }
+.spec { font-size: 60px; line-height: 1.1; margin: 4px 0; }
+.rule { font-size: 11px; color: #444; margin: 4px 0 10px 0; }
+
+.sans { font-family: sans-serif; }
+.serif { font-family: serif; }
+.mono { font-family: monospace; }
+.curs { font-family: cursive; }
+.fant { font-family: fantasy; }
+.b { font-weight: bold; }
+.i { font-style: italic; }
+.o { font-style: oblique; }
+</style>
+</head>
+<body>
+
+<h1>Шрифты: все семейства и начертания</h1>
+
+<p class="rule">Порт держит двадцать один слот (<span class="slot">fb_faces[]</span>
+в font_freetype.c): пять семейств по четыре начертания плюс emoji. Выбор идёт по
+<span class="slot">family</span> + <span class="slot">weight</span> +
+<span class="slot">FONTF_ITALIC</span>. Файлов при этом девять, остальное —
+псевдонимы и наклонные дубли; эта страница показывает, где что.</p>
+
+<h2>1. Матрица: семейство × начертание</h2>
+
+<table>
+<tr><th>CSS</th><th>обычное</th><th>жирное</th><th>курсив</th><th>жирный курсив</th></tr>
+
+<tr>
+  <td class="slot">sans-serif</td>
+  <td class="sans">Шрифт Handgloves 123</td>
+  <td class="sans b">Шрифт Handgloves 123</td>
+  <td class="sans i">Шрифт Handgloves 123</td>
+  <td class="sans b i">Шрифт Handgloves 123</td>
+</tr>
+<tr class="slot">
+  <td>файл</td>
+  <td>sans.ttf</td>
+  <td>sans_serif_bold.ttf</td>
+  <td>sans_serif_italic.ttf</td>
+  <td>sans_serif_italic_bold.ttf</td>
+</tr>
+
+<tr>
+  <td class="slot">serif</td>
+  <td class="serif">Шрифт Handgloves 123</td>
+  <td class="serif b">Шрифт Handgloves 123</td>
+  <td class="serif i">Шрифт Handgloves 123</td>
+  <td class="serif b i">Шрифт Handgloves 123</td>
+</tr>
+<tr class="slot">
+  <td>файл</td>
+  <td>serif.ttf</td>
+  <td>serif_bold.ttf</td>
+  <td>serif.ttf + сдвиг 12°</td>
+  <td>serif_bold.ttf + сдвиг 12°</td>
+</tr>
+
+<tr>
+  <td class="slot">monospace</td>
+  <td class="mono">Шрифт Handgloves 123</td>
+  <td class="mono b">Шрифт Handgloves 123</td>
+  <td class="mono i">Шрифт Handgloves 123</td>
+  <td class="mono b i">Шрифт Handgloves 123</td>
+</tr>
+<tr class="slot">
+  <td>файл</td>
+  <td>monospace.ttf</td>
+  <td>monospace_bold.ttf</td>
+  <td>monospace.ttf + сдвиг 12°</td>
+  <td>monospace_bold.ttf + сдвиг 12°</td>
+</tr>
+
+<tr>
+  <td class="slot">cursive</td>
+  <td class="curs">Шрифт Handgloves 123</td>
+  <td class="curs b">Шрифт Handgloves 123</td>
+  <td class="curs i">Шрифт Handgloves 123</td>
+  <td class="curs b i">Шрифт Handgloves 123</td>
+</tr>
+<tr class="slot">
+  <td>файл</td>
+  <td colspan="4">cursive.ttf нет → четыре слота сами берут четыре
+      sans-слота, то есть настоящие FreeSans Regular/Bold/Oblique/BoldOblique.
+      Строка должна выглядеть ровно как sans выше</td>
+</tr>
+
+<tr>
+  <td class="slot">fantasy</td>
+  <td class="fant">Шрифт Handgloves 123</td>
+  <td class="fant b">Шрифт Handgloves 123</td>
+  <td class="fant i">Шрифт Handgloves 123</td>
+  <td class="fant b i">Шрифт Handgloves 123</td>
+</tr>
+<tr class="slot">
+  <td>файл</td>
+  <td colspan="4">fantasy.ttf нет → то же самое, четыре sans-слота</td>
+</tr>
+</table>
+
+<p class="rule">Ожидаемо: у sans все четыре клетки различаются — там четыре
+настоящих файла. У serif и monospace наклонные клетки тоже отличаются от прямых,
+но это синтетика: тот же контур, сдвинутый на 12°, а не отдельный рисунок
+курсива. Отличить можно по букве «a» — у настоящей антиквенной италики она
+одноэтажная, у сдвинутой остаётся двухэтажной. У cursive и fantasy своих файлов
+нет, поэтому их четыре строки должны совпасть со строками sans — включая
+жирную и наклонную, которые раньше в этих семействах не работали вовсе.</p>
+
+<h2>2. font-style: italic против oblique</h2>
+
+<p>Обе ветки в <span class="slot">fb_fill_scalar()</span> ведут в один слот, так
+что различий быть не должно:</p>
+<table>
+<tr><th></th><th>italic</th><th>oblique</th></tr>
+<tr><td class="slot">sans</td>
+    <td class="sans i">Наклонный Handgloves</td>
+    <td class="sans o">Наклонный Handgloves</td></tr>
+<tr><td class="slot">serif</td>
+    <td class="serif i">Наклонный Handgloves</td>
+    <td class="serif o">Наклонный Handgloves</td></tr>
+<tr><td class="slot">mono</td>
+    <td class="mono i">Наклонный Handgloves</td>
+    <td class="mono o">Наклонный Handgloves</td></tr>
+</table>
+
+<h2>3. Порог жирности</h2>
+
+<p class="rule">Слот переключается на BOLD_WEIGHT, всё что ниже идёт в обычный
+файл. Ступенька должна быть ровно одна, между двумя соседними значениями.</p>
+<table>
+<tr><th>weight</th><th>sans</th><th>serif</th><th>mono</th></tr>
+<tr><td class="slot">100</td><td class="sans" style="font-weight:100">Handgloves Шрифт</td><td class="serif" style="font-weight:100">Handgloves Шрифт</td><td class="mono" style="font-weight:100">Handgloves</td></tr>
+<tr><td class="slot">300</td><td class="sans" style="font-weight:300">Handgloves Шрифт</td><td class="serif" style="font-weight:300">Handgloves Шрифт</td><td class="mono" style="font-weight:300">Handgloves</td></tr>
+<tr><td class="slot">400</td><td class="sans" style="font-weight:400">Handgloves Шрифт</td><td class="serif" style="font-weight:400">Handgloves Шрифт</td><td class="mono" style="font-weight:400">Handgloves</td></tr>
+<tr><td class="slot">500</td><td class="sans" style="font-weight:500">Handgloves Шрифт</td><td class="serif" style="font-weight:500">Handgloves Шрифт</td><td class="mono" style="font-weight:500">Handgloves</td></tr>
+<tr><td class="slot">600</td><td class="sans" style="font-weight:600">Handgloves Шрифт</td><td class="serif" style="font-weight:600">Handgloves Шрифт</td><td class="mono" style="font-weight:600">Handgloves</td></tr>
+<tr><td class="slot">700</td><td class="sans" style="font-weight:700">Handgloves Шрифт</td><td class="serif" style="font-weight:700">Handgloves Шрифт</td><td class="mono" style="font-weight:700">Handgloves</td></tr>
+<tr><td class="slot">900</td><td class="sans" style="font-weight:900">Handgloves Шрифт</td><td class="serif" style="font-weight:900">Handgloves Шрифт</td><td class="mono" style="font-weight:900">Handgloves</td></tr>
+</table>
+
+<h2>4. Покрытие: что каждое семейство умеет</h2>
+
+<p class="rule">Пустой прямоугольник значит, что глифа нет ни в самом файле, ни
+в emoji.ttf, к которому уходит fallback.</p>
+
+<table>
+<tr><th>письменность</th><th>sans (FreeSans, 4622)</th><th>serif (DejaVu Serif, 3447)</th><th>mono (DejaVu Sans Mono, 3322)</th></tr>
+<tr><td class="slot">латиница</td><td class="sans">Quick brown fox</td><td class="serif">Quick brown fox</td><td class="mono">Quick brown fox</td></tr>
+<tr><td class="slot">кириллица</td><td class="sans">Съешь ещё этих булок</td><td class="serif">Съешь ещё этих булок</td><td class="mono">Съешь ещё этих булок</td></tr>
+<tr><td class="slot">диакритика</td><td class="sans">àéîõü ñç ĝŵ ăţ łż</td><td class="serif">àéîõü ñç ĝŵ ăţ łż</td><td class="mono">àéîõü ñç ĝŵ ăţ łż</td></tr>
+<tr><td class="slot">греческий</td><td class="sans">Ζεύς ὁ λόγος αβγδ</td><td class="serif">Ζεύς ὁ λόγος αβγδ</td><td class="mono">Ζεύς ὁ λόγος αβγδ</td></tr>
+<tr><td class="slot">валюты</td><td class="sans">$ € £ ¥ ₽ ₴ ₸ ₿</td><td class="serif">$ € £ ¥ ₽ ₴ ₸ ₿</td><td class="mono">$ € £ ¥ ₽ ₴ ₸ ₿</td></tr>
+<tr><td class="slot">типографика</td><td class="sans">« » „ “ — – … † ‡ ‰ №</td><td class="serif">« » „ “ — – … † ‡ ‰ №</td><td class="mono">« » „ “ — – … † ‡ ‰ №</td></tr>
+<tr><td class="slot">математика</td><td class="sans">± × ÷ ≈ ≠ ≤ ≥ ∞ √ ∑ ∫ ∂</td><td class="serif">± × ÷ ≈ ≠ ≤ ≥ ∞ √ ∑ ∫ ∂</td><td class="mono">± × ÷ ≈ ≠ ≤ ≥ ∞ √ ∑ ∫ ∂</td></tr>
+<tr><td class="slot">стрелки/боксы</td><td class="sans">← ↑ → ↓ ⇒ ▲ ▼ ● ■ □ ✓ ✗</td><td class="serif">← ↑ → ↓ ⇒ ▲ ▼ ● ■ □ ✓ ✗</td><td class="mono">← ↑ → ↓ ⇒ ▲ ▼ ● ■ □ ✓ ✗</td></tr>
+<tr><td class="slot">псевдографика</td><td class="sans">┌─┬─┐ │ ├─┼─┤ └─┴─┘ ░▒▓█</td><td class="serif">┌─┬─┐ │ ├─┼─┤ └─┴─┘ ░▒▓█</td><td class="mono">┌─┬─┐ │ ├─┼─┤ └─┴─┘ ░▒▓█</td></tr>
+<tr><td class="slot">иврит</td><td class="sans">אבגד שלום</td><td class="serif">אבגד שלום</td><td class="mono">אבגד שלום</td></tr>
+<tr><td class="slot">арабица</td><td class="sans">ابجد سلام</td><td class="serif">ابجد سلام</td><td class="mono">ابجد سلام</td></tr>
+<tr><td class="slot">армянский</td><td class="sans">Բարեւ աբգդ</td><td class="serif">Բարեւ աբգդ</td><td class="mono">Բարեւ աբգդ</td></tr>
+<tr><td class="slot">грузинский</td><td class="sans">გამარჯობა</td><td class="serif">გამარჯობა</td><td class="mono">გამარჯობა</td></tr>
+<tr><td class="slot">деванагари</td><td class="sans">नमस्ते अआइई</td><td class="serif">नमस्ते अआइई</td><td class="mono">नमस्ते अआइई</td></tr>
+<tr><td class="slot">CJK</td><td class="sans">漢字 かな 한글</td><td class="serif">漢字 かな 한글</td><td class="mono">漢字 かな 한글</td></tr>
+</table>
+
+<h2>5. emoji.ttf как fallback</h2>
+
+<p class="rule">Эмодзи в текстовом шрифте нет, они приходят из emoji.ttf
+(Twemoji Mozilla, COLRv0). Проверяется, что подмена работает во всех трёх
+семействах и не сбивает базовую линию.</p>
+
+<table>
+<tr><td class="slot">sans</td><td class="sans">Сборка ✅ прошла, но 🔥 есть нюанс ⚠️ — жми 🚀</td></tr>
+<tr><td class="slot">serif</td><td class="serif">Сборка ✅ прошла, но 🔥 есть нюанс ⚠️ — жми 🚀</td></tr>
+<tr><td class="slot">mono</td><td class="mono">Сборка ✅ прошла, но 🔥 есть нюанс ⚠️ — жми 🚀</td></tr>
+<tr><td class="slot">sans bold</td><td class="sans b">Сборка ✅ прошла, но 🔥 есть нюанс ⚠️ — жми 🚀</td></tr>
+<tr><td class="slot">sans italic</td><td class="sans i">Сборка ✅ прошла, но 🔥 есть нюанс ⚠️ — жми 🚀</td></tr>
+</table>
+
+<h2>6. Кернинг</h2>
+
+<p class="rule">Порт кернит через FT_Get_Kerning, то есть по legacy-таблице
+<span class="slot">kern</span>. У FreeSans 464 пары, у DejaVu Serif 1367,
+у DejaVu Sans Mono ноль (и не нужно). Пары должны подтягиваться, у моно —
+строго нет.</p>
+
+<p class="spec sans">AV To Yo Wa LT P, F.</p>
+<p class="spec serif">AV To Yo Wa LT P, F.</p>
+<p class="spec mono">AV To Yo Wa LT P, F.</p>
+
+<h2>7. Кегли</h2>
+
+<p class="rule">Один и тот же текст от 8 до 48 px: хинтер должен держать стебли
+ровными на мелких кеглях и не ломать пропорции на крупных.</p>
+
+<p class="sans" style="font-size:8px">8px — Шрифт Handgloves, съешь ещё булок 0123456789</p>
+<p class="sans" style="font-size:10px">10px — Шрифт Handgloves, съешь ещё булок 0123456789</p>
+<p class="sans" style="font-size:11px">11px — Шрифт Handgloves, съешь ещё булок 0123456789</p>
+<p class="sans" style="font-size:13px">13px — Шрифт Handgloves, съешь ещё булок 0123456789</p>
+<p class="sans" style="font-size:16px">16px — Шрифт Handgloves, съешь ещё булок</p>
+<p class="sans" style="font-size:24px">24px — Шрифт Handgloves, съешь ещё</p>
+<p class="sans" style="font-size:32px">32px — Шрифт Handgloves</p>
+<p class="sans" style="font-size:48px">48px — Handgloves</p>
+
+<p class="rule">То же для serif и mono, только мелкий конец — там хинтовано
+меньше глифов, и провалы видны раньше.</p>
+<p class="serif" style="font-size:8px">8px serif — Шрифт Handgloves, съешь ещё булок 0123456789</p>
+<p class="serif" style="font-size:11px">11px serif — Шрифт Handgloves, съешь ещё булок 0123456789</p>
+<p class="serif" style="font-size:13px">13px serif — Шрифт Handgloves, съешь ещё булок 0123456789</p>
+<p class="mono" style="font-size:8px">8px mono — Шрифт Handgloves 0123456789</p>
+<p class="mono" style="font-size:11px">11px mono — Шрифт Handgloves 0123456789</p>
+<p class="mono" style="font-size:13px">13px mono — Шрифт Handgloves 0123456789</p>
+
+<h2>8. Смешанные строки</h2>
+
+<p class="rule">Переключение слота внутри одной строки: базовая линия и
+межстрочный интервал не должны прыгать.</p>
+
+<p>Обычный текст, <b>жирный кусок</b>, <i>курсивный кусок</i>,
+<b><i>жирный курсив</i></b>, <code>кусок кода</code> и снова обычный — всё в
+одной строке.</p>
+
+<p class="serif">Serif-абзац с <b>жирным</b>, <i>курсивом</i> (синтетический
+наклон) и <span class="mono">моноширинной вставкой</span> внутри.</p>
+
+<p class="rule">Ширины у синтетического наклона обязаны совпадать с прямым
+начертанием — сдвиг не трогает advance. Две строки ниже должны кончаться
+на одном и том же месте:</p>
+<p class="mono">0123456789 abcdefghij ABCDEFGHIJ |</p>
+<p class="mono i">0123456789 abcdefghij ABCDEFGHIJ |</p>
+<p class="serif">Одинаковая длина строки, прямое начертание. |</p>
+<p class="serif i">Одинаковая длина строки, прямое начертание. |</p>
+
+<p>Кириллица и латиница вперемешку: NetSurf на ColibriOS рендерит текст через
+FreeType, кэш глифов — FTC_ImageCache, 0x1234 байт.</p>
+
+<h2>9. Служебное</h2>
+
+<p class="rule">Файлов девять, слотов двадцать один: пять семейств по четыре
+начертания плюс emoji. Различимых начертаний двенадцать — sans R/B/I/BI
+настоящими файлами, serif и mono R/B файлами и I/BI сдвигом, cursive и fantasy
+целиком псевдонимами sans. Наклонные слоты — дубли faceid поверх тех же файлов:
+ни байта на диске, ни одного нового .ttf.</p>
+
+<pre>sans.ttf                      FreeSans / Regular         upem 1000  cmap 4622
+sans_serif_bold.ttf           FreeSans / Bold            upem 1000  cmap 2653
+sans_serif_italic.ttf         FreeSans / Oblique         upem 1000  cmap 2547
+sans_serif_italic_bold.ttf    FreeSans / Bold Oblique    upem 1000  cmap 2380
+serif.ttf                     DejaVu Serif / Book        upem 2048  cmap 3447
+serif_bold.ttf                DejaVu Serif / Bold        upem 2048  cmap 3443
+monospace.ttf                 DejaVu Sans Mono / Book    upem 2048  cmap 3322
+monospace_bold.ttf            DejaVu Sans Mono / Bold    upem 2048  cmap 3261
+emoji.ttf                     Twemoji Mozilla / Regular  upem  512  cmap 1418</pre>
+
+</body>
+</html>

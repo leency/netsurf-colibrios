@@ -1,0 +1,97 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>sheetmerge: settled inline sheets merged into one</title>
+<!--
+  Checks that the freeze-merge of consecutive inline <style> slots
+  (html_css_merge_runs, css.c) is invisible to the cascade:
+
+    - later sheets still override earlier ones (slot order = cascade order)
+    - a sheet with a media attribute that does not apply stays out
+    - a disabled sheet stays out
+    - a truncated sheet (unbalanced brace) is excluded from the run and does
+      not swallow the sheets after it
+    - a sheet edited late leaves the run and its new rules apply
+    - a sheet appended late applies
+
+  The run only forms after KOS_MERGE_QUIET_MS (2 s) of quiet plus a context
+  rebuild, so the checks run at 3.5 s and again at 6 s after a late edit.
+  Log: `SHEETMERGE head=N n=M ...` in NSDBG.TXT, then `JSLOG SHEETMERGE
+  PASS`/`FAIL ...`.
+-->
+<style>#a { color: rgb(255, 0, 0); width: 10px; }</style>
+<style>#a { color: rgb(0, 128, 0); }</style>
+<style>#b { color: rgb(0, 0, 255); } .k { padding-left: 3px; }</style>
+<style>#b { color: rgb(0, 0, 0); } .k { padding-left: 7px; }</style>
+<style media="print">#a { width: 99px; }</style>
+<style>#c { margin-left: 5px; }</style>
+<style id="dis">#c { margin-left: 44px; }</style>
+<script>
+/* A `disabled` CONTENT attribute on <style> means nothing in browsers; the
+ * IDL property is what disables a sheet. Set it before first layout. */
+document.getElementById('dis').disabled = true;
+</script>
+<style>#c { margin-left: 6px; }</style>
+<style>#d { height: 12px; }
+/* truncated on purpose: missing the closing brace */
+#d { height: 77px;</style>
+<style>#e { height: 21px; }</style>
+<style>#f { line-height: 30px; }</style>
+<style>#f { line-height: 31px; }</style>
+<style id="late">#g { width: 40px; }</style>
+<style>#g { width: 41px; }</style>
+<style>#h { width: 50px; }</style>
+<style>#h { width: 51px; } .k { padding-left: 9px; }</style>
+<body>
+<div id="a">a</div><div id="b">b</div><div id="c">c</div><div id="d">d</div>
+<div id="e">e</div><div id="f">f</div><div id="g">g</div><div id="h">h</div>
+<div id="k" class="k">k</div><div id="m">m</div>
+<pre id="out">running...</pre>
+<script>
+function cs(id, p) { return getComputedStyle(document.getElementById(id))[p]; }
+function check(label, expect) {
+  var fails = [];
+  for (var id in expect) {
+    var got = cs(id, expect[id][0]);
+    if (got !== expect[id][1])
+      fails.push(id + '.' + expect[id][0] + '=' + got + ' (want ' + expect[id][1] + ')');
+  }
+  var msg = 'SHEETMERGE ' + label + ' ' + (fails.length ? 'FAIL ' + fails.join('; ') : 'PASS');
+  console.log(msg);
+  document.getElementById('out').textContent += '\n' + msg;
+  return fails.length === 0;
+}
+var base = {
+  a: ['color', 'rgb(0, 128, 0)'],      /* later sheet wins */
+  b: ['color', 'rgb(0, 0, 0)'],
+  k: ['paddingLeft', '9px'],           /* last of three .k rules */
+  c: ['marginLeft', '6px'],            /* disabled sheet stays out */
+  d: ['height', '77px'],               /* EOF closes the unterminated block
+                                          (CSS Syntax 3), so the second rule
+                                          applies -- Chrome agrees */
+  e: ['height', '21px'],               /* ...and does not swallow the next sheet */
+  f: ['lineHeight', '31px'],
+  g: ['width', '41px'],
+  h: ['width', '51px'],
+};
+setTimeout(function () {
+  check('t=0.5s', base);
+}, 500);
+setTimeout(function () {
+  /* by now the run has settled and (after a rebuild) merged */
+  var s = document.createElement('style');
+  s.textContent = '#m { width: 60px; }';
+  document.head.appendChild(s);        /* late append: forces a rebuild */
+  setTimeout(function () {
+    var e = Object.assign({}, base, { m: ['width', '60px'] });
+    check('t=3.5s merged+append', e);
+    /* edit a member: it must leave the run and its new rule must win */
+    document.getElementById('late').textContent = '#g { width: 40px; height: 33px; }';
+    setTimeout(function () {
+      var e2 = Object.assign({}, e, { g: ['height', '33px'] });
+      e2.g = ['height', '33px'];
+      check('t=6s edited member', e2);
+      check('t=6s width still cascades', { g: ['width', '41px'] });
+    }, 2500);
+  }, 500);
+}, 3000);
+</script>

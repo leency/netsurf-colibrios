@@ -101,6 +101,62 @@ css_fixed css__number_from_string(const uint8_t *data, size_t len,
 		}
 	}
 
+	/* An exponent, which CSS Syntax 3 allows on a number (not on an
+	 * integer). Applied here rather than left to the caller because the
+	 * caller only sees `consumed`, and stopping short of the exponent
+	 * would hand a DIMENSION's unit parser "e38px" as its unit.
+	 *
+	 * css_fixed is 22.10, so anything past ~2^21 saturates -- which is
+	 * exactly what a sheet writing `3.40282e38px` for "a radius larger
+	 * than this box" wants anyway. */
+	if (int_only == false && len > 1 && (ptr[0] == 'e' || ptr[0] == 'E')) {
+		const uint8_t *eptr = ptr + 1;
+		size_t elen = len - 1;
+		int esign = 1;
+		int32_t exp = 0;
+
+		if (eptr[0] == '+' || eptr[0] == '-') {
+			if (eptr[0] == '-')
+				esign = -1;
+			eptr++;
+			elen--;
+		}
+
+		if (elen > 0 && '0' <= eptr[0] && eptr[0] <= '9') {
+			while (elen > 0 && '0' <= eptr[0] && eptr[0] <= '9') {
+				/* Clamped: past 1e38 the value saturates
+				 * either way, and this keeps the scaling
+				 * loops below bounded. */
+				if (exp < 64)
+					exp = exp * 10 + (eptr[0] - '0');
+				eptr++;
+				elen--;
+			}
+
+			ptr = eptr;
+			len = elen;
+
+			while (exp-- > 0) {
+				if (esign > 0) {
+					if (intpart >= (1 << 21)) {
+						intpart = (1 << 21);
+						break;
+					}
+					intpart = intpart * 10 +
+						((fracpart * 10) >> 10);
+					fracpart = (fracpart * 10) &
+							((1 << 10) - 1);
+				} else {
+					if (intpart == 0 && fracpart == 0)
+						break;
+					fracpart = ((intpart % 10) * (1 << 10)
+							+ fracpart) / 10;
+					intpart /= 10;
+				}
+			}
+		}
+	}
+
 	*consumed = ptr - data;
 
 	if (sign > 0) {

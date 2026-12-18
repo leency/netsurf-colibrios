@@ -2244,6 +2244,22 @@ p:before { content: open-quote url('http://picodrive.acornarcade.com/') " : " at
 #reset
 
 #data
+* { line-height: calc(3 / 2); }
+#errors
+#expected
+| 1 *
+|   0x0200002c 0x00000600
+#reset
+
+#data
+* { line-height: calc(1.5); }
+#errors
+#expected
+| 1 *
+|   0x0200002c 0x00000600
+#reset
+
+#data
 * { line-height: 1.2 !important; }
 #errors
 #expected

@@ -17,7 +17,26 @@
 css_error css__cascade_orphans(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
-	return css__cascade_number(opv, style, state, set_orphans);
+	/* Not css__cascade_number(): that helper passes value 0 --
+	 * CSS_ORPHANS_INHERIT -- for a set count, so the computed style
+	 * carried the number but claimed "inherit" and compose replaced it
+	 * with the parent's value. NetSurf smuggles pointer-events through
+	 * orphans (netsurf css/customprops.c), which is how this surfaced. */
+	uint16_t value = CSS_ORPHANS_INHERIT;
+	css_fixed count = 0;
+
+	if (hasFlagValue(opv) == false) {
+		value = CSS_ORPHANS_SET;
+		count = *((css_fixed *) style->bytecode);
+		advance_bytecode(style, sizeof(count));
+	}
+
+	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+			getFlagValue(opv))) {
+		return set_orphans(state->computed, value, count);
+	}
+
+	return CSS_OK;
 }
 
 css_error css__set_orphans_from_hint(const css_hint *hint,

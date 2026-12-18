@@ -46,6 +46,17 @@ struct dom_nodelist {
 	} data;
 
 	uint32_t refcnt;		/**< Reference count */
+
+	/**
+	 * Memoised walk. See the note above dom_nodelist_get_length().
+	 * Valid only while cache_gen equals the owning document's list_gen.
+	 * cache_node is BORROWED.
+	 */
+	uint32_t cache_gen;
+	uint32_t cache_len;
+	bool cache_len_valid;
+	uint32_t cache_idx;
+	dom_node_internal *cache_node;
 };
 
 /**
@@ -83,6 +94,15 @@ dom_exception _dom_nodelist_create(dom_document *doc, nodelist_type type,
 	l->root = root;
 
 	l->type = type;
+
+	/* Empty, and stamped one generation behind whatever the document is
+	 * on now, so the first read cannot mistake uninitialised state for a
+	 * valid cache. */
+	l->cache_gen = (doc != NULL) ? doc->list_gen - 1 : 1;
+	l->cache_len = 0;
+	l->cache_len_valid = false;
+	l->cache_idx = 0;
+	l->cache_node = NULL;
 
 	if (type == DOM_NODELIST_BY_NAME || 
 	    type == DOM_NODELIST_BY_NAME_CASELESS) {
@@ -189,6 +209,147 @@ void dom_nodelist_unref(dom_nodelist *list)
 	}
 }
 
+/* ---- live-list traversal --------------------------------------------------
+ *
+ * Both entry points below used to walk the subtree from the root on EVERY
+ * call, so `for (i = 0; i < list.length; i++) list[i]` over N matches in a
+ * document of M nodes cost O(N*M) -- two full walks per step. Sizzle does
+ * exactly that: its matcher starts from `Expr.find.TAG("*", context)` and
+ * indexes straight through the result, so one `$('div')` on thegoodocs.com
+ * (6883 elements, 2383 divs) took 11.5 s here against 40 ms for the same
+ * query through querySelectorAll, which answers with a snapshot. Reading
+ * 2383 elements out of the live list alone was 19 s; `.length` on its own
+ * was 2.8 ms a time (2026-08-30).
+ *
+ * The list stays live -- what is cached is the walk, stamped with the
+ * document's list generation. Any node attach/detach and any attribute write
+ * bumps that (see _dom_document_lists_dirty), so a cache never outlives a
+ * change it could not see.
+ *
+ * Two things are remembered: the length, and the last (index, node) answered.
+ * Sequential iteration resumes from that node instead of the root, which is
+ * what turns the loop above back into a single walk. Going backwards, or
+ * jumping to a smaller index, restarts from the root as before.
+ *
+ * cache_node is a BORROWED pointer, on the same argument the getElementById
+ * index uses: a node cannot be destroyed while it is attached, and detaching
+ * it bumps the generation, so a stale pointer can never be reached.
+ */
+
+/**
+ * Does \a cur belong in \a list?
+ */
+static bool _dom_nodelist_matches(dom_nodelist *list, dom_node_internal *cur)
+{
+	switch (list->type) {
+	case DOM_NODELIST_CHILDREN:
+		return true;
+
+	case DOM_NODELIST_BY_NAME:
+		if (list->data.n.any_name == true ||
+				(cur->name != NULL &&
+				 dom_string_isequal(cur->name,
+					 list->data.n.name)))
+			return cur->type == DOM_ELEMENT_NODE;
+		return false;
+
+	case DOM_NODELIST_BY_NAME_CASELESS:
+		if (list->data.n.any_name == true ||
+				(cur->name != NULL &&
+				 dom_string_caseless_isequal(cur->name,
+					 list->data.n.name)))
+			return cur->type == DOM_ELEMENT_NODE;
+		return false;
+
+	case DOM_NODELIST_BY_NAMESPACE:
+		/* The NULL guard on the namespace comes from the item()
+		 * version of this test; get_length() had none, so the two
+		 * disagreed on a node with no namespace. Guarded is right. */
+		if (list->data.ns.any_namespace == true ||
+				(cur->namespace != NULL &&
+				 dom_string_isequal(cur->namespace,
+					 list->data.ns.namespace))) {
+			if (list->data.ns.any_localname == true ||
+					(cur->name != NULL &&
+					 dom_string_isequal(cur->name,
+						 list->data.ns.localname)))
+				return cur->type == DOM_ELEMENT_NODE;
+		}
+		return false;
+
+	case DOM_NODELIST_BY_NAMESPACE_CASELESS:
+		if (list->data.ns.any_namespace == true ||
+				(cur->namespace != NULL &&
+				 dom_string_caseless_isequal(cur->namespace,
+					 list->data.ns.namespace))) {
+			if (list->data.ns.any_localname == true ||
+					(cur->name != NULL &&
+					 dom_string_caseless_isequal(cur->name,
+						 list->data.ns.localname)))
+				return cur->type == DOM_ELEMENT_NODE;
+		}
+		return false;
+	}
+
+	assert("Unknown list type" == NULL);
+	return false;
+}
+
+
+/**
+ * The node after \a cur in the list's traversal order, or NULL at the end.
+ */
+static dom_node_internal *_dom_nodelist_next(dom_nodelist *list,
+		dom_node_internal *cur)
+{
+	dom_node_internal *parent;
+
+	if (list->type == DOM_NODELIST_CHILDREN) {
+		/* Just interested in sibling list */
+		return cur->next;
+	}
+
+	/* Want a full in-order tree traversal */
+	if (cur->first_child != NULL)
+		return cur->first_child;
+	if (cur->next != NULL)
+		return cur->next;
+
+	/* No children or siblings. Find first unvisited relation. */
+	parent = cur->parent;
+	while (parent != list->root && cur == parent->last_child) {
+		cur = parent;
+		parent = parent->parent;
+	}
+
+	return cur->next;
+}
+
+
+/**
+ * The document generation this list's caches are valid for.
+ */
+static uint32_t _dom_nodelist_gen(dom_nodelist *list)
+{
+	return (list->owner != NULL) ? list->owner->list_gen : 0;
+}
+
+
+/**
+ * Throw the caches away if the document has moved under them.
+ */
+static void _dom_nodelist_sync(dom_nodelist *list)
+{
+	uint32_t gen = _dom_nodelist_gen(list);
+
+	if (list->cache_gen != gen) {
+		list->cache_gen = gen;
+		list->cache_len_valid = false;
+		list->cache_node = NULL;
+	}
+}
+
+
 /**
  * Retrieve the length of a node list
  *
@@ -198,87 +359,24 @@ void dom_nodelist_unref(dom_nodelist *list)
  */
 dom_exception dom_nodelist_get_length(dom_nodelist *list, uint32_t *length)
 {
-	dom_node_internal *cur = list->root->first_child;
+	dom_node_internal *cur;
 	uint32_t len = 0;
 
-	/* Traverse data structure */
-	while (cur != NULL) {
-		/* Process current node */
-		if (list->type == DOM_NODELIST_CHILDREN) {
-			len++;
-		} else if (list->type == DOM_NODELIST_BY_NAME) {
-			if (list->data.n.any_name == true || (
-					cur->name != NULL && 
-					dom_string_isequal(cur->name, 
-						list->data.n.name))) {
-				if (cur->type == DOM_ELEMENT_NODE)
-					len++;
-			}
-		} else if (list->type == DOM_NODELIST_BY_NAME_CASELESS) {
-			if (list->data.n.any_name == true || (
-					cur->name != NULL && 
-					dom_string_caseless_isequal(cur->name, 
-						list->data.n.name))) {
-				if (cur->type == DOM_ELEMENT_NODE)
-					len++;
-			}
-		} else if (list->type == DOM_NODELIST_BY_NAMESPACE) {
-			if (list->data.ns.any_namespace == true ||
-					dom_string_isequal(cur->namespace,
-					list->data.ns.namespace)) {
-				if (list->data.ns.any_localname == true ||
-						(cur->name != NULL &&
-						dom_string_isequal(cur->name,
-						list->data.ns.localname))) {
-					if (cur->type == DOM_ELEMENT_NODE)
-						len++;
-				}
-			}
-		} else if (list->type == DOM_NODELIST_BY_NAMESPACE_CASELESS) {
-			if (list->data.ns.any_namespace == true ||
-					dom_string_caseless_isequal(
-					cur->namespace,
-					list->data.ns.namespace)) {
-				if (list->data.ns.any_localname == true ||
-						(cur->name != NULL &&
-						dom_string_caseless_isequal(
-						cur->name,
-						list->data.ns.localname))) {
-					if (cur->type == DOM_ELEMENT_NODE)
-						len++;
-				}
-			}
-		} else {
-			assert("Unknown list type" == NULL);
-		}
-
-		/* Now, find next node */
-		if (list->type == DOM_NODELIST_CHILDREN) {
-			/* Just interested in sibling list */
-			cur = cur->next;
-		} else {
-			/* Want a full in-order tree traversal */
-			if (cur->first_child != NULL) {
-				/* Has children */
-				cur = cur->first_child;
-			} else if (cur->next != NULL) {
-				/* No children, but has siblings */
-				cur = cur->next;
-			} else {
-				/* No children or siblings. 
-				 * Find first unvisited relation. */
-				dom_node_internal *parent = cur->parent;
-
-				while (parent != list->root &&
-						cur == parent->last_child) {
-					cur = parent;
-					parent = parent->parent;
-				}
-
-				cur = cur->next;
-			}
-		}
+	_dom_nodelist_sync(list);
+	if (list->cache_len_valid) {
+		*length = list->cache_len;
+		return DOM_NO_ERR;
 	}
+
+	/* Traverse data structure */
+	for (cur = list->root->first_child; cur != NULL;
+			cur = _dom_nodelist_next(list, cur)) {
+		if (_dom_nodelist_matches(list, cur))
+			len++;
+	}
+
+	list->cache_len = len;
+	list->cache_len_valid = true;
 
 	*length = len;
 
@@ -305,96 +403,50 @@ dom_exception dom_nodelist_get_length(dom_nodelist *list, uint32_t *length)
 dom_exception _dom_nodelist_item(dom_nodelist *list,
 		uint32_t index, dom_node **node)
 {
-	dom_node_internal *cur = list->root->first_child;
-	uint32_t count = 0;
+	dom_node_internal *cur;
+	uint32_t count;
+
+	_dom_nodelist_sync(list);
+
+	/* A known length settles an out-of-range index without walking at
+	 * all, which is the other half of `for (i = 0; i < list.length; i++)`
+	 * -- the final, failing read. */
+	if (list->cache_len_valid && index >= list->cache_len) {
+		*node = NULL;
+		return DOM_NO_ERR;
+	}
+
+	if (list->cache_node != NULL && index >= list->cache_idx) {
+		/* Resume: cache_node is the match at cache_idx. */
+		cur = list->cache_node;
+		count = list->cache_idx + 1;
+		if (index + 1 == count) {
+			dom_node_ref(cur);
+			*node = (dom_node *) cur;
+			return DOM_NO_ERR;
+		}
+		cur = _dom_nodelist_next(list, cur);
+	} else {
+		cur = list->root->first_child;
+		count = 0;
+	}
 
 	/* Traverse data structure */
 	while (cur != NULL) {
-		/* Process current node */
-		if (list->type == DOM_NODELIST_CHILDREN) {
+		if (_dom_nodelist_matches(list, cur)) {
 			count++;
-		} else if (list->type == DOM_NODELIST_BY_NAME) {
-			if (list->data.n.any_name == true || (
-					cur->name != NULL && 
-					dom_string_isequal(cur->name, 
-						list->data.n.name))) {
-				if (cur->type == DOM_ELEMENT_NODE)
-					count++;
-			}
-		} else if (list->type == DOM_NODELIST_BY_NAME_CASELESS) {
-			if (list->data.n.any_name == true || (
-					cur->name != NULL && 
-					dom_string_caseless_isequal(cur->name, 
-						list->data.n.name))) {
-				if (cur->type == DOM_ELEMENT_NODE)
-					count++;
-			}
-		} else if (list->type == DOM_NODELIST_BY_NAMESPACE) {
-			if (list->data.ns.any_namespace == true || 
-					(cur->namespace != NULL &&
-					dom_string_isequal(cur->namespace,
-						list->data.ns.namespace))) {
-				if (list->data.ns.any_localname == true ||
-						(cur->name != NULL &&
-						dom_string_isequal(cur->name,
-						list->data.ns.localname))) {
-					if (cur->type == DOM_ELEMENT_NODE)
-						count++;
-				}
-			}
-		} else if (list->type == DOM_NODELIST_BY_NAMESPACE_CASELESS) {
-			if (list->data.ns.any_namespace == true || 
-					(cur->namespace != NULL &&
-					dom_string_caseless_isequal(
-						cur->namespace,
-						list->data.ns.namespace))) {
-				if (list->data.ns.any_localname == true ||
-						(cur->name != NULL &&
-						dom_string_caseless_isequal(
-						cur->name,
-						list->data.ns.localname))) {
-					if (cur->type == DOM_ELEMENT_NODE)
-						count++;
-				}
-			}
-		} else {
-			assert("Unknown list type" == NULL);
+
+			/* Stop if this is the requested index */
+			if ((index + 1) == count)
+				break;
 		}
 
-		/* Stop if this is the requested index */
-		if ((index + 1) == count) {
-			break;
-		}
-
-		/* Now, find next node */
-		if (list->type == DOM_NODELIST_CHILDREN) {
-			/* Just interested in sibling list */
-			cur = cur->next;
-		} else {
-			/* Want a full in-order tree traversal */
-			if (cur->first_child != NULL) {
-				/* Has children */
-				cur = cur->first_child;
-			} else if (cur->next != NULL) {
-				/* No children, but has siblings */
-				cur = cur->next;
-			} else {
-				/* No children or siblings.
-				 * Find first unvisited relation. */
-				dom_node_internal *parent = cur->parent;
-
-				while (parent != list->root &&
-						cur == parent->last_child) {
-					cur = parent;
-					parent = parent->parent;
-				}
-
-				cur = cur->next;
-			}
-		}
+		cur = _dom_nodelist_next(list, cur);
 	}
 
 	if (cur != NULL) {
+		list->cache_idx = index;
+		list->cache_node = cur;
 		dom_node_ref(cur);
 	}
 	*node = (dom_node *) cur;

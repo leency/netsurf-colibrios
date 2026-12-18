@@ -9,6 +9,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,6 +54,12 @@ static const dom_string_internal empty_string = {
 	{ { (uint8_t *) "", 0 } },
 	DOM_STRING_CDATA
 };
+
+/* Where the ref/unref sanity check (string.h) reports a refcount word that
+ * is plainly not a refcount. The frontend installs a logger at startup; a
+ * bare library user leaves it NULL and the check just refuses the update. */
+void (*dom_refcnt_bogus_report)(void *obj, void *from, const char *what)
+		= NULL;
 
 void dom_string_destroy(dom_string *str)
 {

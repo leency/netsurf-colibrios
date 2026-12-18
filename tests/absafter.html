@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- graded by looking at the painted rows -->
+<meta name="ns-sweep" content="visual">
+<title>abs ::after text vs background</title>
+<!-- Regression fixture: an absolutely positioned generated box must paint
+     its text OVER its own background. Before 2026-09-01 the inner
+     BOX_INLINE box_generate_add_text() built carried the pseudo element's
+     `position: absolute`, so the painter deferred it to the stacking pass
+     and its background buried the glyph. Every frame below must show its
+     red mark; a frame that is solid fuchsia/green is the bug. -->
+<style>
+  body { font: 16px sans-serif; background: #fff; margin: 8px; }
+  .frame { position: relative; width: 40px; height: 40px; background: black;
+           display: inline-block; margin: 0 14px 0 0; }
+  @font-face { font-family: "AhemT"; src: url(ahem.ttf); }
+
+  /* One variable each. RED ink on a BLACK frame, so "glyph drawn" and
+   * "hole punched in the frame" cannot be confused. */
+
+  /* 1 abs, no background, web font  -> expect a solid RED 20x20 */
+  #r1::after { content:"X"; position:absolute; top:0; left:0;
+               color:red; font:20px/1 AhemT; }
+  /* 2 abs, fuchsia background, web font -> expect the same solid RED */
+  #r2::after { content:"X"; position:absolute; top:0; left:0;
+               background:fuchsia; color:red; font:20px/1 AhemT; }
+  /* 3 abs, fuchsia background, fallback -> small red X on 12px fuchsia */
+  #r3::after { content:"X"; position:absolute; top:0; left:0;
+               background:fuchsia; color:red; font:20px/1 monospace; }
+  /* 4 abs, no background, fallback -> small red X on black */
+  #r4::after { content:"X"; position:absolute; top:0; left:0;
+               color:red; font:20px/1 monospace; }
+  /* 5 abs, GREEN background, web font -> red on green if drawn */
+  #r5::after { content:"X"; position:absolute; top:0; left:0;
+               background:#008000; color:red; font:20px/1 AhemT; }
+  /* 6 in-flow, fuchsia background, fallback -> does an inline pseudo paint
+   *   its own background at all? */
+  #r6::after { content:"X"; background:fuchsia; color:red;
+               font:20px/1 monospace; }
+  /* 7 abs, fuchsia background, fallback, on a REAL element (control) */
+  #r7 span { position:absolute; top:0; left:0; background:fuchsia;
+             color:red; font:20px/1 monospace; }
+  /* 8 abs, fuchsia background, web font, display:block on the pseudo */
+  #r8::after { content:"X"; position:absolute; top:0; left:0; display:block;
+               background:fuchsia; color:red; font:20px/1 AhemT; }
+</style>
+</head>
+<body>
+<div style="font:11px monospace">1 abs-nobg-web | 2 abs-bg-web | 3 abs-bg-fb |
+ 4 abs-nobg-fb | 5 abs-green-web | 6 inflow-bg-fb | 7 abs-span-bg-fb |
+ 8 abs-bg-web-block</div>
+<div>
+  <div class="frame" id="r1"></div><div class="frame" id="r2"></div
+  ><div class="frame" id="r3"></div><div class="frame" id="r4"></div
+  ><div class="frame" id="r5"></div><div class="frame" id="r6"></div
+  ><div class="frame" id="r7"><span>X</span></div
+  ><div class="frame" id="r8"></div>
+</div>
+</body>
+</html>

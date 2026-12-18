@@ -91,7 +91,7 @@ Commands
 *   `OPTIONS` _%str_
 
     Cause monkey to set options.  The passed options should be in the same
-    form as the command line, e.g. `OPTIONS --enable_javascript=1`
+    form as the command line, e.g. `OPTIONS --enable_js=1`
     
 
 ### Window commands

@@ -1,0 +1,233 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- needs a WebSocket server to talk to -->
+<meta name="ns-sweep" content="manual">
+<title>WebSocket conformance</title>
+<!-- Drives hosttools/wsecho.py (run it first; the guest reaches the host at
+     10.0.2.2). Each check reports through console.log as well as the DOM, so
+     the answer lands in NSDBG.TXT without a screenshot. -->
+<style>
+  body { font: 13px monospace; margin: 12px }
+  .pass { color: #070 }
+  .fail { color: #b00; font-weight: bold }
+</style>
+<h1>WebSocket</h1>
+<div id="out">connecting...</div>
+<script>
+/* In the guest the fixture is a file:// URL, so there is no host to take:
+   10.0.2.2 is QEMU's alias for the machine running wsecho.py. Served over
+   http (the host, for checking the fixture itself) the page's own host is
+   the right answer. */
+var WSHOST = location.hostname || '10.0.2.2';
+var URL_BASE = 'ws://' + WSHOST + ':8500/';
+var out = document.getElementById('out');
+var fails = 0, done = 0;
+
+function log(line) {
+  console.log('WSTEST ' + line);
+}
+
+function ok(name, cond, got) {
+  var d = document.createElement('div');
+
+  d.className = cond ? 'pass' : 'fail';
+  d.textContent = (cond ? 'PASS ' : 'FAIL ') + name +
+                  (cond ? '' : '  got: ' + got);
+  out.appendChild(d);
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '  got: ' + got));
+  if (!cond) { fails++; }
+}
+
+function pattern(n) {
+  var a = new Uint8Array(n), i;
+
+  for (i = 0; i < n; i++) { a[i] = (i * 7 + 11) & 0xff; }
+  return a;
+}
+
+function samePattern(view, n, skip) {
+  var i;
+
+  skip = skip || 0;
+  if (view.length !== n + skip) { return false; }
+  for (i = 0; i < n; i++) {
+    if (view[skip + i] !== ((i * 7 + 11) & 0xff)) { return false; }
+  }
+  return true;
+}
+
+var ws = new WebSocket(URL_BASE, 'binary');
+ws.binaryType = 'arraybuffer';
+
+/* Each step sends a command and names the handler for what comes back. */
+var steps = [];
+var step = -1;
+
+function next() {
+  step++;
+  if (step >= steps.length) {
+    out.insertBefore(document.createTextNode(
+      fails ? (fails + ' FAILED') : 'ALL PASS'), out.firstChild);
+    log(fails ? (fails + ' FAILED') : 'ALL PASS');
+    try { ws.close(); } catch (e) { }
+    return;
+  }
+  steps[step].go();
+}
+
+var timer = null;
+
+function expect(ms) {
+  if (timer) { clearTimeout(timer); }
+  timer = setTimeout(function () {
+    ok(steps[step].name + ' (timed out after ' + ms + 'ms)', false, 'nothing');
+    next();
+  }, ms);
+}
+
+function got(cb) {
+  return function (e) {
+    if (timer) { clearTimeout(timer); timer = null; }
+    cb(e);
+  };
+}
+
+var handler = null;
+
+ws.onmessage = function (e) {
+  if (handler) { handler(e); }
+};
+
+ws.onerror = function () { log('socket error'); };
+ws.onclose = function (e) { log('socket closed code=' + e.code); };
+
+steps = [
+  { name: 'text echo',
+    go: function () {
+      handler = got(function (e) {
+        ok('text echo', e.data === 'echo:hello', typeof e.data + ' ' + e.data);
+        next();
+      });
+      expect(5000);
+      ws.send('echo:hello');
+    } },
+
+  { name: 'binary echo is byte-exact',
+    go: function () {
+      handler = got(function (e) {
+        var v = new Uint8Array(e.data);
+
+        ok('binary echo arrives as an ArrayBuffer',
+           e.data instanceof ArrayBuffer, typeof e.data);
+        ok('binary echo is byte-exact', samePattern(v, 1024),
+           v.length + ' bytes');
+        next();
+      });
+      expect(5000);
+      ws.send(pattern(1024));
+    } },
+
+  { name: '200 messages back to back',
+    go: function () {
+      var seen = 0, gaps = 0;
+
+      handler = function (e) {
+        var v = new Uint8Array(e.data);
+        var idx = (v[0] << 8) | v[1];
+
+        if (idx !== seen) { gaps++; }
+        seen++;
+        if (seen === 200) {
+          if (timer) { clearTimeout(timer); timer = null; }
+          ok('200 messages arrive, in order', gaps === 0,
+             seen + ' seen, ' + gaps + ' out of order');
+          next();
+        }
+      };
+      expect(20000);
+      ws.send('burst:200:64');
+    } },
+
+  { name: '200 frames in ONE tcp segment',
+    go: function () {
+      var seen = 0, gaps = 0;
+
+      handler = function (e) {
+        var v = new Uint8Array(e.data);
+        var idx = (v[0] << 8) | v[1];
+
+        if (idx !== seen) { gaps++; }
+        seen++;
+        if (seen === 200) {
+          if (timer) { clearTimeout(timer); timer = null; }
+          ok('200 batched frames all arrive, in order', gaps === 0,
+             seen + ' seen, ' + gaps + ' out of order');
+          next();
+        }
+      };
+      expect(20000);
+      ws.send('batch:200:64');
+    } },
+
+  { name: 'a 300 KB message',
+    go: function () {
+      handler = got(function (e) {
+        var v = new Uint8Array(e.data);
+
+        ok('a 300 KB message arrives whole', samePattern(v, 300000),
+           v.length + ' bytes');
+        next();
+      });
+      expect(30000);
+      ws.send('big:300000');
+    } },
+
+  { name: 'a fragmented message',
+    go: function () {
+      handler = got(function (e) {
+        var v = new Uint8Array(e.data);
+
+        ok('8 continuation frames reassemble', samePattern(v, 8 * 4096),
+           v.length + ' bytes');
+        next();
+      });
+      expect(20000);
+      ws.send('frag:8:4096');
+    } },
+
+  { name: 'a server ping is ponged',
+    go: function () {
+      handler = got(function (e) {
+        ok('a server PING is answered with the same payload',
+           e.data === 'pong:ok', String(e.data));
+        next();
+      });
+      expect(10000);
+      ws.send('ping:hello-ping');
+    } },
+
+  { name: 'everything we sent was received',
+    go: function () {
+      var i;
+
+      for (i = 0; i < 100; i++) { ws.send(pattern(200)); }
+      handler = function (e) {
+        /* the 100 echoes come back first; the count answer is text */
+        if (typeof e.data !== 'string') { return; }
+        if (timer) { clearTimeout(timer); timer = null; }
+        /* 7 commands + 100 binaries + this one */
+        ok('the server saw every message we sent',
+           e.data === 'count:108', e.data + ' (want count:108)');
+        next();
+      };
+      expect(30000);
+      ws.send('count');
+    } }
+];
+
+ws.onopen = function () {
+  ok('subprotocol negotiated', ws.protocol === 'binary',
+     JSON.stringify(ws.protocol));
+  next();
+};
+</script>

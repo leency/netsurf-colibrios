@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>grid 2/2: gaps and alignment</title>
+<link rel="stylesheet" href="fgcheck.css">
+<style>
+.box { width: 240px; }
+.g { display: grid; }
+.g .i { width: auto; }
+
+/* --- gaps ---------------------------------------------------------------- */
+.two { grid-template-columns: 1fr 1fr; }
+.gcol { column-gap: 20px; }
+.grow2 { row-gap: 12px; }
+.gsh { gap: 8px 16px; }
+.gpc { column-gap: 10%; }
+
+/* --- justify-items / align-items / place-items ----------------------------- */
+.ji { grid-template-columns: 120px 120px; }
+.ji .i { width: 60px; }
+.ji-s  { justify-items: start; }
+.ji-e  { justify-items: end; }
+.ji-c  { justify-items: center; }
+.ji-st { justify-items: stretch; }
+.ji-st .i { width: auto; }
+
+.ai { grid-template-columns: 240px; grid-template-rows: 60px; }
+.ai-s  { align-items: start; }
+.ai-e  { align-items: end; }
+.ai-c  { align-items: center; }
+.ai-st { align-items: stretch; }
+.ai-st .i { height: auto; }
+.pi { grid-template-columns: 240px; grid-template-rows: 60px;
+      place-items: center; }
+.pi .i { width: 60px; }
+
+/* --- justify-content (3 x 60 tracks in 240, 60 free) ------------------------ */
+.jc { grid-template-columns: repeat(3, 60px); }
+.jc-s  { justify-content: start; }
+.jc-e  { justify-content: end; }
+.jc-c  { justify-content: center; }
+.jc-sb { justify-content: space-between; }
+.jc-sa { justify-content: space-around; }
+.jc-se { justify-content: space-evenly; }
+
+/* --- align-content (2 x 20 rows in h=120, 80 free) -------------------------- */
+.ac { grid-template-columns: 240px; grid-template-rows: 20px 20px;
+      height: 120px; }
+.ac-s  { align-content: start; }
+.ac-e  { align-content: end; }
+.ac-c  { align-content: center; }
+.ac-sb { align-content: space-between; }
+.ac-sa { align-content: space-around; }
+.ac-se { align-content: space-evenly; }
+.ac-st { grid-template-rows: auto auto; align-content: stretch; }
+.pc { grid-template-columns: repeat(3, 60px); grid-template-rows: 20px;
+      height: 60px; place-content: center; }
+
+/* --- justify-self / align-self / place-self ---------------------------------- */
+.sf { grid-template-columns: 240px; grid-template-rows: 60px;
+      justify-items: start; align-items: start; }
+.sf .i { width: 60px; }
+.sf-js #sf-js { justify-self: end; }
+.sf-as #sf-as { align-self: end; }
+.sf-ps #sf-ps { place-self: center; }
+.sf-st #sf-st { justify-self: stretch; align-self: stretch; width: auto;
+		height: auto; }
+
+/* --- auto margins, order, nesting, spans --------------------------------------- */
+.am { grid-template-columns: 120px 120px; }
+.am .i { width: 60px; }
+.am #am-a { margin-left: auto; }
+.am #am-b { margin: 0 auto; }
+.ord { grid-auto-flow: column; grid-auto-columns: 80px; }
+.ord #or-a { order: 3; } .ord #or-b { order: 1; } .ord #or-c { order: 2; }
+.nst { grid-template-columns: 120px 120px; }
+.nst .in { display: grid; grid-template-columns: 60px 60px; }
+.spn { grid-template-columns: repeat(3, 80px); }
+.spn #sn-a { grid-column: 1 / 3; width: 60px; justify-self: center; }
+</style>
+</head>
+<body>
+<h1>grid, part 2 &mdash; gaps and alignment
+	<span class="sub">(grid1.html = tracks and placement)</span></h1>
+<nav><a href="flex1.html">flex1.html</a> | <a href="flex2.html">flex2.html</a> |
+	<a href="grid1.html">grid1.html</a> | grid2.html |
+	<a href="fgindex.html">index</a></nav>
+<div id="banner">running...</div>
+
+<h2 class="sec">gap / row-gap / column-gap</h2>
+
+<div class="case" id="c-gcol">
+<h3>column-gap: 20px</h3><div class="desc">110 / 110, b at 130</div>
+<div class="box g two gcol" id="gcol"><div class="i" id="gcol-a">a</div
+	><div class="i b" id="gcol-b">b</div></div>
+</div>
+
+<div class="case" id="c-grow">
+<h3>row-gap: 12px</h3><div class="desc">row 2 at y = 32</div>
+<div class="box g two grow2" id="grow"><div class="i" id="gro-a">a</div
+	><div class="i b" id="gro-b">b</div><div class="i c" id="gro-c">c</div></div>
+</div>
+
+<div class="case" id="c-gsh">
+<h3>gap: 8px 16px</h3><div class="desc">cols 112, row 2 at y = 28</div>
+<div class="box g two gsh" id="gsh"><div class="i" id="gsh-a">a</div
+	><div class="i b" id="gsh-b">b</div><div class="i c" id="gsh-c">c</div></div>
+</div>
+
+<div class="case" id="c-gpc">
+<h3>column-gap: 10%</h3><div class="desc">24px gap, cols 108</div>
+<div class="box g two gpc" id="gpc"><div class="i" id="gpc-a">a</div
+	><div class="i b" id="gpc-b">b</div></div>
+</div>
+
+<h2 class="sec">justify-items / align-items / place-items</h2>
+
+<div class="case" id="c-jis">
+<h3>justify-items: start</h3><div class="desc">0 / 120</div>
+<div class="box g ji ji-s" id="jis"><div class="i" id="jis-a">a</div
+	><div class="i b" id="jis-b">b</div></div>
+</div>
+
+<div class="case" id="c-jie">
+<h3>justify-items: end</h3><div class="desc">60 / 180</div>
+<div class="box g ji ji-e" id="jie"><div class="i" id="jie-a">a</div
+	><div class="i b" id="jie-b">b</div></div>
+</div>
+
+<div class="case" id="c-jic">
+<h3>justify-items: center</h3><div class="desc">30 / 150</div>
+<div class="box g ji ji-c" id="jic"><div class="i" id="jic-a">a</div
+	><div class="i b" id="jic-b">b</div></div>
+</div>
+
+<div class="case" id="c-jist">
+<h3>justify-items: stretch</h3><div class="desc">auto width fills 120</div>
+<div class="box g ji ji-st" id="jist"><div class="i" id="jist-a">a</div
+	><div class="i b" id="jist-b">b</div></div>
+</div>
+
+<div class="case" id="c-ais">
+<h3>align-items: start</h3><div class="desc">y = 0 in a 60px row</div>
+<div class="box g ai ai-s" id="ais"><div class="i" id="ais-a">a</div></div>
+</div>
+
+<div class="case" id="c-aie">
+<h3>align-items: end</h3><div class="desc">y = 40</div>
+<div class="box g ai ai-e" id="aie"><div class="i" id="aie-a">a</div></div>
+</div>
+
+<div class="case" id="c-aic">
+<h3>align-items: center</h3><div class="desc">y = 20</div>
+<div class="box g ai ai-c" id="aic"><div class="i" id="aic-a">a</div></div>
+</div>
+
+<div class="case" id="c-aist">
+<h3>align-items: stretch</h3><div class="desc">h = 60</div>
+<div class="box g ai ai-st" id="aist"><div class="i" id="aist-a">a</div></div>
+</div>
+
+<div class="case" id="c-pi">
+<h3>place-items: center</h3><div class="desc">x = 90, y = 20</div>
+<div class="box g pi" id="pi"><div class="i" id="pi-a">a</div></div>
+</div>
+
+<h2 class="sec">justify-content (tracks 3 x 60 in 240)</h2>
+
+<div class="case" id="c-jcs">
+<h3>justify-content: start</h3><div class="desc">0 / 60 / 120</div>
+<div class="box g jc jc-s" id="jcs"><div class="i" id="jcs-a">a</div
+	><div class="i b" id="jcs-b">b</div><div class="i c" id="jcs-c">c</div></div>
+</div>
+
+<div class="case" id="c-jce">
+<h3>justify-content: end</h3><div class="desc">60 / 120 / 180</div>
+<div class="box g jc jc-e" id="jce"><div class="i" id="jce-a">a</div
+	><div class="i b" id="jce-b">b</div><div class="i c" id="jce-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcc">
+<h3>justify-content: center</h3><div class="desc">30 / 90 / 150</div>
+<div class="box g jc jc-c" id="jcc"><div class="i" id="jcc-a">a</div
+	><div class="i b" id="jcc-b">b</div><div class="i c" id="jcc-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcsb">
+<h3>justify-content: space-between</h3><div class="desc">0 / 90 / 180</div>
+<div class="box g jc jc-sb" id="jcsb"><div class="i" id="jcsb-a">a</div
+	><div class="i b" id="jcsb-b">b</div><div class="i c" id="jcsb-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcsa">
+<h3>justify-content: space-around</h3><div class="desc">10 / 90 / 170</div>
+<div class="box g jc jc-sa" id="jcsa"><div class="i" id="jcsa-a">a</div
+	><div class="i b" id="jcsa-b">b</div><div class="i c" id="jcsa-c">c</div></div>
+</div>
+
+<div class="case" id="c-jcse">
+<h3>justify-content: space-evenly</h3><div class="desc">15 / 90 / 165</div>
+<div class="box g jc jc-se" id="jcse"><div class="i" id="jcse-a">a</div
+	><div class="i b" id="jcse-b">b</div><div class="i c" id="jcse-c">c</div></div>
+</div>
+
+<h2 class="sec">align-content (rows 2 x 20 in h=120)</h2>
+
+<div class="case" id="c-acs">
+<h3>align-content: start</h3><div class="desc">0 / 20</div>
+<div class="box g ac ac-s" id="acs"><div class="i" id="acs-a">a</div
+	><div class="i b" id="acs-b">b</div></div>
+</div>
+
+<div class="case" id="c-ace">
+<h3>align-content: end</h3><div class="desc">80 / 100</div>
+<div class="box g ac ac-e" id="ace"><div class="i" id="ace-a">a</div
+	><div class="i b" id="ace-b">b</div></div>
+</div>
+
+<div class="case" id="c-acc">
+<h3>align-content: center</h3><div class="desc">40 / 60</div>
+<div class="box g ac ac-c" id="acc"><div class="i" id="acc-a">a</div
+	><div class="i b" id="acc-b">b</div></div>
+</div>
+
+<div class="case" id="c-acsb">
+<h3>align-content: space-between</h3><div class="desc">0 / 100</div>
+<div class="box g ac ac-sb" id="acsb"><div class="i" id="acsb-a">a</div
+	><div class="i b" id="acsb-b">b</div></div>
+</div>
+
+<div class="case" id="c-acsa">
+<h3>align-content: space-around</h3><div class="desc">20 / 80</div>
+<div class="box g ac ac-sa" id="acsa"><div class="i" id="acsa-a">a</div
+	><div class="i b" id="acsa-b">b</div></div>
+</div>
+
+<div class="case" id="c-acse">
+<h3>align-content: space-evenly</h3><div class="desc">26.7 / 73.3</div>
+<div class="box g ac ac-se" id="acse"><div class="i" id="acse-a">a</div
+	><div class="i b" id="acse-b">b</div></div>
+</div>
+
+<div class="case" id="c-acst">
+<h3>align-content: stretch</h3><div class="desc">auto rows grow to 60</div>
+<div class="box g ac ac-st" id="acst"><div class="i" id="acst-a">a</div
+	><div class="i b" id="acst-b">b</div></div>
+</div>
+
+<div class="case" id="c-pc">
+<h3>place-content: center</h3><div class="desc">x = 30, y = 20</div>
+<div class="box g pc" id="pc"><div class="i" id="pc-a">a</div
+	><div class="i b" id="pc-b">b</div><div class="i c" id="pc-c">c</div></div>
+</div>
+
+<h2 class="sec">justify-self / align-self / place-self</h2>
+
+<div class="case" id="c-sfjs">
+<h3>justify-self: end</h3><div class="desc">x = 180, y stays 0</div>
+<div class="box g sf sf-js" id="sfjs"><div class="i" id="sf-js">a</div></div>
+</div>
+
+<div class="case" id="c-sfas">
+<h3>align-self: end</h3><div class="desc">y = 40, x stays 0</div>
+<div class="box g sf sf-as" id="sfas"><div class="i" id="sf-as">a</div></div>
+</div>
+
+<div class="case" id="c-sfps">
+<h3>place-self: center</h3><div class="desc">x = 90, y = 20</div>
+<div class="box g sf sf-ps" id="sfps"><div class="i" id="sf-ps">a</div></div>
+</div>
+
+<div class="case" id="c-sfst">
+<h3>justify/align-self: stretch</h3><div class="desc">240 x 60</div>
+<div class="box g sf sf-st" id="sfst"><div class="i" id="sf-st">a</div></div>
+</div>
+
+<h2 class="sec">auto margins, order, nesting, spans</h2>
+
+<div class="case" id="c-am">
+<h3>auto margins in a track</h3><div class="desc">a right, b centred</div>
+<div class="box g am" id="am"><div class="i" id="am-a">a</div
+	><div class="i b" id="am-b">b</div></div>
+</div>
+
+<div class="case" id="c-ord">
+<h3>order in auto placement</h3><div class="desc">b c a across 80px cols</div>
+<div class="box g ord" id="ord"><div class="i" id="or-a">a</div
+	><div class="i b" id="or-b">b</div><div class="i c" id="or-c">c</div></div>
+</div>
+
+<div class="case" id="c-nst">
+<h3>nested grid</h3><div class="desc">2 x (2 x 60)</div>
+<div class="box g nst" id="nst"><div class="in" id="nst-1"
+	><div class="i" id="nst-a">a</div><div class="i b" id="nst-b">b</div></div
+	><div class="in" id="nst-2"><div class="i c" id="nst-c">c</div
+	><div class="i d" id="nst-d">d</div></div></div>
+</div>
+
+<div class="case" id="c-spn">
+<h3>span 2 + justify-self: center</h3><div class="desc">60 wide, x = 50</div>
+<div class="box g spn" id="spn"><div class="i" id="sn-a">a</div
+	><div class="i b" id="sn-b">b</div></div>
+</div>
+
+<div id="log">running...</div>
+
+<script src="fgcheck.js"></script>
+<script>
+(function () {
+	var dx = FG.dx, dy = FG.dy, w = FG.w, h = FG.h, test = FG.test;
+
+	test("c-gcol", function (t) {
+		t.eq("a.w", w("gcol-a"), 110);
+		t.eq("b.x", dx("gcol-b", "gcol"), 130);
+	});
+	test("c-grow", function (t) {
+		t.eq("c.y", dy("gro-c", "grow"), 32);
+		t.eq("c.x", dx("gro-c", "grow"), 0);
+		t.eq("box.h", h("grow"), 52);
+	});
+	test("c-gsh", function (t) {
+		t.eq("a.w", w("gsh-a"), 112);
+		t.eq("b.x", dx("gsh-b", "gsh"), 128);
+		t.eq("c.y", dy("gsh-c", "gsh"), 28);
+	});
+	test("c-gpc", function (t) {
+		t.eq("a.w", w("gpc-a"), 108);
+		t.eq("b.x", dx("gpc-b", "gpc"), 132);
+	});
+
+	test("c-jis", function (t) {
+		t.eq("a.x", dx("jis-a", "jis"), 0);
+		t.eq("b.x", dx("jis-b", "jis"), 120);
+		t.eq("a.w", w("jis-a"), 60);
+	});
+	test("c-jie", function (t) {
+		t.eq("a.x", dx("jie-a", "jie"), 60);
+		t.eq("b.x", dx("jie-b", "jie"), 180);
+	});
+	test("c-jic", function (t) {
+		t.eq("a.x", dx("jic-a", "jic"), 30);
+		t.eq("b.x", dx("jic-b", "jic"), 150);
+	});
+	test("c-jist", function (t) {
+		t.eq("a.w", w("jist-a"), 120);
+		t.eq("b.x", dx("jist-b", "jist"), 120);
+	});
+
+	test("c-ais", function (t) { t.eq("a.y", dy("ais-a", "ais"), 0); });
+	test("c-aie", function (t) { t.eq("a.y", dy("aie-a", "aie"), 40); });
+	test("c-aic", function (t) { t.eq("a.y", dy("aic-a", "aic"), 20); });
+	test("c-aist", function (t) {
+		t.eq("a.h", h("aist-a"), 60);
+		t.eq("a.y", dy("aist-a", "aist"), 0);
+	});
+	test("c-pi", function (t) {
+		t.eq("a.x", dx("pi-a", "pi"), 90);
+		t.eq("a.y", dy("pi-a", "pi"), 20);
+	});
+
+	test("c-jcs", function (t) {
+		t.eq("a.x", dx("jcs-a", "jcs"), 0);
+		t.eq("c.x", dx("jcs-c", "jcs"), 120);
+	});
+	test("c-jce", function (t) {
+		t.eq("a.x", dx("jce-a", "jce"), 60);
+		t.eq("c.x", dx("jce-c", "jce"), 180);
+	});
+	test("c-jcc", function (t) {
+		t.eq("a.x", dx("jcc-a", "jcc"), 30);
+		t.eq("c.x", dx("jcc-c", "jcc"), 150);
+	});
+	test("c-jcsb", function (t) {
+		t.eq("a.x", dx("jcsb-a", "jcsb"), 0);
+		t.eq("b.x", dx("jcsb-b", "jcsb"), 90);
+		t.eq("c.x", dx("jcsb-c", "jcsb"), 180);
+	});
+	test("c-jcsa", function (t) {
+		t.eq("a.x", dx("jcsa-a", "jcsa"), 10);
+		t.eq("b.x", dx("jcsa-b", "jcsa"), 90);
+		t.eq("c.x", dx("jcsa-c", "jcsa"), 170);
+	});
+	test("c-jcse", function (t) {
+		t.eq("a.x", dx("jcse-a", "jcse"), 15);
+		t.eq("b.x", dx("jcse-b", "jcse"), 90);
+		t.eq("c.x", dx("jcse-c", "jcse"), 165);
+	});
+
+	test("c-acs", function (t) {
+		t.eq("a.y", dy("acs-a", "acs"), 0);
+		t.eq("b.y", dy("acs-b", "acs"), 20);
+	});
+	test("c-ace", function (t) {
+		t.eq("a.y", dy("ace-a", "ace"), 80);
+		t.eq("b.y", dy("ace-b", "ace"), 100);
+	});
+	test("c-acc", function (t) {
+		t.eq("a.y", dy("acc-a", "acc"), 40);
+		t.eq("b.y", dy("acc-b", "acc"), 60);
+	});
+	test("c-acsb", function (t) {
+		t.eq("a.y", dy("acsb-a", "acsb"), 0);
+		t.eq("b.y", dy("acsb-b", "acsb"), 100);
+	});
+	test("c-acsa", function (t) {
+		t.eq("a.y", dy("acsa-a", "acsa"), 20);
+		t.eq("b.y", dy("acsa-b", "acsa"), 80);
+	});
+	test("c-acse", function (t) {
+		t.eq("a.y", dy("acse-a", "acse"), 26.67, 1.5);
+		t.eq("b.y", dy("acse-b", "acse"), 73.33, 1.5);
+	});
+	test("c-acst", function (t) {
+		t.eq("a.y", dy("acst-a", "acst"), 0);
+		t.eq("b.y", dy("acst-b", "acst"), 60);
+	});
+	test("c-pc", function (t) {
+		t.eq("a.x", dx("pc-a", "pc"), 30);
+		t.eq("a.y", dy("pc-a", "pc"), 20);
+		t.eq("c.x", dx("pc-c", "pc"), 150);
+	});
+
+	test("c-sfjs", function (t) {
+		t.eq("a.x", dx("sf-js", "sfjs"), 180);
+		t.eq("a.y", dy("sf-js", "sfjs"), 0);
+	});
+	test("c-sfas", function (t) {
+		t.eq("a.x", dx("sf-as", "sfas"), 0);
+		t.eq("a.y", dy("sf-as", "sfas"), 40);
+	});
+	test("c-sfps", function (t) {
+		t.eq("a.x", dx("sf-ps", "sfps"), 90);
+		t.eq("a.y", dy("sf-ps", "sfps"), 20);
+	});
+	test("c-sfst", function (t) {
+		t.eq("a.w", w("sf-st"), 240);
+		t.eq("a.h", h("sf-st"), 60);
+	});
+
+	test("c-am", function (t) {
+		t.eq("a.x", dx("am-a", "am"), 60);
+		t.eq("b.x", dx("am-b", "am"), 150);
+	});
+	test("c-ord", function (t) {
+		t.eq("b.x", dx("or-b", "ord"), 0);
+		t.eq("c.x", dx("or-c", "ord"), 80);
+		t.eq("a.x", dx("or-a", "ord"), 160);
+	});
+	test("c-nst", function (t) {
+		t.eq("in1.w", w("nst-1"), 120);
+		t.eq("a.w", w("nst-a"), 60);
+		t.eq("b.x", dx("nst-b", "nst"), 60);
+		t.eq("c.x", dx("nst-c", "nst"), 120);
+		t.eq("d.x", dx("nst-d", "nst"), 180);
+	});
+	test("c-spn", function (t) {
+		t.eq("a.w", w("sn-a"), 60);
+		t.eq("a.x", dx("sn-a", "spn"), 50);
+		t.eq("b.x", dx("sn-b", "spn"), 160);
+	});
+
+	FG.go();
+})();
+</script>
+</body>
+</html>

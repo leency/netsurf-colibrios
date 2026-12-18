@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>XHR binary over responseText</title>
+<h1>XHR: binary bytes through responseText</h1>
+<pre id="out">running...</pre>
+<script>
+/* The charset=x-user-defined trick: ask for a binary file as TEXT and read
+ * the bytes back with charCodeAt(i) & 255. Google Maps' vector tile stream
+ * arrives exactly this way. Before 2026-08-23 every byte >= 0x80 came back
+ * as U+FFFD and the decoded bytes were garbage.
+ *
+ * The file is the wasm fixture next to this page; its first four bytes are
+ * "\0asm" and its 0x80+ bytes are compared against an arraybuffer read of
+ * the same file. Also checks that readyState never walks backwards and that
+ * the LOADING state is reported at least once with a non-empty body. */
+var lines = [];
+function say(s) {
+  lines.push(s);
+  document.getElementById('out').textContent = lines.join(String.fromCharCode(10));
+  console.log('XHRBIN ' + s);
+}
+
+var URL_ = 'wasm/test1.wasm';
+
+function readBinary(cb) {
+  var x = new XMLHttpRequest();
+  x.open('GET', URL_);
+  x.responseType = 'arraybuffer';
+  x.onload = function () { cb(new Uint8Array(x.response)); };
+  x.onerror = function () { say('arraybuffer: network error'); };
+  x.send();
+}
+
+function readText(cb) {
+  var x = new XMLHttpRequest();
+  var states = [], loadingNonEmpty = false;
+  x.open('GET', URL_);
+  x.overrideMimeType('text/plain; charset=x-user-defined');
+  x.onreadystatechange = function () {
+    states.push(x.readyState);
+    if (x.readyState === 3 && x.responseText.length > 0) loadingNonEmpty = true;
+  };
+  x.onload = function () { cb(x.responseText, states, loadingNonEmpty); };
+  x.onerror = function () { say('text: network error'); };
+  x.send();
+}
+
+readBinary(function (bytes) {
+  say('arraybuffer: ' + bytes.length + ' bytes, magic ' +
+      String.fromCharCode(bytes[1], bytes[2], bytes[3]));
+  readText(function (text, states, loadingNonEmpty) {
+    say('text: ' + text.length + ' chars, states ' + states.join(','));
+    var ok = text.length === bytes.length, bad = -1, high = 0, i;
+    for (i = 0; i < bytes.length && ok; i++) {
+      var c = text.charCodeAt(i);
+      if (bytes[i] >= 0x80) {
+        high++;
+        /* x-user-defined: U+F700 + byte */
+        if (c !== 0xF700 + bytes[i]) { ok = false; bad = i; }
+      } else if (c !== bytes[i]) { ok = false; bad = i; }
+    }
+    say(ok ? 'bytes: ok (' + high + ' high bytes round-tripped)'
+           : 'bytes: FAIL at ' + bad + ' got ' + text.charCodeAt(bad) + ' want ' + bytes[bad]);
+    var mono = true;
+    for (i = 1; i < states.length; i++) if (states[i] < states[i - 1]) mono = false;
+    say('readyState monotonic: ' + (mono ? 'ok' : 'FAIL ' + states.join(',')));
+    say('LOADING seen with body: ' + (loadingNonEmpty ? 'ok' : 'FAIL'));
+    say('done');
+  });
+});
+</script>

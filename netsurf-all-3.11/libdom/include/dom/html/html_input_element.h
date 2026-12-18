@@ -119,6 +119,14 @@ dom_exception dom_html_input_element_get_value(
 dom_exception dom_html_input_element_set_value(
 	dom_html_input_element *input, dom_string *value);
 
+/* Drop the dirtiness of the value and of the checkedness, so that each
+ * follows its content attribute again -- what a form reset does. */
+dom_exception dom_html_input_element_reset_value(
+	dom_html_input_element *input);
+
+dom_exception dom_html_input_element_reset_checked(
+	dom_html_input_element *input);
+
 dom_exception dom_html_input_element_blur(dom_html_input_element *ele);
 dom_exception dom_html_input_element_focus(dom_html_input_element *ele);
 dom_exception dom_html_input_element_select(dom_html_input_element *ele);

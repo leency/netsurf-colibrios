@@ -1,0 +1,204 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>asyncgen2</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- asyncgen.html showed the plain shapes work. This is faceplate's request
+     path copied structure for structure: the retry generator with a `yield`
+     inside try/finally, the attempt generator with its online check, its
+     nested `yield` inside a call argument and everything after the first
+     event inside a try/catch, and the hand-rolled consumer loop. On
+     reddit.com the first event (`faceplate-request`, emitted BEFORE that
+     try) arrives and the second (`faceplate-response`, emitted from inside
+     it, after the fetch) never does. -->
+
+<script>
+var lines = [], fails = 0, finished = false;
+function say(s) {
+  lines.push(s);
+  try { console.log('AG2 ' + s); } catch (e) {}
+  var o = document.getElementById('out');
+  if (o) { o.textContent = lines.join('\n'); }
+}
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+
+/* --- TypeScript's downlevel helpers, verbatim from reddit's bundle ------ */
+function N(e) { return this instanceof N ? (this.v = e, this) : new N(e); }
+
+function Wn(e, t, n) {
+  if (!Symbol.asyncIterator) throw TypeError('Symbol.asyncIterator is not defined.');
+  var r = n.apply(e, t || []), i, a = [];
+  return i = Object.create((typeof AsyncIterator === 'function' ? AsyncIterator : Object).prototype),
+    s('next'), s('throw'), s('return', o), i[Symbol.asyncIterator] = function () { return this; }, i;
+  function o(e) { return function (t) { return Promise.resolve(t).then(e, d); }; }
+  function s(e, t) {
+    r[e] && (i[e] = function (t) {
+      return new Promise(function (n, r) { a.push([e, t, n, r]) > 1 || c(e, t); });
+    }, t && (i[e] = t(i[e])));
+  }
+  function c(e, t) { try { l(r[e](t)); } catch (e) { f(a[0][3], e); } }
+  function l(e) { e.value instanceof N ? Promise.resolve(e.value.v).then(u, d) : f(a[0][2], e); }
+  function u(e) { c('next', e); }
+  function d(e) { c('throw', e); }
+  function f(e, t) { e(t), a.shift(), a.length && c(a[0][0], a[0][1]); }
+}
+
+function Gn(e) {
+  if (!Symbol.asyncIterator) throw TypeError('Symbol.asyncIterator is not defined.');
+  var t = e[Symbol.asyncIterator], n;
+  return t ? t.call(e) : (e = e[Symbol.iterator](), n = {},
+    r('next'), r('throw'), r('return'), n[Symbol.asyncIterator] = function () { return this; }, n);
+  function r(t) {
+    n[t] = e[t] && function (n) {
+      return new Promise(function (r, a) { n = e[t](n), i(r, a, n.done, n.value); });
+    };
+  }
+  function i(e, t, n, r) { Promise.resolve(r).then(function (t) { e({ value: t, done: n }); }, t); }
+}
+
+function ev(type, detail) {
+  return new CustomEvent(type, { detail: detail, bubbles: true,
+    composed: true, cancelable: true });
+}
+
+/* --- Ci: one attempt ---------------------------------------------------- */
+var onlineCheck = async function () {
+  if (navigator.onLine) { return true; }
+  return new Promise(function (r) { setTimeout(function () { r(true); }, 10); });
+};
+
+function Ci(url, opts) {
+  return Wn(this, arguments, function* () {
+    var i = onlineCheck;
+    var a = ev('faceplate-request', { resource: url, request: opts });
+    if (yield yield N(a), a.defaultPrevented) { return yield N(void 0); }
+    var o = opts;
+    try {
+      i && (yield N(i())),
+      yield yield N(ev('faceplate-response', { response: yield N(fetch(url, o)) }));
+    } catch (e) {
+      yield yield N(ev('faceplate-error', e instanceof Error ? e : Error(String(e))));
+    }
+  });
+}
+
+/* --- Fi: the retry budget ----------------------------------------------- */
+function Fi(opts) {
+  var attempts = opts.attempts === undefined ? Infinity : opts.attempts;
+  var budget = opts.budget === undefined ? Infinity : opts.budget;
+  return Wn(this, arguments, function* () {
+    var start = Date.now(), left = budget;
+    yield yield N(left);
+    for (var s = 1; s < attempts; s++) {
+      if (Number.isFinite(left) && (left = budget - (Date.now() - start), left <= 0)) {
+        return yield N(void 0);
+      }
+      yield yield N(left);
+    }
+  });
+}
+
+/* --- Ri: retry wrapper, with the yield inside try/finally ---------------- */
+function Ri(make, opts) {
+  return Wn(this, arguments, function* () {
+    var n, r, i, a, o, s, c, l = 0;
+    try {
+      for (var u = !0, d = Gn(Fi(opts)), f; f = yield N(d.next()), n = f.done, !n;) {
+        f.value; u = !1;
+        try {
+          var t = make(l);
+          try {
+            for (var p = !0, m = Gn(t), h; h = yield N(m.next()), a = h.done, !a;) {
+              c = h.value; p = !1;
+              try { yield yield N(c); } finally { p = !0; }
+            }
+          } catch (e) { o = { error: e }; } finally {
+            try { !p && !a && (s = m.return) && (yield N(s.call(m))); }
+            finally { if (o) { throw o.error; } }
+          }
+          l++;
+        } finally { u = !0; }
+      }
+    } catch (e) { r = { error: e }; } finally {
+      try { !u && !n && (i = d.return) && (yield N(i.call(d))); }
+      finally { if (r) { throw r.error; } }
+    }
+  });
+}
+
+/* --- request(): faceplate's consumer loop -------------------------------- */
+var seen = [];
+async function request(url) {
+  var u = Ri(function () {
+    return Ci(url, { method: 'get', headers: { Accept: 'text/html' } });
+  }, { attempts: 3, backoff: 500 });
+  var n, p, f = Gn(u);
+  for (var d = !0; p = await f.next(), n = p.done, !n;) {
+    var t = p.value;
+    d = !1;
+    seen.push(t.type);
+    say('  consumer got ' + t.type);
+    if (t.type === 'faceplate-response') {
+      return t.detail.response;
+    }
+    if (t.type === 'faceplate-error') {
+      return null;
+    }
+  }
+  return undefined;
+}
+
+/* The clone passes over file://, and reddit's real one hangs over https --
+ * so run it over both, one after the other. A network fetch resolves from a
+ * different place in the browser than a local one, and the resumption the
+ * generator is waiting for is a microtask scheduled at exactly that moment. */
+var CASES = [
+  ['file', 'phshown.html'],
+  ['https', 'https://www.reddit.com/robots.txt']
+];
+
+function runCase(i) {
+  if (i >= CASES.length) {
+    finished = true;
+    say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+    return;
+  }
+  var name = CASES[i][0], url = CASES[i][1];
+  var t0 = Date.now();
+  var armed = true;
+  seen = [];
+  say('--- ' + name + ': ' + url + ' ---');
+  var watchdog = setTimeout(function () {
+    if (armed) {
+      armed = false;
+      say('FAIL ' + name + ' stuck after ' + (Date.now() - t0) +
+          'ms, events seen: ' + (seen.join(',') || '(none)'));
+      fails++;
+      runCase(i + 1);
+    }
+  }, 25000);
+  request(url).then(function (r) {
+    if (!armed) { return; }
+    armed = false;
+    clearTimeout(watchdog);
+    chk(name + ' events in order', seen.join(','),
+        'faceplate-request,faceplate-response');
+    chk(name + ' response arrived', r ? r.status : String(r), 200);
+    runCase(i + 1);
+  }, function (e) {
+    if (!armed) { return; }
+    armed = false;
+    clearTimeout(watchdog);
+    say('FAIL ' + name + ' request() rejected: ' + e);
+    fails++;
+    runCase(i + 1);
+  });
+}
+
+runCase(0);
+</script>

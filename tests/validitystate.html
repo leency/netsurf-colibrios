@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<title>ValidityState interface + live validity</title>
+<body style="font:13px monospace">
+<pre id="out">running...</pre>
+<script>
+/* Constraint validation itself has been implemented for a while (nsk_forms.c);
+ * what was missing was the ValidityState INTERFACE -- suppressed in
+ * dukky_unimplemented_interfaces, so the name was a ReferenceError -- and the
+ * liveness of `el.validity`, which the binding hands out as a snapshot.
+ *
+ * vimeo.com's consent bundle (transcend-cdn's airgap.js) needs both at once:
+ * it builds a URL validator out of a detached <input type=url>, the
+ * HTMLInputElement value setter and ValidityState's own `valid` getter, then
+ * reuses one captured validity object for every URL it checks. The last block
+ * here is that construction, line for line.
+ */
+var out = [], fails = 0;
+
+function log(t) {
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+function ok(name, cond, got) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '   got: ' + got));
+}
+
+ok('ValidityState is defined', typeof ValidityState === 'function',
+   typeof ValidityState);
+
+var threw = null;
+try { new ValidityState(); } catch (e) { threw = e; }
+ok('new ValidityState() is an illegal constructor',
+   !!threw && threw.name === 'TypeError', String(threw));
+
+var desc = Object.getOwnPropertyDescriptor(ValidityState.prototype, 'valid');
+ok('ValidityState.prototype.valid is an accessor',
+   !!desc && typeof desc.get === 'function', String(desc));
+
+/* ---- live, and the same object every read --------------------------- */
+var req = document.createElement('input');
+req.type = 'text';
+/* setAttribute, not `.required = true`: the C side reads the content
+ * attribute, and whether the IDL reflection writes it is a separate
+ * question from the one this fixture is asking. */
+req.setAttribute('required', '');
+
+var v = req.validity;
+ok('element.validity is a ValidityState', v instanceof ValidityState,
+   String(v));
+ok('reading validity twice gives one object', req.validity === v, 'differs');
+ok('an empty required field is valueMissing',
+   v.valueMissing === true && v.valid === false,
+   v.valueMissing + ',' + v.valid);
+
+req.value = 'something';
+ok('the captured object follows the element',
+   v.valueMissing === false && v.valid === true,
+   v.valueMissing + ',' + v.valid);
+
+ok('checkValidity() agrees', req.checkValidity() === true,
+   String(req.checkValidity()));
+
+/* ---- airgap.js's URL validator, verbatim in shape ------------------- */
+var NS = 'http://www.w3.org/1999/xhtml';
+var probe = document.createElementNS(NS, 'input');
+probe.type = 'url';
+
+var state = probe.validity;
+var setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,
+                                               'value').set;
+var getValid = Object.getOwnPropertyDescriptor(ValidityState.prototype,
+                                               'valid').get;
+
+function looksLikeAURL(s) {
+  setValue.call(probe, s);
+  return getValid.call(state);
+}
+
+ok('the validator accepts a URL', looksLikeAURL('https://vimeo.com/x') === true,
+   String(looksLikeAURL('https://vimeo.com/x')));
+ok('and rejects something that is not one',
+   looksLikeAURL('not a url at all') === false,
+   String(looksLikeAURL('not a url at all')));
+ok('and accepts again afterwards (no sticky state)',
+   looksLikeAURL('http://a.example/') === true,
+   String(looksLikeAURL('http://a.example/')));
+
+log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+document.title = fails ? (fails + ' FAILED') : 'all passed';
+</script>
+</body>

@@ -10,6 +10,8 @@
 #include <string.h>
 #include <stdio.h>
 
+#include <dom/dom.h>
+
 #include "html/html_document.h"
 #include "html/html_element.h"
 
@@ -174,12 +176,39 @@ SIMPLE_GET_SET(lang,lang)
 SIMPLE_GET_SET(dir,dir)
 SIMPLE_GET_SET(class_name,class)
 
+/**
+ * Should this element's attribute names be lower-cased on lookup?
+ *
+ * Only for elements in the HTML namespace. An <svg> subtree inside an HTML
+ * document is built with these same html_element vtables, but its attributes
+ * are case-SENSITIVE: the parser's "adjust SVG attributes" step exists
+ * precisely to restore `viewBox`, `preserveAspectRatio`, `gradientUnits` and
+ * friends after tokenising lower-cased them. Folding the name again on every
+ * read undid all of it -- `symbol.getAttribute("viewBox")` came back null
+ * with `viewBox` sitting right there in the attribute list, so an icon
+ * instanced out of a sprite had no viewBox to scale by and was drawn 1:1 into
+ * a 16x16 box (samsung.com's footer: a corner of a 96x96 glyph, or nothing).
+ */
+static bool _dom_html_element_folds_attr_case(struct dom_element *element)
+{
+	dom_node_internal *n = (dom_node_internal *) element;
+
+	if (n == NULL || n->namespace == NULL)
+		return true;	/* no namespace: plain HTML, fold */
+
+	return dom_string_isequal(n->namespace,
+			dom_namespaces[DOM_NAMESPACE_HTML]);
+}
+
 dom_exception _dom_html_element_get_attribute(
 		struct dom_element *element,
 		dom_string *name, dom_string **value)
 {
 	dom_exception exc;
 	dom_string *lower_case_name;
+
+	if (_dom_html_element_folds_attr_case(element) == false)
+		return _dom_element_get_attribute(element, name, value);
 
 	exc = dom_string_tolower(name, true, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
@@ -199,6 +228,9 @@ dom_exception _dom_html_element_set_attribute(
 	dom_exception exc;
 	dom_string *lower_case_name;
 
+	if (_dom_html_element_folds_attr_case(element) == false)
+		return _dom_element_set_attribute(element, name, value);
+
 	exc = dom_string_tolower(name, true, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
 		return exc;
@@ -217,6 +249,9 @@ dom_exception _dom_html_element_remove_attribute(
 	dom_exception exc;
 	dom_string *lower_case_name;
 
+	if (_dom_html_element_folds_attr_case(element) == false)
+		return _dom_element_remove_attribute(element, name);
+
 	exc = dom_string_tolower(name, true, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
 		return exc;
@@ -234,6 +269,9 @@ dom_exception _dom_html_element_has_attribute(
 {
 	dom_exception exc;
 	dom_string *lower_case_name;
+
+	if (_dom_html_element_folds_attr_case(element) == false)
+		return _dom_element_has_attribute(element, name, result);
 
 	exc = dom_string_tolower(name, true, &lower_case_name);
 	if (exc != DOM_NO_ERR) {
@@ -518,7 +556,10 @@ dom_exception dom_html_element_set_int32_t_property(dom_html_element *ele,
 	if (err != DOM_NO_ERR)
 		goto fail;
 	
-	if (snprintf(numbuffer, 32, "%"PRIu32, value) == 32)
+	/* ColibriOS newlib: PRIu32 expands to a format newlib printf does
+	 * not understand ("l32u"), so the attribute got the literal format
+	 * string (canvas.width=500 -> width="l32u"). Use a plain %lu. */
+	if (snprintf(numbuffer, 32, "%lu", (unsigned long)value) == 32)
 		numbuffer[31] = '\0';
 	
 	err = dom_string_create((const uint8_t *) numbuffer,
@@ -607,7 +648,10 @@ dom_exception dom_html_element_set_dom_ulong_property(dom_html_element *ele,
 	if (err != DOM_NO_ERR)
 		goto fail;
 
-	if (snprintf(numbuffer, 32, "%"PRIu32, value) == 32)
+	/* ColibriOS newlib: PRIu32 expands to a format newlib printf does
+	 * not understand ("l32u"), so the attribute got the literal format
+	 * string (canvas.width=500 -> width="l32u"). Use a plain %lu. */
+	if (snprintf(numbuffer, 32, "%lu", (unsigned long)value) == 32)
 		numbuffer[31] = '\0';
 
 	err = dom_string_create((const uint8_t *) numbuffer,

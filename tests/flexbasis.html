@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>flex-basis intrinsic keywords: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.flex { display: flex; width: 600px; border: 1px solid #888; margin: 6px 0; }
+.flex > div { flex: 0 0 auto; background: #cde; margin: 0 2px; white-space: nowrap; }
+.w { width: 100px; height: 20px; background: #8ac; }
+#minc { flex-basis: min-content; white-space: normal; }
+#maxc { flex-basis: max-content; white-space: normal; }
+#fitc { flex-basis: fit-content(80px); white-space: normal; }
+#fit2 { flex-basis: fit-content; white-space: normal; }
+#strc { flex: 0 0 stretch; }
+#lead { flex: auto 1 0; }
+</style>
+</head>
+<body>
+
+<h1>CSS Flexbox 1 / Sizing 3: flex-basis min-content, max-content, fit-content(), stretch</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div class="flex"><div id="minc">one two three four</div><div id="maxc">one two three four</div><div id="fitc">one two three four five six seven</div><div id="fit2">one two three four</div></div>
+<div class="flex"><div id="strc">stretch fills the line</div></div>
+<div class="flex"><div id="lead">flex: auto 1 0 grows</div><div>and this one keeps its size</div></div>
+<div><span id="ref">one two three four</span></div>
+<div style="width:40px"><span id="refmin">one two three four</span></div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function w(id) { return Math.round(document.getElementById(id).getBoundingClientRect().width); }
+
+window.onload = function () {
+	var maxc = w("ref");		/* the sentence on one line */
+	var minc = Math.round(document.getElementById("refmin").getBoundingClientRect().width);
+
+	check("max-content basis = the unwrapped width", w("maxc"), maxc);
+	check("min-content basis = the longest word", w("minc") < maxc && w("minc") > 0, true);
+	check("min-content basis matches a squeezed span", w("minc"), minc);
+	check("fit-content(80px) clamps to 80 (longest word < 80 < sentence)", w("fitc"), 80);
+	check("fit-content = min(max-content, available)", w("fit2"), maxc);
+	check("stretch fills the flex line", w("strc"), 596);
+	check("flex: auto 1 0 grows into the free space", w("lead") > 400, true);
+	check("computed min-content", getComputedStyle(document.getElementById("minc")).flexBasis, "min-content");
+	check("computed fit-content(80px)", getComputedStyle(document.getElementById("fitc")).flexBasis, "fit-content(80px)");
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "flex-basis intrinsic keywords: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

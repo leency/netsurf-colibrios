@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>select size= is a list box, and a scrolling flex item keeps room for its bar</title>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+#log { padding: 8px; }
+.row { padding: 2px 0; }
+.pass { color: #060; }
+.fail { color: #c00; font-weight: bold; }
+.case { padding: 8px; border-bottom: 1px solid #ccc; }
+
+/* The YouTube consent dialog's shape: a column flex box with a fixed
+ * height, whose body scrolls. The body's CSS height is auto -- the flex
+ * algorithm is what gives it one -- which is exactly the case where the
+ * vertical scrollbar used to be painted over the last 16px of every line. */
+#dialog { display: flex; flex-direction: column; width: 400px; height: 180px;
+	border: 1px solid #888; margin: 8px; }
+#dhead { flex: none; background: #eee; padding: 4px; }
+#dbody { overflow-y: auto; }
+#dbody p { margin: 0 0 8px 0; }
+#dinner { background: #dfe; }
+</style>
+</head>
+<body>
+
+<div class="case">
+  <!-- Twenty rows shown, thirty options: a list box with a scrollbar, not a
+       dropdown. -->
+  <select id="rows8" size="8">
+    <option>Afrikaans</option><option>Azərbaycan</option>
+    <option>Bahasa Indonesia</option><option>Bahasa Malaysia</option>
+    <option>Bosanski</option><option>Català</option><option>Čeština</option>
+    <option>Dansk</option><option>Deutsch</option><option>Eesti</option>
+    <option>English (India)</option><option selected>English (US)</option>
+    <option>Español</option><option>Euskara</option><option>Filipino</option>
+    <option>Français</option><option>Galego</option><option>Hrvatski</option>
+    <option>Íslenska</option><option>Italiano</option><option>Kiswahili</option>
+    <option>Latviešu valoda</option><option>Lietuvių</option>
+    <option>Magyar</option><option>Nederlands</option><option>Norsk</option>
+    <option>Polski</option><option>Português</option><option>Română</option>
+    <option>Slovenčina</option>
+  </select>
+
+  <select id="rows4" multiple>
+    <option>one</option><option>two</option><option>three</option>
+    <option>four</option><option>five</option><option>six</option>
+  </select>
+
+  <select id="drop">
+    <option>one</option><option>two</option><option>three</option>
+  </select>
+</div>
+
+<div class="case">
+  <!-- The parser half: `in select` used to drop everything that was not an
+       option, so a <template> written inside a <select> -- which is how
+       Polymer's dom-repeat delivers YouTube's language list -- was gone
+       before any script could stamp it. -->
+  <select id="tsel" size="4">
+    <x-repeat id="wrap"><template id="tpl"><option>from template</option></template></x-repeat>
+  </select>
+</div>
+
+<div id="dialog">
+  <div id="dhead">head</div>
+  <div id="dbody">
+    <div id="dinner">
+      <p>Measure audience engagement and site statistics to understand how our
+      services are used and enhance the quality of those services.</p>
+      <p>Non-personalized content and ads are influenced by things like the
+      content you are currently viewing and your location.</p>
+      <p>Select More options to see additional information, including details
+      about managing your privacy settings.</p>
+    </div>
+  </div>
+</div>
+
+<div id="log">running...</div>
+
+<script>
+window.onload = function () {
+	var results = [];
+
+	function want(name, ok, detail) {
+		results.push({ name: name, ok: !!ok, detail: detail });
+	}
+
+	var rows8 = document.getElementById('rows8');
+	var rows4 = document.getElementById('rows4');
+	var drop = document.getElementById('drop');
+
+	var h8 = rows8.offsetHeight, h4 = rows4.offsetHeight;
+	var hd = drop.offsetHeight;
+
+	/* size=8 must be eight rows and multiple four, so one is about twice
+	 * the other; a dropdown is one row and shorter than either. */
+	want('size=8 is a list box, not one line', h8 > hd * 3,
+	     'size8=' + h8 + ' dropdown=' + hd);
+	want('multiple shows four rows', h4 > hd * 1.5 && h4 < h8,
+	     'multiple=' + h4 + ' size8=' + h8 + ' dropdown=' + hd);
+	want('size=8 is about twice multiple=4',
+	     Math.abs(h8 - 2 * h4) <= Math.max(12, h4 * 0.4),
+	     'size8=' + h8 + ' 2*multiple=' + (2 * h4));
+	want('dropdown stays a dropdown', hd < h4,
+	     'dropdown=' + hd);
+
+	/* Thirty options in eight rows: it has to scroll. */
+	want('list box scrolls its options',
+	     rows8.scrollHeight > rows8.clientHeight,
+	     'scrollHeight=' + rows8.scrollHeight +
+	     ' clientHeight=' + rows8.clientHeight);
+
+	/* The parser kept the unknown wrapper and the template inside the
+	 * select. */
+	var tsel = document.getElementById('tsel');
+	want('unknown element survives inside <select>',
+	     tsel.querySelector('x-repeat') !== null,
+	     'children=' + tsel.children.length);
+	want('<template> survives inside <select>',
+	     tsel.querySelector('template') !== null, '');
+	var tpl = document.getElementById('tpl');
+	want('the template kept its option',
+	     tpl !== null && tpl.content !== undefined &&
+	     tpl.content.querySelector('option') !== null, '');
+
+	/* Stamp it the way a dom-repeat would, and the list must pick the
+	 * new option up. */
+	if (tpl !== null && tpl.content) {
+		var before = tsel.getElementsByTagName('option').length;
+		tsel.appendChild(tpl.content.cloneNode(true));
+		want('a stamped option joins the list',
+		     tsel.getElementsByTagName('option').length === before + 1,
+		     'before=' + before);
+	}
+
+	/* The scrolling flex item: its content must be narrower than the box
+	 * by the width of the bar, not run under it. */
+	var dbody = document.getElementById('dbody');
+	var dinner = document.getElementById('dinner');
+	var slack = dbody.offsetWidth - dinner.offsetWidth;
+	want('scrolling flex item leaves room for its scrollbar',
+	     dbody.scrollHeight > dbody.clientHeight ? slack >= 10 : true,
+	     'body=' + dbody.offsetWidth + ' inner=' + dinner.offsetWidth +
+	     ' slack=' + slack + ' scrollHeight=' + dbody.scrollHeight +
+	     ' clientHeight=' + dbody.clientHeight);
+
+	var html = '';
+	var failed = 0;
+	for (var i = 0; i < results.length; i++) {
+		var r = results[i];
+		if (!r.ok) failed++;
+		html += '<div class="row ' + (r.ok ? 'pass' : 'fail') + '">' +
+			(r.ok ? 'PASS ' : 'FAIL ') + r.name +
+			(r.detail ? '  [' + r.detail + ']' : '') + '</div>';
+	}
+	html = '<div class="row ' + (failed ? 'fail' : 'pass') + '">' +
+		(failed ? failed + ' FAILED' : 'ALL ' + results.length + ' PASS') +
+		'</div>' + html;
+	document.getElementById('log').innerHTML = html;
+	console.log('LISTBOX ' + (failed ? 'FAIL ' + failed : 'PASS'));
+};
+</script>
+</body>
+</html>

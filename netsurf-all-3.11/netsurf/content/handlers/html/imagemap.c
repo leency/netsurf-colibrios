@@ -392,8 +392,15 @@ imagemap_addtolist(const struct html_content *c,
 	if (new_map->type != IMAGEMAP_DEFAULT) {
 		int x, y;
 		float *xcoords, *ycoords;
-		/* coordinates are a comma-separated list of values */
-		char *val = strtok((char *)dom_string_data(coords), ",");
+		/* coordinates are a comma-separated list of values.
+		 * strtok() writes NULs into its argument, and the attribute's
+		 * dom_string is interned storage shared with the DOM: running
+		 * strtok on it turned every later getAttribute('coords') into
+		 * "2". Tokenise a private copy. */
+		char *coords_copy = strndup(dom_string_data(coords),
+				dom_string_byte_length(coords));
+		char *val = coords_copy != NULL ?
+				strtok(coords_copy, ",") : NULL;
 		int num = 1;
 
 		switch (new_map->type) {
@@ -478,6 +485,8 @@ imagemap_addtolist(const struct html_content *c,
 		default:
 			break;
 		}
+
+		free(coords_copy);
 	}
 
 	new_map->next = NULL;

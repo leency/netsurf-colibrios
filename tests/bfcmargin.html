@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Margins must survive a block that establishes a formatting context</title>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+#log { padding: 8px; }
+.row { padding: 2px 0; }
+.pass { color: #060; }
+.fail { color: #c00; font-weight: bold; }
+
+.sec { background: #eee; }
+
+/* Each of these establishes a block formatting context WITHOUT
+ * overflow-y doing it. layout_block_context() lays such a box out with a
+ * nested call and never walks its children, so the margin-collapse walk
+ * must not walk into them either -- when it did, the box it picked as the
+ * collapse target was never reached again and every later margin in the
+ * block was silently dropped. */
+#clipx { overflow-x: clip; overflow-y: visible; }
+#hiddenx { overflow-x: hidden; overflow-y: visible; }
+#flowroot { display: flow-root; }
+
+/* The margins that have to survive, all on plain block siblings. */
+#a { margin-bottom: 40px; }
+#b { margin-bottom: 60px; }
+#c { margin-bottom: 80px; }
+#d { margin-bottom: 100px; }
+
+/* The nike.com footer shape: a 1px rule with a bottom margin, and a
+ * zero-height spacer with a bottom margin, both between plain blocks. */
+#rule { height: 1px; background: #ccc; margin-bottom: 60px; }
+#spacer { margin-bottom: 72px; }
+</style>
+</head>
+<body>
+<div id="clipx" class="sec">clip-x section</div>
+<div id="a" class="sec">a</div>
+<div id="hiddenx" class="sec">hidden-x section</div>
+<div id="b" class="sec">b</div>
+<div id="flowroot" class="sec">flow-root section</div>
+<div id="c" class="sec">c</div>
+<div id="d" class="sec">d</div>
+
+<div id="rule"></div>
+<div id="afterrule" class="sec">after rule</div>
+<div id="spacer"></div>
+<div id="aftergap" class="sec">after spacer</div>
+
+<div id="log">running...</div>
+
+<script>
+window.onload = function () {
+	var results = [];
+
+	function gapBetween(upperId, lowerId) {
+		var u = document.getElementById(upperId).getBoundingClientRect();
+		var l = document.getElementById(lowerId).getBoundingClientRect();
+		return Math.round(l.top - u.bottom);
+	}
+
+	function want(name, upperId, lowerId, expected) {
+		var got = gapBetween(upperId, lowerId);
+		results.push({
+			name: name,
+			got: got,
+			want: expected,
+			ok: Math.abs(got - expected) <= 2
+		});
+	}
+
+	/* The margin belongs to the box above; the formatting-context box
+	 * below must not swallow it. */
+	want('margin-bottom above overflow-x:clip', 'a', 'hiddenx', 40);
+	want('margin-bottom above overflow-x:hidden', 'b', 'flowroot', 60);
+	want('margin-bottom after flow-root', 'c', 'd', 80);
+	want('margin-bottom of the last plain block', 'd', 'rule', 100);
+	want('1px rule keeps its margin-bottom', 'rule', 'afterrule', 60);
+	want('empty spacer keeps its margin-bottom', 'spacer', 'aftergap', 72);
+
+	var html = '';
+	var failed = 0;
+	for (var i = 0; i < results.length; i++) {
+		var r = results[i];
+		if (!r.ok) failed++;
+		html += '<div class="row ' + (r.ok ? 'pass' : 'fail') + '">' +
+			(r.ok ? 'PASS ' : 'FAIL ') + r.name +
+			' got=' + r.got + ' want=' + r.want + '</div>';
+	}
+	html = '<div class="row ' + (failed ? 'fail' : 'pass') + '">' +
+		(failed ? failed + ' FAILED' : 'ALL ' + results.length + ' PASS') +
+		'</div>' + html;
+	document.getElementById('log').innerHTML = html;
+	console.log('BFCMARGIN ' + (failed ? 'FAIL ' + failed : 'PASS'));
+};
+</script>
+</body>
+</html>

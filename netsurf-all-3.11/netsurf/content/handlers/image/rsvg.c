@@ -259,7 +259,7 @@ static nserror rsvg_clone(const struct content *old, struct content **newc)
 
 	if (old->status == CONTENT_STATUS_READY ||
 			old->status == CONTENT_STATUS_DONE) {
-		if (rsvg_convert(&svg->base) == false) {
+		if (content__clone_convert(&svg->base) == false) {
 			content_destroy(&svg->base);
 			return NSERROR_CLONE_FAILED;
 		}

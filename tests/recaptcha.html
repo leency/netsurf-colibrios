@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<title>reCAPTCHA widget, live</title>
+<!-- Reaches www.google.com and needs a real network, so it is not part of an
+     unattended sweep. -->
+<meta name="ns-sweep" content="manual">
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 6em; }
+</style>
+<body>
+<h3>reCAPTCHA v2 checkbox (Google's public test key)</h3>
+<div id="out">waiting for the widget...</div>
+<div class="g-recaptcha"
+     data-sitekey="6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"
+     data-callback="ok" data-expired-callback="gone"
+     data-error-callback="bad"></div>
+<script src="https://www.google.com/recaptcha/api.js" async defer></script>
+<script>
+/* The widget's own port handshake is what this exercises: api.js loads the
+ * anchor into an iframe, the anchor opens a MessageChannel and ships one end
+ * up to this document with its setup message, and everything after that goes
+ * through the port. Before the transfer list was carried across documents
+ * -- and before event.source named the frame's real window, which is what
+ * the widget's handshake guard tests -- the checkbox spun for twenty seconds
+ * and became "Timed out." with no request ever leaving the machine.
+ *
+ * 6LeIxAcTAAAA... is Google's published test key: it accepts any domain and
+ * always verifies, so this says whether the CLIENT side completes without
+ * needing a server to check a token.
+ */
+var out = document.getElementById('out');
+var lines = [];
+var t0 = Date.now();
+
+function log(t) {
+  lines.push('+' + ((Date.now() - t0) / 1000).toFixed(1) + 's ' + t);
+  out.textContent = lines.join('\n');
+  try { console.log('RECAPTCHA ' + t); } catch (e) { }
+}
+
+function ok(token) {
+  log('PASS solved, token ' + String(token).length + ' chars');
+}
+function gone() { log('token expired'); }
+function bad() { log('FAIL error callback fired'); }
+
+window.addEventListener('error', function (e) {
+  log('page error: ' + (e && e.message));
+});
+
+var seen = 0;
+window.setInterval(function () {
+  var f = document.querySelectorAll('iframe').length;
+  if (f !== seen) {
+    seen = f;
+    log('iframes now: ' + f);
+  }
+  if (typeof grecaptcha !== 'undefined' && !window._said) {
+    window._said = true;
+    log('grecaptcha object is present');
+  }
+}, 1000);
+
+log('page ready; click the checkbox');
+</script>
+</body>

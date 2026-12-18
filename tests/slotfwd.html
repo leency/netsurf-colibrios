@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>slot forwarding vs ::slotted</title>
+<meta name="ns-sweep" content="measure">
+<style>body{font:13px monospace}</style>
+
+<x-outer><x-item id="fwd">forwarded</x-item></x-outer>
+<x-inner><x-item id="direct">direct</x-item></x-inner>
+
+<pre id="out"></pre>
+<script>
+const RULES = [
+  '::slotted(x-item){width:111px}',
+  '.base ::slotted(x-item){width:222px}',
+  'slot::slotted(x-item){width:333px}',
+  '.base > slot::slotted(x-item){width:444px}',
+];
+const out = [];
+RULES.forEach((rule, i) => {
+  class XInner extends HTMLElement {
+    constructor(){
+      super();
+      const r = this.attachShadow({mode:'open'});
+      r.innerHTML = '<style>:host{display:block}.base{display:flex}' + rule +
+        '</style><div class="base"><slot></slot></div>';
+    }
+  }
+  class XOuter extends HTMLElement {
+    constructor(){
+      super();
+      this.attachShadow({mode:'open'}).innerHTML =
+        '<x-inner-' + i + '><slot></slot></x-inner-' + i + '>';
+    }
+  }
+  customElements.define('x-inner-' + i, XInner);
+  customElements.define('x-outer-' + i, XOuter);
+
+  const mk = (tag, inner) => {
+    const host = document.createElement(tag);
+    host.innerHTML = inner;
+    document.body.appendChild(host);
+    return host.firstElementChild;
+  };
+  const fwd = mk('x-outer-' + i, '<x-item>fwd</x-item>');
+  const dir = mk('x-inner-' + i, '<x-item>direct</x-item>');
+  out.push(rule.padEnd(36) +
+    ' forwarded=' + getComputedStyle(fwd).width.padEnd(10) +
+    ' direct=' + getComputedStyle(dir).width);
+});
+document.getElementById('out').textContent = out.join('\n');
+</script>

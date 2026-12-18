@@ -49,10 +49,18 @@ dom_exception _dom_event_initialise(dom_event *evt)
 	evt->stop_now = false;
 	evt->prevent_default = false;
 	evt->custom = false;
+	evt->composed = false;
 
 	evt->type = NULL;
 
 	evt->namespace = NULL;
+
+	/* Never set anywhere but dispatch, so an event that is read before it
+	 * is dispatched -- document.createEvent(), then .target -- handed out
+	 * whatever malloc() left here. _dom_event_get_target() then took a
+	 * reference on that garbage and the bindings pushed it as a node. */
+	evt->target = NULL;
+	evt->current = NULL;
 
 	evt->refcnt = 1;
 	evt->in_dispatch = false;
@@ -60,6 +68,47 @@ dom_exception _dom_event_initialise(dom_event *evt)
 	evt->is_trusted = true;
 
 	return DOM_NO_ERR;
+}
+
+/**
+ * Set the event's target, holding a reference to it.
+ *
+ * Dispatch used to assign these two fields directly, borrowing the node for
+ * as long as the dispatch ran and leaving the pointer behind afterwards. That
+ * is safe only while nothing keeps the event: script that stores the event
+ * object -- or merely reads e.target from a later turn -- comes back to a node
+ * that may since have been freed, and on a page whose iframes are town down
+ * and rebuilt on a timer that is a matter of when, not if.
+ *
+ * Owning the target is also what the DOM says: event.target keeps the node
+ * reachable for as long as the event is.
+ */
+void _dom_event_set_target(dom_event *evt, dom_event_target *et)
+{
+	if (evt->target == et)
+		return;
+	if (et != NULL)
+		dom_node_ref(et);
+	if (evt->target != NULL)
+		dom_node_unref(evt->target);
+	evt->target = et;
+}
+
+/**
+ * Set the event's current target, holding a reference to it.
+ *
+ * Reassigned at every step of the capture/bubble walk, so this must release
+ * the previous one as it goes.
+ */
+void _dom_event_set_current(dom_event *evt, dom_event_target *et)
+{
+	if (evt->current == et)
+		return;
+	if (et != NULL)
+		dom_node_ref(et);
+	if (evt->current != NULL)
+		dom_node_unref(evt->current);
+	evt->current = et;
 }
 
 /* Finalise function */
@@ -74,10 +123,14 @@ void _dom_event_finalise(dom_event *evt)
 	evt->stop_now = false;
 	evt->prevent_default = false;
 	evt->custom = false;
+	evt->composed = false;
 
 	evt->type = NULL;
 
 	evt->namespace = NULL;
+
+	_dom_event_set_target(evt, NULL);
+	_dom_event_set_current(evt, NULL);
 
 	evt->in_dispatch = false;
 }
@@ -235,6 +288,17 @@ dom_exception _dom_event_stop_propagation(dom_event *evt)
  */
 dom_exception _dom_event_prevent_default(dom_event *evt)
 {
+	/* DOM 3.6: preventDefault() does nothing at all unless the event is
+	 * cancelable. Honouring it regardless made `dispatchEvent()` answer
+	 * false and `defaultPrevented` answer true for events nobody can
+	 * cancel -- and pages call preventDefault() defensively inside
+	 * handlers for non-cancelable events all the time, so the callers
+	 * that act on that answer were being told to stand down by code that
+	 * had asked for nothing. */
+	if (evt->cancelable == false) {
+		return DOM_NO_ERR;
+	}
+
 	evt->prevent_default = true;
 	return DOM_NO_ERR;
 }
@@ -356,6 +420,34 @@ dom_exception _dom_event_in_dispatch(dom_event *evt, bool *result)
 }
 
 /**
+ * Has stopPropagation() or stopImmediatePropagation() been called on the
+ * event during the dispatch in progress?
+ *
+ * The dispatch loop reads the two flags itself between path targets; this
+ * lets the embedder's default-action hook -- which runs after the loop, and
+ * runs even when propagation was stopped -- decide whether to continue the
+ * path to a target libdom does not model (the Window).
+ *
+ * \param evt     The event object
+ * \param result  Pointer to result
+ * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+ */
+dom_exception _dom_event_is_propagation_stopped(dom_event *evt, bool *result)
+{
+	*result = (evt->stop || evt->stop_now);
+
+	return DOM_NO_ERR;
+}
+
+dom_exception _dom_event_is_immediate_propagation_stopped(dom_event *evt,
+		bool *result)
+{
+	*result = evt->stop_now;
+
+	return DOM_NO_ERR;
+}
+
+/**
  * Return whether or not the event is currently initialised.
  *
  * \param evt The event object
@@ -393,6 +485,35 @@ dom_exception _dom_event_get_is_trusted(dom_event *evt, bool *result)
 dom_exception _dom_event_set_is_trusted(dom_event *evt, bool trusted)
 {
 	evt->is_trusted = trusted;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Get the composed flag: whether the event propagates out of a shadow tree
+ * that is its target's own root.
+ *
+ * \param evt     The event object
+ * \param result  The returned flag
+ * \return DOM_NO_ERR.
+ */
+dom_exception _dom_event_get_composed(dom_event *evt, bool *result)
+{
+	*result = evt->composed;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Set the composed flag.
+ *
+ * \param evt       The event object
+ * \param composed  The new value
+ * \return DOM_NO_ERR.
+ */
+dom_exception _dom_event_set_composed(dom_event *evt, bool composed)
+{
+	evt->composed = composed;
 
 	return DOM_NO_ERR;
 }

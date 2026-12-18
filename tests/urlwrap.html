@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>URL wrapping and symbol fallback</title>
+<style>
+body{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+     background:#1d1b18;color:#e8e4da;margin:0;padding:14px}
+.row{border:1px solid #45413a;background:#262420;padding:9px 12px;
+     display:flex;gap:10px;align-items:baseline;margin-bottom:8px;flex-wrap:wrap}
+.row .grow{flex:1;min-width:200px;color:#e8e4da;text-decoration:none}
+.meta{font-size:.78rem;color:#8a8478;white-space:nowrap}
+button{font-size:.75rem;padding:2px 8px;background:none;color:inherit;
+       border:1px solid #45413a}
+h2{font-size:.9rem;color:#8a8478;font-weight:400;margin:18px 0 6px}
+.pass{color:#3f7d3a}
+</style>
+</head>
+<body>
+
+<h2>1. long URL in a flex row -- must wrap, must not widen the page</h2>
+<div class="row">
+  <a class="grow" href="#">https://www.tomshardware.com/video-games/grand-theft-auto-6-will-run-at-only-30-fps-on-consoles-at-launch-no-performance-mode-promised-even-the-souped-up-ps5-pro-might-not-get-60-fps-support</a>
+  <span class="meta">2026-09-01</span>
+  <button title="copy">&#x29C9;</button>
+</div>
+<div class="row">
+  <a class="grow" href="#">https://benchmark.rs/vesti/nauka-i-tehnologija/zidna-plocica-od-dva-evra-moze-da-resi-jedan-od-najvecih-problema-buduceg-6g-signala/</a>
+  <span class="meta">2026-08-29</span>
+  <button title="copy">&#x29C9;</button>
+</div>
+
+<h2>2. what must NOT break</h2>
+<div style="width:90px;border:1px solid #45413a;padding:4px">
+2013-2014<br>1/2<br>-5&deg;C<br>https://a.example/
+</div>
+
+<h2>3. symbols with no glyph in the bundled faces</h2>
+<div class="row">
+  <span>copy &#x29C9;</span>
+  <span>pages &#x1F5D0;</span>
+  <span>menu &#x2630;</span>
+  <span>hexagon &#x2B21;</span>
+  <span>squared &#x29C8;</span>
+</div>
+
+<h2>4. emoji presentation (U+FE0F) vs text presentation</h2>
+<div class="row">
+  <span>sun emoji &#x2600;&#xFE0F;</span>
+  <span>sun text &#x2600;&#xFE0E;</span>
+  <span>heart &#x2764;&#xFE0F;</span>
+  <span>warn &#x26A0;&#xFE0F;</span>
+  <span>play &#x25B6;&#xFE0F;</span>
+</div>
+
+<h2>5. measured</h2>
+<pre id="out">running...</pre>
+<script>
+window.onload = function () {
+  var a = document.querySelectorAll('.row .grow')[0];
+  var r = a.getBoundingClientRect();
+  var doc = document.documentElement;
+  var lines = Math.round(r.height / 18);
+  var over = doc.scrollWidth > doc.clientWidth;
+  document.getElementById('out').textContent =
+    'url box: ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+    ' (~' + lines + ' lines)\n' +
+    'document scrollWidth ' + doc.scrollWidth +
+    ' clientWidth ' + doc.clientWidth +
+    (over ? '  -- PAGE OVERFLOWS' : '  -- fits') + '\n' +
+    'URLWRAP ' + (r.height > 20 && !over ? 'PASS' : 'FAIL');
+};
+</script>
+</body>
+</html>

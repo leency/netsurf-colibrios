@@ -1,0 +1,76 @@
+/* Binding for the CSSOM-View Screen interface.
+ *
+ * The numbers describe the display, not the browser window -- see
+ * kolibrios/kolibri_screen.h for why that distinction matters to scripts.
+ * Each getter re-reads them: the object is memoised on the window (the spec
+ * requires the same object every time) but the resolution behind it is not
+ * constant, and a screen.width cached from startup would be wrong the moment
+ * the user switches mode.
+ *
+ * availWidth/availHeight exclude the taskbar, which is exactly what the spec
+ * asks for ("the available area the browser can render into").
+ */
+
+prologue Screen()
+%{
+#include "kolibrios/kolibri_screen.h"
+%}
+
+getter Screen::width()
+%{
+	struct nsk_screen s;
+	nsk_screen_metrics(&s);
+	return JS_NewInt32(ctx, s.width);
+%}
+
+getter Screen::height()
+%{
+	struct nsk_screen s;
+	nsk_screen_metrics(&s);
+	return JS_NewInt32(ctx, s.height);
+%}
+
+getter Screen::availWidth()
+%{
+	struct nsk_screen s;
+	nsk_screen_metrics(&s);
+	return JS_NewInt32(ctx, s.avail_width);
+%}
+
+getter Screen::availHeight()
+%{
+	struct nsk_screen s;
+	nsk_screen_metrics(&s);
+	return JS_NewInt32(ctx, s.avail_height);
+%}
+
+/* availLeft/availTop: where the available area starts. Not in CSSOM-View,
+ * but Firefox and Chromium both have them, and scripts that fingerprint the
+ * screen read them next to availWidth. The taskbar sits at the bottom, so
+ * the usable area begins at the top-left corner of the display. */
+getter Screen::availLeft()
+%{
+	return JS_NewInt32(ctx, 0);
+%}
+
+getter Screen::availTop()
+%{
+	return JS_NewInt32(ctx, 0);
+%}
+
+getter Screen::colorDepth()
+%{
+	struct nsk_screen s;
+
+	nsk_screen_metrics(&s);
+	return JS_NewUint32(ctx, (uint32_t)s.colour_depth);
+%}
+
+/* pixelDepth is defined to return the same value as colorDepth. */
+getter Screen::pixelDepth()
+%{
+	struct nsk_screen s;
+
+	nsk_screen_metrics(&s);
+	return JS_NewUint32(ctx, (uint32_t)s.colour_depth);
+%}

@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>flex minimums: declared min-width is a floor, not a cap</title>
+<!--
+  Reduced from cnn.com's "More from CNN" cards, where the thumbnail column came
+  out 100px wide while the picture inside it stayed 130px, so the headline was
+  painted over the picture.
+
+  Each row is 361px with a `flex: 1 1 0` media link -- base size zero, so its
+  whole width is decided by its minimum -- and a `flex: 0 1 auto` text link
+  whose content is exactly 349px wide. 349 + 12px of margin fills the row on
+  its own, so every pixel the media link gets is its minimum and nothing else.
+  (The real card holds a headline there; a fixed-width block replaces it so the
+  numbers do not move with the font.)
+
+  Rows 1-3 put the constraint on an INNER item -- the wrapper inside the media
+  link. That never caps what the media link contributes: its min-content size
+  still has to fit the 130px picture.
+
+  Rows 4-6 put the constraint on the flex ITEM itself, where a declared
+  min-width (or an automatic minimum of zero, for a scroll container) really
+  does replace the content-derived minimum.
+
+  Expected values were measured in Chrome 141 on this exact markup.
+-->
+<style>
+html, body { margin: 0; font: 16px/22px sans-serif; }
+.row {
+	width: 361px;
+	display: flex;
+	outline: 1px solid #888;
+	margin-bottom: 4px;
+}
+.media {
+	display: flex;
+	flex: 1 1 0;
+}
+.wrap {
+	display: flex;
+	flex-direction: column;
+	align-self: flex-start;
+	min-width: 100px;
+}
+.media-inner { width: 100%; }
+.pic {
+	width: 130px;
+	height: 73px;
+	background: #c33;
+}
+.textlink {
+	display: flex;
+	flex: 0 1 auto;
+}
+.text {
+	flex: 1 1 75%;
+	margin-left: 12px;
+}
+.para {
+	width: 349px;
+	height: 73px;
+	background: #cfc;
+}
+
+/* No min-width at all: the 130px picture is the floor either way. */
+.row2 .wrap { min-width: auto; }
+/* min-width:0 on an inner item is still not the row's business. */
+.row3 .wrap { min-width: 0; }
+
+/* Constraint on the flex item itself. */
+.row4 .media { min-width: 100px; }
+.row5 .media { min-width: 0; }
+.row6 .media { overflow: hidden; }
+
+/* Probes for the same thing one level down: the min-content size of a flex
+ * container whose single item carries the constraint. A float in a zero-width
+ * parent shrinks to fit, which with no space available IS the min-content
+ * size -- `width: min-content` would say it more directly, but not every
+ * engine here has the keyword. */
+.squeeze { width: 0; }
+.squeeze .media { float: left; clear: left; }
+.probe { outline: 1px solid #39c; }
+.p2 .wrap { overflow: hidden; min-width: auto; }
+.p3 .wrap { min-width: 0; }
+.p4 .wrap { min-width: 200px; }
+.nowrap { white-space: nowrap; }
+#out { font: 13px/18px monospace; white-space: pre; }
+.fail { color: #c00; font-weight: bold; }
+</style>
+
+<div class="row" id="r1">
+	<a class="media"><div class="wrap"><div class="media-inner">
+		<div class="media-inner"><div class="pic"></div></div>
+	</div></div></a>
+	<a class="textlink"><div class="text"><div class="para"></div></div></a>
+</div>
+
+<div class="row row2" id="r2">
+	<a class="media"><div class="wrap"><div class="media-inner">
+		<div class="media-inner"><div class="pic"></div></div>
+	</div></div></a>
+	<a class="textlink"><div class="text"><div class="para"></div></div></a>
+</div>
+
+<div class="row row3" id="r3">
+	<a class="media"><div class="wrap"><div class="media-inner">
+		<div class="media-inner"><div class="pic"></div></div>
+	</div></div></a>
+	<a class="textlink"><div class="text"><div class="para"></div></div></a>
+</div>
+
+<div class="row row4" id="r4">
+	<a class="media"><div class="wrap"><div class="media-inner">
+		<div class="media-inner"><div class="pic"></div></div>
+	</div></div></a>
+	<a class="textlink"><div class="text"><div class="para"></div></div></a>
+</div>
+
+<div class="row row5" id="r5">
+	<a class="media"><div class="wrap"><div class="media-inner">
+		<div class="media-inner"><div class="pic"></div></div>
+	</div></div></a>
+	<a class="textlink"><div class="text"><div class="para"></div></div></a>
+</div>
+
+<div class="row row6" id="r6">
+	<a class="media"><div class="wrap"><div class="media-inner">
+		<div class="media-inner"><div class="pic"></div></div>
+	</div></div></a>
+	<a class="textlink"><div class="text"><div class="para"></div></div></a>
+</div>
+
+<div class="squeeze">
+	<div class="probe p1"><a class="media" id="p1"><div class="wrap"><div class="media-inner"><div class="pic"></div></div></div></a></div>
+	<div class="probe p4"><a class="media" id="p4"><div class="wrap"><div class="media-inner"><div class="pic"></div></div></div></a></div>
+	<div class="probe p2"><a class="media" id="p2"><div class="wrap"><div class="media-inner nowrap">a long line of text that will not wrap</div></div></a></div>
+	<div class="probe p3"><a class="media" id="p3"><div class="wrap"><div class="media-inner nowrap">a long line of text that will not wrap</div></div></a></div>
+</div>
+
+<div style="clear:both"></div>
+<div id="out"></div>
+<script>
+window.onload = function () {
+	var lines = [], fails = 0;
+
+	function check(what, got, want) {
+		var ok = got === want;
+		if (!ok) fails++;
+		lines.push((ok ? 'ok   ' : 'FAIL ') + what +
+			': ' + got + (ok ? '' : ' (want ' + want + ')'));
+	}
+
+	/* A flex container's min-content size: the item's declared min-width
+	 * is a floor on it, never a cap. */
+	check('p1 min-content (item min-width:100, 130px content)',
+		document.getElementById('p1').offsetWidth, 130);
+	check('p4 min-content (item min-width:200, 130px content)',
+		document.getElementById('p4').offsetWidth, 200);
+	/* The same for a scroll container and for min-width:0, whose widths
+	 * are the text's and so depend on the font: printed, not asserted. */
+	lines.push('     p2 min-content (item overflow:hidden, nowrap text): ' +
+		document.getElementById('p2').offsetWidth);
+	lines.push('     p3 min-content (item min-width:0, nowrap text): ' +
+		document.getElementById('p3').offsetWidth);
+
+	var want = { r1: 130, r2: 130, r3: 130, r4: 100, r5: 0, r6: 0 };
+	Object.keys(want).forEach(function (id) {
+		var row = document.getElementById(id);
+		var media = row.querySelector('.media');
+		var link = row.querySelector('.textlink');
+
+		check(id + ' media width', Math.round(media.offsetWidth),
+			want[id]);
+		check(id + ' text link x', Math.round(link.offsetLeft),
+			want[id]);
+	});
+
+	lines.push('');
+	lines.push(fails === 0 ? 'PASS' : 'FAIL (' + fails + ')');
+
+	var out = document.getElementById('out');
+	out.textContent = lines.join('\n');
+	if (fails) out.className = 'fail';
+};
+</script>

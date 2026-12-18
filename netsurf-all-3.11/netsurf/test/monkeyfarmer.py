@@ -593,7 +593,7 @@ def farmer_test():
     fname = "test/js/inline-doc-write-simple.html"
     full_fname = os.path.join(os.getcwd(), fname)
 
-    browser.pass_options("--enable_javascript=0")
+    browser.pass_options("--enable_js=0")
     win.load_page("file://" + full_fname)
 
     print("Loaded, URL is {}".format(win.url))
@@ -607,7 +607,7 @@ def farmer_test():
             rest = " ".join(cmd[6:])
             print("{} {} -> {}".format(text_x, text_y, rest))
 
-    browser.pass_options("--enable_javascript=1")
+    browser.pass_options("--enable_js=1")
     win.load_page("file://" + full_fname)
 
     print("Loaded, URL is {}".format(win.url))
@@ -645,7 +645,7 @@ def farmer_test():
     full_fname = os.path.join(os.getcwd(), fname)
 
     browser = Browser(quiet=True)
-    browser.pass_options("--enable_javascript=1")
+    browser.pass_options("--enable_js=1")
     win = browser.new_window()
     win.load_page("file://" + full_fname)
     print("Loaded, URL is {}".format(win.url))

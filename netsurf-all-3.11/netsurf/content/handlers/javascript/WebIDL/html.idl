@@ -76,7 +76,6 @@ partial /*sealed*/ interface Document {
   [SameObject] readonly attribute HTMLCollection forms;
   [SameObject] readonly attribute HTMLCollection scripts;
   NodeList getElementsByName(DOMString elementName);
-  [SameObject] readonly attribute DOMElementMap cssElementMap;
   readonly attribute HTMLScriptElement? currentScript;
 
   // dynamic markup insertion
@@ -97,7 +96,6 @@ partial /*sealed*/ interface Document {
   boolean queryCommandState(DOMString commandId);
   boolean queryCommandSupported(DOMString commandId);
   DOMString queryCommandValue(DOMString commandId);
-  readonly attribute HTMLCollection commands;
 
   // special event handler IDL attributes that only apply to Document objects
   [LenientThis] attribute EventHandler onreadystatechange;
@@ -111,6 +109,26 @@ partial interface XMLDocument {
 };
 
 interface HTMLElement : Element {
+  // ColibriOS: CSSOM-view offsets (absolute coords; offsetParent is a stub)
+  readonly attribute long offsetLeft;
+  readonly attribute long offsetTop;
+  readonly attribute long offsetWidth;
+  readonly attribute long offsetHeight;
+  readonly attribute Element? offsetParent;
+
+  // ColibriOS: the client*, scroll* and getBoundingClientRect() members used
+  // to live here. CSSOM-view puts them on Element, and so do we now: a <math>
+  // or <svg> subtree is a plain Element, and html5test's MathML probe threw
+  // "Element.getBoundingClientRect is not a function" on it. See dom.idl.
+
+  // ColibriOS: the rendered text, from the box tree. textContent is the DOM
+  // text: it keeps the whitespace and markup layout collapses, and includes
+  // <script>/<style>/display:none content that is never shown.
+  attribute DOMString innerText;
+  // Same text out, but assigning replaces the element rather than its
+  // children -- innerHTML/outerHTML's plain-text twin.
+  attribute DOMString outerText;
+
   // metadata attributes
   attribute DOMString title;
   attribute DOMString lang;
@@ -121,29 +139,37 @@ interface HTMLElement : Element {
   // user interaction
   attribute boolean hidden;
   void click();
-  attribute long tabIndex;
-  void focus();
-  void blur();
+  // ColibriOS: tabIndex, focus() and blur() used to live here. They are the
+  // HTMLOrSVGElement mixin, which SVGElement includes too -- and an SVG node
+  // is a plain Element in this port -- so they are on Element now. See
+  // dom.idl.
   attribute DOMString accessKey;
   readonly attribute DOMString accessKeyLabel;
   attribute boolean draggable;
-  [PutForwards=value] readonly attribute DOMSettableTokenList dropzone;
-  attribute HTMLMenuElement? contextMenu;
   attribute boolean spellcheck;
-  void forceSpellCheck();
 
-  // command API
-  readonly attribute DOMString? commandType;
-  readonly attribute DOMString? commandLabel;
-  readonly attribute DOMString? commandIcon;
-  readonly attribute boolean? commandHidden;
-  readonly attribute boolean? commandDisabled;
-  readonly attribute boolean? commandChecked;
+  // popover. The declarative half of this (a <button popovertarget>
+  // showing a <div popover>) needs no script at all and lives in
+  // html/popover.c; these are the script handles onto the same state.
+  attribute DOMString popover;
+  void showPopover();
+  void hidePopover();
+  boolean togglePopover();
 };
 HTMLElement implements GlobalEventHandlers;
 HTMLElement implements ElementContentEditable;
 
 interface HTMLUnknownElement : HTMLElement { };
+
+/* <slot> is a class of its own, not an HTMLUnknownElement. ShadyDOM in its
+ * noPatch mode (music.youtube.com forces it) hangs __shady_assignedNodes on
+ * window.HTMLSlotElement.prototype when that global exists, and a slot
+ * that does not inherit from it has no such method -- every component that
+ * reads its light DOM back through a slot wrapper then dies in
+ * connectedCallback. The members (name, assignedNodes, assignedElements)
+ * come from polyfill.js; the interface here is what puts real slots on the
+ * right prototype. */
+interface HTMLSlotElement : HTMLElement { };
 
 interface HTMLHtmlElement : HTMLElement {
   // also has obsolete members
@@ -164,7 +190,7 @@ interface HTMLLinkElement : HTMLElement {
   attribute DOMString href;
   attribute DOMString? crossOrigin;
   attribute DOMString rel;
-  readonly attribute DOMTokenList relList;
+  [PutForwards=value] readonly attribute DOMTokenList relList;
   attribute DOMString media;
   attribute DOMString hreflang;
   attribute DOMString type;
@@ -186,7 +212,6 @@ interface HTMLStyleElement : HTMLElement {
   attribute DOMString media;
   attribute DOMString nonce;
   attribute DOMString type;
-  attribute boolean scoped;
 };
 HTMLStyleElement implements LinkStyle;
 
@@ -247,7 +272,7 @@ interface HTMLAnchorElement : HTMLElement {
   attribute DOMString download;
   [PutForwards=value] readonly attribute DOMSettableTokenList ping;
   attribute DOMString rel;
-  readonly attribute DOMTokenList relList;
+  [PutForwards=value] readonly attribute DOMTokenList relList;
   attribute DOMString hreflang;
   attribute DOMString type;
 
@@ -290,6 +315,9 @@ interface HTMLImageElement : HTMLElement {
            attribute DOMString src;
            attribute DOMString srcset;
            attribute DOMString sizes;
+           attribute DOMString loading;
+           attribute DOMString decoding;
+           attribute DOMString fetchPriority;
            attribute DOMString? crossOrigin;
            attribute DOMString useMap;
            attribute boolean isMap;
@@ -300,15 +328,21 @@ interface HTMLImageElement : HTMLElement {
   readonly attribute boolean complete;
   readonly attribute DOMString currentSrc;
 
+  // HTML "decoding an image" -- resolves once the image is usable.
+  void decode();
+
   // also has obsolete members
 };
 
 interface HTMLIFrameElement : HTMLElement {
   attribute DOMString src;
   attribute DOMString srcdoc;
+  // HTML anonymous iframes: a boolean content attribute like
+  // allowFullscreen, and the property consent bundles probe for to decide
+  // whether they can load a third party without cookies.
+  attribute boolean credentialless;
   attribute DOMString name;
   [PutForwards=value] readonly attribute DOMSettableTokenList sandbox;
-  attribute boolean seamless;
   attribute boolean allowFullscreen;
   attribute DOMString width;
   attribute DOMString height;
@@ -333,7 +367,6 @@ interface HTMLEmbedElement : HTMLElement {
 interface HTMLObjectElement : HTMLElement {
   attribute DOMString data;
   attribute DOMString type;
-  attribute boolean typeMustMatch;
   attribute DOMString name;
   attribute DOMString useMap;
   readonly attribute HTMLFormElement? form;
@@ -622,7 +655,7 @@ interface HTMLAreaElement : HTMLElement {
   attribute DOMString download;
   [PutForwards=value] readonly attribute DOMSettableTokenList ping;
   attribute DOMString rel;
-  readonly attribute DOMTokenList relList;
+  [PutForwards=value] readonly attribute DOMTokenList relList;
   attribute DOMString hreflang;
   attribute DOMString type;
 
@@ -645,8 +678,6 @@ interface HTMLTableElement : HTMLElement {
   readonly attribute HTMLCollection rows;
   HTMLElement insertRow(optional long index = -1);
   void deleteRow(long index);
-  attribute boolean sortable;
-  void stopSorting();
 
   // also has obsolete members
 };
@@ -686,8 +717,6 @@ interface HTMLTableDataCellElement : HTMLTableCellElement {
 interface HTMLTableHeaderCellElement : HTMLTableCellElement {
   attribute DOMString scope;
   attribute DOMString abbr;
-  attribute DOMString sorted;
-  void sort();
 };
 
 interface HTMLTableCellElement : HTMLElement {
@@ -717,6 +746,7 @@ interface HTMLFormElement : HTMLElement {
   getter (RadioNodeList or Element) (DOMString name);
 
   void submit();
+  void requestSubmit(optional HTMLElement? submitter);
   void reset();
   boolean checkValidity();
   boolean reportValidity();
@@ -807,7 +837,6 @@ interface HTMLButtonElement : HTMLElement {
   attribute DOMString name;
   attribute DOMString type;
   attribute DOMString value;
-  attribute HTMLMenuElement? menu;
 
   readonly attribute boolean willValidate;
   readonly attribute ValidityState validity;
@@ -1072,6 +1101,7 @@ interface HTMLScriptElement : HTMLElement {
   attribute DOMString charset;
   attribute boolean async;
   attribute boolean defer;
+  attribute boolean noModule;
   attribute DOMString? crossOrigin;
   attribute DOMString text;
   attribute DOMString nonce;
@@ -1081,6 +1111,7 @@ interface HTMLScriptElement : HTMLElement {
 
 interface HTMLTemplateElement : HTMLElement {
   readonly attribute DocumentFragment content;
+  attribute DOMString shadowRootMode;
 };
 
 typedef (CanvasRenderingContext2D or WebGLRenderingContext) RenderingContext;
@@ -1095,8 +1126,8 @@ interface HTMLCanvasElement : HTMLElement {
   void setContext(RenderingContext context);
   CanvasProxy transferControlToProxy();
 
-  DOMString toDataURL(optional DOMString type, any... arguments);
-  void toBlob(FileCallback? _callback, optional DOMString type, any... arguments);
+  DOMString toDataURL(optional DOMString type, optional any quality);
+  void toBlob(FileCallback? _callback, optional DOMString type, optional any quality);
 };
 
 [Exposed=(Window,Worker)]
@@ -1412,6 +1443,24 @@ dictionary DragEventInit : MouseEventInit {
   attribute any opener;
   [Replaceable] readonly attribute WindowProxy parent;
   readonly attribute Element? frameElement;
+
+  // ColibriOS: CSSOM-view viewport metrics. Without these the standard
+  // "is it on screen" test (rect.top < window.innerHeight) compares against
+  // undefined and every element counts as off screen.
+  readonly attribute long innerWidth;
+  readonly attribute long innerHeight;
+  readonly attribute long scrollX;
+  readonly attribute long scrollY;
+  readonly attribute long pageXOffset;
+  readonly attribute long pageYOffset;
+
+  // ColibriOS: the scrolling half of CSSOM-view. Both the (x, y) and the
+  // ({top, left, behavior}) forms are read off the stack, so `any` covers
+  // them.
+  void scrollTo(optional any x, optional any y);
+  void scrollBy(optional any x, optional any y);
+  void scroll(optional any x, optional any y);
+
   WindowProxy open(optional DOMString url = "about:blank", optional DOMString target = "_blank", [TreatNullAs=EmptyString] optional DOMString features = "", optional boolean replace = false);
   getter WindowProxy (unsigned long index);
   getter object (DOMString name);
@@ -1427,12 +1476,17 @@ dictionary DragEventInit : MouseEventInit {
   boolean confirm(optional DOMString message = "");
   DOMString? prompt(optional DOMString message = "", optional DOMString default = "");
   void print();
-  any showModalDialog(DOMString url, optional any argument); // deprecated
 
   unsigned long requestAnimationFrame(FrameRequestCallback callback);
   void cancelAnimationFrame(unsigned long handle);
 
-  void postMessage(any message, DOMString targetOrigin, optional sequence<Transferable> transfer);
+  /* ColibriOS: targetOrigin is `optional any`, not a required DOMString.
+   * The generated argument check would otherwise throw on the two forms
+   * pages actually use -- postMessage(msg) with the origin left out, and
+   * postMessage(msg, {targetOrigin: "*"}) -- and would flatten the options
+   * dictionary of the second one to the string "[object Object]" before the
+   * binding ever saw it. */
+  void postMessage(any message, optional any targetOrigin, optional any transfer);
 
   // also has obsolete members
 };
@@ -1459,6 +1513,7 @@ interface History {
   void assign(DOMString url);
   void replace(DOMString url);
   void reload();
+  DOMString toString();
 
   [SameObject] readonly attribute DOMString[] ancestorOrigins;
 };
@@ -1603,6 +1658,16 @@ interface GlobalEventHandlers {
   attribute EventHandler onmouseout;
   attribute EventHandler onmouseover;
   attribute EventHandler onmouseup;
+  attribute EventHandler onpointerdown;
+  attribute EventHandler onpointerup;
+  attribute EventHandler onpointermove;
+  attribute EventHandler onpointerover;
+  attribute EventHandler onpointerout;
+  [LenientThis] attribute EventHandler onpointerenter;
+  [LenientThis] attribute EventHandler onpointerleave;
+  attribute EventHandler onpointercancel;
+  attribute EventHandler ongotpointercapture;
+  attribute EventHandler onlostpointercapture;
   attribute EventHandler onwheel;
   attribute EventHandler onpause;
   attribute EventHandler onplay;
@@ -1645,6 +1710,17 @@ interface WindowEventHandlers {
 
 [NoInterfaceObject, Exposed=(Window,Worker)]
 interface WindowBase64 {
+  /* Bytes -> "data:<mime>;base64,..." in one step, for media a page has to
+     assemble itself. Going through btoa() means building a multi-megabyte
+     binary string in JS first (String.fromCharCode over every byte), then
+     handing it back for a second conversion: three copies of a video before
+     the decoder sees one. This takes the buffer as it stands. */
+  DOMString nsBufferToDataURL(any buffer, DOMString mime);
+
+  /* Media Source Extensions, the native half of polyfill.js's MediaSource
+     (Window.bnd lists the ops). Always called with all nine arguments. */
+  any nsMse(any op, any a, any b, any c, any d, any e, any f, any g, any h);
+
   DOMString btoa(DOMString btoa);
   DOMString atob(DOMString atob);
 };
@@ -1725,7 +1801,7 @@ interface NavigatorStorageUtils {
 interface NavigatorPlugins {
   [SameObject] readonly attribute PluginArray plugins;
   [SameObject] readonly attribute MimeTypeArray mimeTypes;
-  readonly attribute boolean javaEnabled;
+  boolean javaEnabled();
 };
 
 interface PluginArray {
@@ -1853,6 +1929,20 @@ interface WebSocket : EventTarget {
   void send(Blob data);
   void send(ArrayBuffer data);
   void send(ArrayBufferView data);
+};
+
+/* Restated on the interface itself.  WebSocket inherits these from
+ * EventTarget in the real IDL, but the EventTarget binding here drives dom
+ * event targets and a socket is not a dom node, so WebSocket.bnd carries its
+ * own listener table -- and nsgenbind only attaches a .bnd implementation to
+ * an operation the interface DECLARES.  Without this restatement the three
+ * implementations were silently dropped (stubscan --orphans found them), and
+ * ws.addEventListener resolved to the inherited binding, which could do
+ * nothing with it. */
+partial interface WebSocket {
+  void addEventListener(DOMString type, EventListener? callback, optional boolean capture = false);
+  void removeEventListener(DOMString type, EventListener? callback, optional boolean capture = false);
+  boolean dispatchEvent(Event event);
 };
 
 [Constructor(DOMString type, optional CloseEventInit eventInitDict), Exposed=(Window,Worker)]
@@ -2279,10 +2369,152 @@ partial interface Document {
   void releaseEvents();
 
   readonly attribute HTMLAllCollection all;
+
+  // CSS Font Loading: document.fonts. Typed as `any` rather than
+  // FontFaceSet because the object is built in generics.js -- there is no
+  // font loading to bind to, the frontend's font set is fixed.
+  readonly attribute any fonts;
 };
 
 partial interface Window {
   void captureEvents();
   void releaseEvents();
+};
+
+// ColibriOS: the rest of the window the HTML spec puts on the global.
+//
+// origin and isSecureContext come from WindowOrWorkerGlobalScope and gate a
+// good deal of feature detection; the CSSOM-view geometry (outer size and
+// screen position) is what scripts fall back to when innerWidth is absent,
+// and reads as undefined arithmetic when it is missing. The move/resize
+// calls are obsolete but still called unconditionally by old scripts.
+partial interface Window {
+  readonly attribute USVString origin;
+  readonly attribute boolean isSecureContext;
+
+  [Replaceable] readonly attribute long outerWidth;
+  [Replaceable] readonly attribute long outerHeight;
+  [Replaceable] readonly attribute long screenX;
+  [Replaceable] readonly attribute long screenY;
+  [Replaceable] readonly attribute long screenLeft;
+  [Replaceable] readonly attribute long screenTop;
+
+  void moveTo(optional long x, optional long y);
+  void moveBy(optional long x, optional long y);
+  void resizeTo(optional long width, optional long height);
+  void resizeBy(optional long x, optional long y);
+};
+
+// ColibriOS: the layout notification ResizeObserver and paint timing run on.
+//
+// Switching it on makes the engine dispatch `__nsreflow` at the window after
+// each layout; polyfill.js is the only caller. It is off by default because
+// every page pays for it otherwise and almost none observe anything.
+//
+// The name carries THREE underscores on purpose: WebIDL uses a leading "_" to
+// escape an identifier that would otherwise read as a reserved word, and the
+// parser strips exactly one -- so this is `__nsLayoutNotify` in JavaScript.
+// Paint timing: how long ago the first layout finished, in milliseconds, or
+// -1 if nothing has been laid out yet. An age rather than a timestamp because
+// the engine's clock is monotonic and shares no origin with the JS timeline.
+partial interface Window {
+  void ___nsLayoutNotify(optional boolean enable);
+  double ___nsFirstPaintAgo();
+  // The prototype SVG-namespace elements are wrapped with; polyfill.js
+  // makes it SVGElement.prototype and puts getBBox() there.
+  any ___nsSvgProto();
+
+  // Border boxes of MANY elements in one call, as a flat array of five
+  // numbers each: hasBox, left, top, width, height, in viewport
+  // coordinates. The IntersectionObserver and ResizeObserver polyfills
+  // measure every observed element on every pass, and one
+  // getClientRects() per element is a binding crossing plus an
+  // eight-property object each time.
+  any ___nsRects(any elements);
+
+  // TextEncoder.encode()'s byte building in C: the engine converts JS
+  // strings to UTF-8 for every duk_to_lstring() anyway. Returns a fresh
+  // Uint8Array; lone surrogates become U+FFFD per the TextEncoder spec.
+  any ___nsUtf8Encode(any str);
+
+  // TextDecoder.decode()'s UTF-8 walk in C. Takes any BufferSource and the
+  // fatal flag; returns the decoded string, or null for input it declines
+  // (not a buffer, or fatal input that was ill-formed) so that the JS path
+  // in polyfill.js takes over.
+  any ___nsUtf8Decode(any bytes, optional any fatal);
+  any ___nsJsfix(any source, optional any name);
+
+  // One end of a MessagePort that crossed a document boundary sending to
+  // the other. The polyfill owns the port objects and calls this; the
+  // router in desktop/post_message.c owns the link ids. `toHome` picks the
+  // direction: true towards the document the port was shipped from.
+  boolean ___nsPortSend(any link, any toHome, any message,
+                        optional any transfer);
+
+  // close() on either end of one: the link is forgotten, so the other end
+  // stops receiving. A page that opens a channel per request would
+  // otherwise hold every link it ever made until it navigates away.
+  void ___nsPortClose(any link);
+
+  // Workers on a thread of their own (nsk_worker.c). Spawn answers the
+  // worker's id, or 0 when there is no thread to be had; post takes an
+  // envelope the polyfill built and throws when it will not serialise;
+  // `tag` is non-zero only on the answer to a request the worker is
+  // blocked on.
+  any ___nsWorkerSpawn(any init, any source);
+  boolean ___nsWorkerPost(any id, any envelope, optional any tag);
+  void ___nsWorkerTerminate(any id);
+
+  // Local files for a file:-origin page (tests/vscode, the VS Code shell):
+  // a directory listing as [{name, dir, size}], a whole file as a string,
+  // a whole-file write answering true/false, and the system OpenDialog
+  // ("open" | "save" | "dir") answering the chosen path. Every one of them
+  // answers null to a page from any other scheme.
+  any ___nsFsList(any path);
+  any ___nsFsRead(any path);
+  any ___nsFsWrite(any path, any text);
+  any ___nsFsDialog(any mode);
+
+  // The width in CSS px of a run of text in the front end's font, for the
+  // polyfill's SVG getBBox()/getComputedTextLength(): px size, first
+  // family name, CSS weight, italic flag.
+  any ___nsTextWidth(any text, any px, any family, any weight, any italic);
+
+  // The user's text selection, as the core knows it: null when nothing is
+  // selected, otherwise { text, anchorNode, anchorOffset, focusNode,
+  // focusOffset }. window.getSelection() is built on it in polyfill.js.
+  any ___nsSelectionInfo();
+
+  // Is this window's tab off screen right now? Backs document.hidden and
+  // document.visibilityState in polyfill.js.
+  boolean ___nsPageHidden();
+
+  // Make a script-made selection copyable: stash the text where
+  // document.execCommand('copy') looks for it.
+  void ___nsSetSelectionText(DOMString text);
+
+  // Paint the editable caret at a DOM position, or take it away when the
+  // node is null. Driven from the polyfill's selectionchange path, so the
+  // caret follows the selection a rich-text editor writes.
+  boolean ___nsCaretAt(any node, any offset);
+
+  // One budgeted line from the polyfill into NSDBG.TXT, prefixed JSTRACE.
+  void ___nsTrace(DOMString msg);
+
+  // Geometry for the arrow keys inside a contenteditable region, in
+  // document coordinates: [node, offset] nearest a point, and [x, y, h]
+  // for a DOM position. Both null when there is nothing to measure.
+  // Show a script-made selection: the DOM range the page set becomes the
+  // core's highlighted one. Nulls or a collapsed range clear it.
+  boolean ___nsSelectRange(any anchorNode, any anchorOffset,
+                           any focusNode, any focusOffset);
+
+  any ___nsPosAtPoint(any host, any x, any y);
+  any ___nsCaretRect(any node, any offset);
+
+  // The system clipboard as text, but only while a Ctrl+V keydown is being
+  // dispatched -- the polyfill builds the `paste` ClipboardEvent from it.
+  // Empty at any other moment, so a page cannot read the clipboard at will.
+  DOMString ___nsClipboardText();
 };
 

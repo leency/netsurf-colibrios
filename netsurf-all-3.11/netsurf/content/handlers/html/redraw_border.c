@@ -31,6 +31,7 @@
 
 #include "html/box.h"
 #include "html/private.h"
+#include "html/gradient.h"
 
 
 static plot_style_t plot_style_bdr = {
@@ -123,12 +124,74 @@ html_redraw_border_plot(const int side,
 		plot_style_bdr.stroke_type = PLOT_OP_TYPE_DOT;
 		/* fall through */
 	case CSS_BORDER_STYLE_DASHED:
-		rect.x0 = (p[0] + p[2]) / 2;
-		rect.y0 = (p[1] + p[3]) / 2;
-		rect.x1 = (p[4] + p[6]) / 2;
-		rect.y1 = (p[5] + p[7]) / 2;
-		res = ctx->plot->line(ctx, &plot_style_bdr, &rect);
+	{
+		/* Centre line of the border band. */
+		int cx0 = (p[0] + p[2]) / 2;
+		int cy0 = (p[1] + p[3]) / 2;
+		int cx1 = (p[4] + p[6]) / 2;
+		int cy1 = (p[5] + p[7]) / 2;
+
+		/* Emit the dashes as filled runs rather than asking the
+		 * plotter for a patterned pen: libnsfb's line() ignores
+		 * stroke_type entirely (src/plot/common.c writes every pixel
+		 * solid), so PLOT_OP_TYPE_DOT/DASH have always come out as a
+		 * solid line in this port -- premium-park's sidebar links are
+		 * `border-bottom-style: dashed` and drew one unbroken rule.
+		 * Doing it here also lets the dash metrics scale with the
+		 * border thickness, which a fixed 32-bit device pattern
+		 * cannot express. Same lengths as text-decoration uses: a dot
+		 * is one thickness long, a dash three, each followed by a gap
+		 * of its own length. */
+		int on = (style == CSS_BORDER_STYLE_DOTTED) ?
+				thickness : 3 * thickness;
+		int half = thickness / 2;
+
+		if (on < 1) {
+			on = 1;
+		}
+
+		if (cy0 == cy1) {
+			int cx = (cx0 < cx1) ? cx0 : cx1;
+			int end = (cx0 < cx1) ? cx1 : cx0;
+
+			while ((cx < end) && (res == NSERROR_OK)) {
+				rect.x0 = cx;
+				rect.x1 = (cx + on > end) ? end : cx + on;
+				rect.y0 = cy0 - half;
+				rect.y1 = rect.y0 + thickness;
+
+				res = plot_clipped_rectangle(ctx,
+						&plot_style_fillbdr,
+						clip, &rect);
+				cx += 2 * on;
+			}
+		} else if (cx0 == cx1) {
+			int cy = (cy0 < cy1) ? cy0 : cy1;
+			int end = (cy0 < cy1) ? cy1 : cy0;
+
+			while ((cy < end) && (res == NSERROR_OK)) {
+				rect.y0 = cy;
+				rect.y1 = (cy + on > end) ? end : cy + on;
+				rect.x0 = cx0 - half;
+				rect.x1 = rect.x0 + thickness;
+
+				res = plot_clipped_rectangle(ctx,
+						&plot_style_fillbdr,
+						clip, &rect);
+				cy += 2 * on;
+			}
+		} else {
+			/* Not axis-aligned (a mitred corner of a thick
+			 * border): no sane way to step it, so keep the old
+			 * single line. */
+			rect.x0 = cx0;
+			rect.y0 = cy0;
+			rect.x1 = cx1;
+			rect.y1 = cy1;
+			res = ctx->plot->line(ctx, &plot_style_bdr, &rect);
+		}
 		break;
+	}
 
 	case CSS_BORDER_STYLE_SOLID:
 		/* fall through to default */
@@ -447,6 +510,7 @@ html_redraw_borders(struct box *box,
 		    int p_height,
 		    const struct rect *clip,
 		    float scale,
+		    colour current_background_color,
 		    const struct redraw_context *ctx)
 {
 	unsigned int sides[] = { LEFT, RIGHT, TOP, BOTTOM };
@@ -466,10 +530,10 @@ html_redraw_borders(struct box *box,
 	y = y_parent + box->y;
 
 	if (scale != 1.0) {
-		top *= scale;
-		right *= scale;
-		bottom *= scale;
-		left *= scale;
+		top = nsk_scaled_border(top, scale);
+		right = nsk_scaled_border(right, scale);
+		bottom = nsk_scaled_border(bottom, scale);
+		left = nsk_scaled_border(left, scale);
 		x *= scale;
 		y *= scale;
 	}
@@ -490,6 +554,60 @@ html_redraw_borders(struct box *box,
 	p[2] = x;			p[3] = y;			/* B */
 	p[4] = x + p_width;		p[5] = y + p_height;		/* C */
 	p[6] = x + p_width + right;	p[7] = y + p_height + bottom;	/* D */
+
+	/* ColibriOS extension: a `border-image` gradient replaces the border
+	 * colour paint outright (per spec the colour longhands are not used
+	 * while a border-image renders). Each side is painted as an
+	 * axis-aligned strip of the one gradient laid across the whole
+	 * border box -- which is what `border-image: linear-gradient(...) 1`
+	 * comes to for the underline idiom this exists for. Mitred corners
+	 * are not followed; a strip meets the adjacent strip square. */
+	if (box->border_gradient != NULL) {
+		int bx = p[0], by = p[1];
+		int bw = p[6] - p[0], bh = p[7] - p[1];
+		struct rect strips[4];
+		int widths[4];
+
+		/* TOP, BOTTOM, LEFT, RIGHT */
+		strips[0].x0 = p[0]; strips[0].y0 = p[1];
+		strips[0].x1 = p[6]; strips[0].y1 = p[3];
+		widths[0] = top;
+		strips[1].x0 = p[0]; strips[1].y0 = p[5];
+		strips[1].x1 = p[6]; strips[1].y1 = p[7];
+		widths[1] = bottom;
+		strips[2].x0 = p[0]; strips[2].y0 = p[3];
+		strips[2].x1 = p[2]; strips[2].y1 = p[5];
+		widths[2] = left;
+		strips[3].x0 = p[4]; strips[3].y0 = p[3];
+		strips[3].x1 = p[6]; strips[3].y1 = p[5];
+		widths[3] = right;
+
+		for (i = 0; i != 4; i++) {
+			struct rect r = strips[i];
+
+			if (widths[i] <= 0)
+				continue;
+			if (r.x0 < clip->x0) r.x0 = clip->x0;
+			if (r.y0 < clip->y0) r.y0 = clip->y0;
+			if (r.x1 > clip->x1) r.x1 = clip->x1;
+			if (r.y1 > clip->y1) r.y1 = clip->y1;
+			if (r.x0 >= r.x1 || r.y0 >= r.y1)
+				continue;
+
+			if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+				return false;
+			if (!nsk_gradient_plot(ctx, box->border_gradient,
+					bx, by, bw, bh, scale,
+					current_background_color, &r))
+				return false;
+		}
+
+		/* restore the caller's clip */
+		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+			return false;
+
+		return true;
+	}
 
 	for (i = 0; i != 4; i++) {
 		colour col = 0;
@@ -527,13 +645,14 @@ html_redraw_borders(struct box *box,
 				square_end_2 = true;
 			}
 
-			col = nscss_color_to_ns(box->border[side].c);
+			col = nsk_blend_bg(nscss_color_to_ns(box->border[side].c),
+				   current_background_color);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      nsk_scaled_border(box->border[side].width, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -568,13 +687,14 @@ html_redraw_borders(struct box *box,
 				square_end_2 = true;
 			}
 
-			col = nscss_color_to_ns(box->border[side].c);
+			col = nsk_blend_bg(nscss_color_to_ns(box->border[side].c),
+				   current_background_color);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      nsk_scaled_border(box->border[side].width, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -616,13 +736,14 @@ html_redraw_borders(struct box *box,
 				square_end_2 = true;
 			}
 
-			col = nscss_color_to_ns(box->border[side].c);
+			col = nsk_blend_bg(nscss_color_to_ns(box->border[side].c),
+				   current_background_color);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      nsk_scaled_border(box->border[side].width, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -664,13 +785,14 @@ html_redraw_borders(struct box *box,
 				square_end_2 = true;
 			}
 
-			col = nscss_color_to_ns(box->border[side].c);
+			col = nsk_blend_bg(nscss_color_to_ns(box->border[side].c),
+				   current_background_color);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      nsk_scaled_border(box->border[side].width, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -709,6 +831,7 @@ html_redraw_inline_borders(struct box *box,
 			   float scale,
 			   bool first,
 			   bool last,
+			   colour current_background_color,
 			   const struct redraw_context *ctx)
 {
 	int top = box->border[TOP].width;
@@ -723,10 +846,10 @@ html_redraw_inline_borders(struct box *box,
 	nserror res;
 
 	if (scale != 1.0) {
-		top *= scale;
-		right *= scale;
-		bottom *= scale;
-		left *= scale;
+		top = nsk_scaled_border(top, scale);
+		right = nsk_scaled_border(right, scale);
+		bottom = nsk_scaled_border(bottom, scale);
+		left = nsk_scaled_border(left, scale);
 	}
 
 	/* Calculate border vertices
@@ -752,7 +875,8 @@ html_redraw_inline_borders(struct box *box,
 	if (left != 0 &&
 	    first &&
 	    nscss_color_is_transparent(box->border[LEFT].c) == false) {
-		col = nscss_color_to_ns(box->border[LEFT].c);
+		col = nsk_blend_bg(nscss_color_to_ns(box->border[LEFT].c),
+				   current_background_color);
 
 		z[0] = p[0];	z[1] = p[7];
 		z[2] = p[2];	z[3] = p[5];
@@ -796,7 +920,8 @@ html_redraw_inline_borders(struct box *box,
 	if (right != 0 &&
 	    last &&
 	    nscss_color_is_transparent(box->border[RIGHT].c) == false) {
-		col = nscss_color_to_ns(box->border[RIGHT].c);
+		col = nsk_blend_bg(nscss_color_to_ns(box->border[RIGHT].c),
+				   current_background_color);
 
 		z[0] = p[6];	z[1] = p[1];
 		z[2] = p[4];	z[3] = p[3];
@@ -839,7 +964,8 @@ html_redraw_inline_borders(struct box *box,
 	square_end_2 = (right == 0);
 	if (top != 0 &&
 	    nscss_color_is_transparent(box->border[TOP].c) == false) {
-		col = nscss_color_to_ns(box->border[TOP].c);
+		col = nsk_blend_bg(nscss_color_to_ns(box->border[TOP].c),
+				   current_background_color);
 
 		z[0] = p[2];	z[1] = p[3];
 		z[2] = p[0];	z[3] = p[1];
@@ -884,7 +1010,8 @@ html_redraw_inline_borders(struct box *box,
 	square_end_2 = (right == 0);
 	if (bottom != 0 &&
 	    nscss_color_is_transparent(box->border[BOTTOM].c) == false) {
-		col = nscss_color_to_ns(box->border[BOTTOM].c);
+		col = nsk_blend_bg(nscss_color_to_ns(box->border[BOTTOM].c),
+				   current_background_color);
 
 		z[0] = p[4];	z[1] = p[5];
 		z[2] = p[6];	z[3] = p[7];

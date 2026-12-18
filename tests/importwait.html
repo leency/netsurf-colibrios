@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>A sheet's own rules must not wait for its @import</title>
+<style>
+body { font: 13px/1.5 sans-serif; margin: 1.5em; max-width: 46em; }
+table { border-collapse: collapse; margin-top: 1em; }
+td, th { border: 1px solid #ccc; padding: 3px 8px; text-align: left; }
+.pass { color: #060; }
+.fail { color: #a00; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>@import must not hold back the rest of the sheet</h1>
+
+<p>A stylesheet is usable as soon as it is parsed. An <code>@import</code>
+in it is a separate fetch: the imported rules arrive when they arrive, but
+the sheet's <em>own</em> rules apply immediately. Chrome answers
+<code>rgb(4, 5, 6)</code> to all four rows below, synchronously, even though
+the imported URL is a 404.</p>
+
+<p>NetSurf held the whole sheet until every import had been registered
+(<code>nscss_register_imports()</code> stops at the first import whose fetch
+has not finished, and only then does the content go DONE), so rows 2 and 4
+read the initial colour for one round trip. That is what domgaps.html's
+"the rule applies before any edit" was really failing on.</p>
+
+<table>
+<thead><tr><th>sheet<th>right after appendChild<th>after a settle
+</thead>
+<tbody id="rows"></tbody>
+</table>
+
+<p id="verdict">running</p>
+
+<script>
+var rows = document.getElementById('rows');
+var WANT = 'rgb(4, 5, 6)';
+var probes = [];
+var fails = 0;
+
+function norm(v) {
+  return String(v).replace(/\s+/g, ' ').trim();
+}
+
+/* Append a <style> and an element it styles, then read the element's colour
+ * before returning to the event loop. */
+function probe(name, css, cls) {
+  var s = document.createElement('style');
+  var el = document.createElement('div');
+  var tr = document.createElement('tr');
+
+  s.textContent = css;
+  document.head.appendChild(s);
+
+  el.className = cls;
+  document.body.appendChild(el);
+
+  tr.innerHTML = '<td>' + name + '<td class="sync">?<td class="late">?';
+  rows.appendChild(tr);
+
+  probes.push({ el: el, tr: tr, sync: norm(getComputedStyle(el).color) });
+}
+
+probe('plain rule',
+      '.iw1 { color: rgb(4, 5, 6); }\n', 'iw1');
+probe('@import (404) first',
+      '@import url("importwait-missing.css") screen;\n' +
+      '.iw2 { color: rgb(4, 5, 6); }\n', 'iw2');
+probe('@namespace first',
+      '@namespace svg url(http://www.w3.org/2000/svg);\n' +
+      '.iw3 { color: rgb(4, 5, 6); }\n', 'iw3');
+probe('@import + @namespace + @media',
+      '@import url("importwait-missing.css") screen;\n' +
+      '@namespace svg url(http://www.w3.org/2000/svg);\n' +
+      '.iw4 { color: rgb(4, 5, 6); width: 3px !important; }\n' +
+      '@media (min-width: 1px) { .iwm { color: red; } }\n', 'iw4');
+
+function finish() {
+  var i;
+
+  for (i = 0; i < probes.length; i++) {
+    var p = probes[i];
+    var late = norm(getComputedStyle(p.el).color);
+    var ok = p.sync === WANT;
+
+    if (!ok) { fails++; }
+    p.tr.querySelector('.sync').innerHTML =
+      '<span class="' + (ok ? 'pass' : 'fail') + '">' +
+      (ok ? 'PASS ' : 'FAIL ') + p.sync + '</span>';
+    p.tr.querySelector('.late').textContent =
+      (late === WANT ? 'ok ' : 'still wrong ') + late;
+  }
+
+  document.getElementById('verdict').innerHTML = fails
+    ? '<span class="fail">FAIL ' + fails + ' of ' + probes.length +
+      ' sheets did not apply until their import resolved</span>'
+    : '<span class="pass">PASS all ' + probes.length +
+      ' sheets applied synchronously</span>';
+  document.title = fails ? 'importwait: ' + fails + ' FAIL'
+                         : 'importwait: all pass';
+}
+
+/* The late column is read after a settle so a failing row can be told apart
+ * from a sheet that never applies at all. */
+if (document.readyState === 'complete') { setTimeout(finish, 1200); }
+else { window.addEventListener('load', function () { setTimeout(finish, 1200); }); }
+</script>
+</body>
+</html>

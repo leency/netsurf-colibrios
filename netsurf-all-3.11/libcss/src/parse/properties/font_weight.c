@@ -72,6 +72,7 @@ css_error css__parse_font_weight(css_language *c,
 
 	} else if (token->type == CSS_TOKEN_NUMBER) {
 		size_t consumed = 0;
+		int32_t weight;
 		css_fixed num = css__number_from_lwc_string(token->idata,
 				true, &consumed);
 		/* Invalid if there are trailing characters */
@@ -80,7 +81,21 @@ css_error css__parse_font_weight(css_language *c,
 			return CSS_INVALID;
 		}
 
-		switch (FIXTOINT(num)) {
+		/* CSS Fonts 4: any <number> in [1,1000] is a valid weight.
+		 * Computed weights are bucketed, so snap to the nearest
+		 * hundred. */
+		weight = FIXTOINT(num);
+		if (weight < 1 || weight > 1000) {
+			*ctx = orig_ctx;
+			return CSS_INVALID;
+		}
+		weight = ((weight + 50) / 100) * 100;
+		if (weight < 100)
+			weight = 100;
+		else if (weight > 900)
+			weight = 900;
+
+		switch (weight) {
 		case 100: value = FONT_WEIGHT_100; break;
 		case 200: value = FONT_WEIGHT_200; break;
 		case 300: value = FONT_WEIGHT_300; break;

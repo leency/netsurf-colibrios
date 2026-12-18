@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>outline-style</title><style>
+body { margin: 10px; font: 12px sans-serif; }
+h4 { margin: 14px 0 8px; background: #ff0; }
+.b { display: inline-block; vertical-align: top; width: 120px; height: 50px;
+     margin: 0 18px 22px 8px; background: #eef; font: 11px monospace;
+     padding: 4px; box-sizing: border-box; }
+.d1 { outline: 1px dashed #000; }
+.d3 { outline: 3px dashed #c00; }
+.o1 { outline: 1px dotted #000; }
+.o3 { outline: 3px dotted #06c; }
+.s1 { outline: 1px solid #000; }
+.s3 { outline: 3px solid #080; }
+.off { outline: 2px dashed #000; outline-offset: 6px; }
+.neg { outline: 2px dotted #c00; outline-offset: -8px; }
+.tr { outline: 2px dashed rgba(0, 0, 0, 0.3); }
+.none { outline: 3px none #000; }
+</style></head>
+<body>
+<h4>dashed: штрих = 3 толщины, промежуток такой же</h4>
+<div class="b d1">1px dashed</div><div class="b d3">3px dashed red</div>
+<div class="b off">2px dashed, offset 6px</div><div class="b tr">2px dashed 30% black</div>
+<h4>dotted: точка = толщина, промежуток такой же</h4>
+<div class="b o1">1px dotted</div><div class="b o3">3px dotted blue</div>
+<div class="b neg">2px dotted, offset -8px (внутри)</div>
+<h4>solid и none (без изменений)</h4>
+<div class="b s1">1px solid</div><div class="b s3">3px solid green</div>
+<div class="b none">none: контура нет</div>
+<h4>END</h4>
+</body></html>

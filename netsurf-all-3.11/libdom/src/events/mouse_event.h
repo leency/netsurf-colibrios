@@ -26,7 +26,18 @@ struct dom_mouse_event {
 	uint32_t modifier_state;	/**< The modifier keys state */
 
 	unsigned short button;	/**< Which button is clicked */
+	unsigned short buttons;	/**< Bitmask of the buttons held down */
 	dom_event_target *related_target;	/**< The related target */
+
+	/* UI Events "wheel" payload.  There is a dom_mouse_wheel_event class
+	 * in this library, but it models the withdrawn DOM 3 event: one
+	 * `wheelDelta` scalar, no axes and no unit.  WheelEvent derives from
+	 * MouseEvent, so the four values live here rather than in a fifth
+	 * event class nothing else would use. */
+	double delta_x;		/**< WheelEvent.deltaX */
+	double delta_y;		/**< WheelEvent.deltaY */
+	double delta_z;		/**< WheelEvent.deltaZ */
+	uint32_t delta_mode;	/**< WheelEvent.deltaMode: 0 px, 1 line, 2 page */
 };
 
 /* Constructor */

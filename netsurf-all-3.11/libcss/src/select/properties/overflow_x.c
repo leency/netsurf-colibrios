@@ -35,6 +35,9 @@ css_error css__cascade_overflow_x(uint32_t opv, css_style *style,
 		case OVERFLOW_AUTO:
 			value = CSS_OVERFLOW_AUTO;
 			break;
+		case OVERFLOW_CLIP:
+			value = CSS_OVERFLOW_CLIP;
+			break;
 		}
 	}
 

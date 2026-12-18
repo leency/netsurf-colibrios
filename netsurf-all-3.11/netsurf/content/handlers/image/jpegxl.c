@@ -310,7 +310,7 @@ static nserror nsjpegxl_clone(const struct content *old, struct content **newc)
 	/* re-convert if the content is ready */
 	if ((old->status == CONTENT_STATUS_READY) ||
 	    (old->status == CONTENT_STATUS_DONE)) {
-		if (nsjpegxl_convert(jpegxl_c) == false) {
+		if (content__clone_convert(jpegxl_c) == false) {
 			content_destroy(jpegxl_c);
 			return NSERROR_CLONE_FAILED;
 		}

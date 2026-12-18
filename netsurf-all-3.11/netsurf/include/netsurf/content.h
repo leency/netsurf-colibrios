@@ -26,6 +26,7 @@
 #ifndef _NETSURF_CONTENT_H_
 #define _NETSURF_CONTENT_H_
 
+#include <stdbool.h>
 #include <libwapcaplet/libwapcaplet.h>
 
 #include "netsurf/types.h"
@@ -57,6 +58,20 @@ struct content_redraw_data {
 
 	bool repeat_x; /**< whether content is tiled in x direction */
 	bool repeat_y; /**< whether content is tiled in y direction */
+
+	/** Scroll offset of the viewport this content is being painted into,
+	 *  in target coordinates.
+	 *
+	 *  `x`/`y` above already have it subtracted, which is what puts the
+	 *  document in the right place. A `position: fixed` box is anchored
+	 *  to the VIEWPORT rather than to the document, so the painter adds
+	 *  it back for those -- see html_redraw_stacked_ent().
+	 *
+	 *  Zero for anything that is not a scrolled document viewport: a
+	 *  thumbnail, a print page, an object painted inside another page.
+	 */
+	int scroll_x;
+	int scroll_y;
 };
 
 /**
@@ -134,6 +149,43 @@ int content_get_height(struct hlcache_handle *h);
 
 
 /**
+ * Does this content lack an intrinsic size?
+ *
+ * True for an image that carries only an aspect ratio -- an SVG whose root
+ * element has a viewBox but no width/height. content_get_width()/_height()
+ * still return usable numbers for such a content, but they are a ratio, not
+ * a natural size, and CSS sizes the two cases differently (see the default
+ * sizing algorithm for background-size).
+ *
+ * \param h handle to the content.
+ * \return true if the content's width/height are a ratio only
+ */
+bool content_get_no_intrinsic_dims(struct hlcache_handle *h);
+
+/**
+ * Does this content lack an intrinsic ratio (no viewBox, no width/height)?
+ *
+ * \param h handle to the content to query
+ * eturn true if the content has no intrinsic ratio
+ */
+bool content_get_no_intrinsic_ratio(struct hlcache_handle *h);
+
+/**
+ * Which axis a content with no intrinsic ratio is missing a size on.
+ *
+ * Only meaningful together with content_get_no_intrinsic_ratio(): with a
+ * ratio the missing axis follows from the other one, without one it is the
+ * box that supplies it (CSS Images 3, default sizing algorithm).
+ *
+ * \param h handle to the content to query
+ * \param w receives true if there is no intrinsic width
+ * \param h_out receives true if there is no intrinsic height
+ */
+void content_get_no_intrinsic_axes(struct hlcache_handle *h,
+		bool *w, bool *h_out);
+
+
+/**
  * Invalidate content reuse data.
  *
  * causes subsequent requests for content URL to query server to
@@ -157,6 +209,15 @@ void content_invalidate_reuse_data(struct hlcache_handle *h);
  * Calls the redraw function for the content.
  */
 bool content_redraw(struct hlcache_handle *h, struct content_redraw_data *data, const struct rect *clip, const struct redraw_context *ctx);
+
+/**
+ * ColibriOS: redraw a content that is still LOADING but has a layout.
+ *
+ * Same as content_redraw() minus the `locked` refusal -- see the comment in
+ * content.c. Only for the handle browser_window_kos_paint_content() chose;
+ * anything else goes through content_redraw().
+ */
+bool content_kos_redraw_loading(struct hlcache_handle *h, struct content_redraw_data *data, const struct rect *clip, const struct redraw_context *ctx);
 
 
 /**

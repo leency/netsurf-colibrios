@@ -40,6 +40,29 @@
 #include <arpa/inet.h>
 #include <sys/select.h>
 
+#elif defined(_KOLIBRIOS)
+
+/* ColibriOS has no BSD/winsock socket headers; the port does networking via
+ * http.obj. Provide only the minimal type the core touches (urldb IP parsing).
+ * sys/select.h IS present in the ColibriOS newlib and gives fd_set/FD_ZERO
+ * which content/fetch.c references. */
+#include <sys/select.h>
+#include <errno.h>
+
+typedef unsigned int in_addr_t;
+struct in_addr {
+    in_addr_t s_addr;
+};
+
+/* utils/utils.c provides inet_aton/inet_pton (HAVE_INETATON/PTON undef'd) and
+ * references these socket constants, which no ColibriOS header supplies. */
+#ifndef AF_INET
+#define AF_INET 2
+#endif
+#ifndef EAFNOSUPPORT
+#define EAFNOSUPPORT 106
+#endif
+
 #else
 
 #include <winsock2.h>

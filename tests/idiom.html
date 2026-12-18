@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="ns-sweep" content="visual"><style>
+body { margin: 6px; font: 13px sans-serif; max-width: 700px; }
+p.lbl { margin: 6px 0 2px; background: #ff0; font-weight: bold; }
+p.after { margin: 2px 0 14px; background: #cfc; }
+
+/* --- habr: relative + pct padding, img absolute with width/height 100% --- */
+.habr { position: relative; width: 100%; max-width: 600px;
+        padding-bottom: 30%; background: #eee; }
+.habr img { object-fit: cover; width: 100%; height: 100%; position: absolute; }
+
+/* --- bbc: height:0 + pct padding-top, img absolute with inset:0 --- */
+.bbc { height: 0; padding-top: 30%; position: relative;
+       width: 100%; max-width: 600px; background: #eee; }
+.bbc img { position: absolute; inset: 0; object-fit: cover; }
+
+/* --- same, but longhand offsets (control for the inset shorthand) --- */
+.lh { height: 0; padding-top: 30%; position: relative;
+      width: 100%; max-width: 600px; background: #eee; }
+.lh img { position: absolute; top:0; right:0; bottom:0; left:0; object-fit: cover; }
+
+/* --- cnn: ratio via ::before pseudo spacer, img absolute inset --- */
+.cnn { position: relative; width: 100%; max-width: 600px; background: #eee; }
+.cnn:before { content: ""; padding-bottom: 30%; display: block; }
+.cnn img { position: absolute; inset: 0; object-fit: cover; }
+</style></head>
+<body>
+<p class="lbl">1 habr: relative + padding-bottom:30% + img w/h 100%</p>
+<div class="habr"><img src="res/netsurf.png"></div>
+<p class="after">AFTER-1 must be fully visible, right below the picture.</p>
+
+<p class="lbl">2 bbc: height:0 + padding-top:30% + img inset:0</p>
+<div class="bbc"><img src="res/netsurf.png"></div>
+<p class="after">AFTER-2 must be fully visible, right below the picture.</p>
+
+<p class="lbl">3 control: same but top/right/bottom/left longhands</p>
+<div class="lh"><img src="res/netsurf.png"></div>
+<p class="after">AFTER-3 must be fully visible, right below the picture.</p>
+
+<p class="lbl">4 cnn: ::before ratio spacer + img inset:0</p>
+<div class="cnn"><img src="res/netsurf.png"></div>
+<p class="after">AFTER-4 must be fully visible, right below the picture.</p>
+<p class="lbl">END OF PAGE</p>
+</body></html>

@@ -132,6 +132,13 @@ dom_exception _dom_document_initialise(dom_document *doc,
 	}
 
 	doc->nodelists = NULL;
+	doc->id_map = NULL;
+	doc->id_gen = 0;
+	doc->id_map_gen = 0;
+	doc->list_gen = 0;
+	/* The document is malloc'd, not calloc'd: every field it relies on
+	 * has to be set here. */
+	doc->in_destroy = false;
 
 	err = _dom_node_initialise(&doc->base, doc, DOM_DOCUMENT_NODE,
 			name, NULL, NULL, NULL);
@@ -315,6 +322,8 @@ bool _dom_document_finalise(dom_document *doc)
 	 * non-zero as these data structures reference the document because
 	 * they are held by the client. */
 	doc->nodelists = NULL;
+
+	_dom_document_id_index_free(doc);
 
 	if (doc->id_name != NULL)
 		dom_string_unref(doc->id_name);
@@ -844,6 +853,166 @@ dom_exception _dom_document_get_elements_by_tag_name_ns(
  * the responsibility of the caller to unref the node once it has
  * finished with it.
  */
+/* ---- getElementById index -------------------------------------------------
+ *
+ * Upstream answers getElementById with a full pre-order walk of the tree,
+ * fetching the id attribute of every element on the way. That is linear in
+ * the document per call, and a script that calls it in a loop is quadratic:
+ * a Game of Life page looks up ~1000 cells of a 10000-cell table every
+ * generation, which is ten million attribute fetches for a repaint of a
+ * few hundred 5x5 boxes -- three seconds a generation, all of it in here.
+ *
+ * The index is a hash from id to the FIRST element in tree order carrying
+ * it, built by one walk and thrown away whenever the document changes in a
+ * way that could move an answer (see _dom_document_id_index_dirty()). The
+ * rebuild is lazy, on the next lookup, so a document that mutates without
+ * ever being asked pays nothing; and a document that is asked once per
+ * mutation pays one walk per lookup, which is what it paid before.
+ *
+ * Duplicate ids are kept as "first in tree order wins" by construction: the
+ * walk is pre-order and an existing entry is never overwritten. Entries hold
+ * plain pointers -- an element cannot be destroyed while it is attached, and
+ * detaching it bumps the generation, so a dangling entry is never consulted.
+ */
+struct dom_id_map_ent {
+	dom_string *id;		/**< referenced */
+	dom_element *element;	/**< borrowed, see above */
+};
+
+struct dom_id_map {
+	struct dom_id_map_ent *slots;
+	size_t cap;		/**< power of two */
+	size_t n;
+};
+
+static void _dom_id_map_clear(struct dom_id_map *m)
+{
+	size_t i;
+
+	if (m == NULL || m->slots == NULL)
+		return;
+
+	for (i = 0; i < m->cap; i++) {
+		if (m->slots[i].id != NULL)
+			dom_string_unref(m->slots[i].id);
+	}
+	free(m->slots);
+	m->slots = NULL;
+	m->cap = 0;
+	m->n = 0;
+}
+
+/* exported interface documented in document.h */
+void _dom_document_id_index_free(dom_document *doc)
+{
+	if (doc->id_map == NULL)
+		return;
+	_dom_id_map_clear(doc->id_map);
+	free(doc->id_map);
+	doc->id_map = NULL;
+}
+
+/* Insert if absent. Returns false on OOM. */
+static bool _dom_id_map_add(struct dom_id_map *m, dom_string *id,
+		dom_element *element)
+{
+	size_t mask, i;
+
+	if (m->cap == 0 || (m->n + 1) * 4 > m->cap * 3) {
+		size_t ncap = (m->cap == 0) ? 64 : m->cap * 2;
+		struct dom_id_map_ent *ns = calloc(ncap, sizeof(*ns));
+		size_t j;
+
+		if (ns == NULL)
+			return false;
+
+		for (j = 0; j < m->cap; j++) {
+			struct dom_id_map_ent *e = &m->slots[j];
+			size_t k;
+
+			if (e->id == NULL)
+				continue;
+			k = dom_string_hash(e->id) & (ncap - 1);
+			while (ns[k].id != NULL)
+				k = (k + 1) & (ncap - 1);
+			ns[k] = *e;
+		}
+		free(m->slots);
+		m->slots = ns;
+		m->cap = ncap;
+	}
+
+	mask = m->cap - 1;
+	i = dom_string_hash(id) & mask;
+	while (m->slots[i].id != NULL) {
+		if (dom_string_isequal(m->slots[i].id, id))
+			return true;	/* first in tree order stays */
+		i = (i + 1) & mask;
+	}
+	m->slots[i].id = dom_string_ref(id);
+	m->slots[i].element = element;
+	m->n++;
+	return true;
+}
+
+static dom_element *_dom_id_map_find(const struct dom_id_map *m,
+		dom_string *id)
+{
+	size_t mask, i;
+
+	if (m->cap == 0)
+		return NULL;
+
+	mask = m->cap - 1;
+	i = dom_string_hash(id) & mask;
+	while (m->slots[i].id != NULL) {
+		if (dom_string_isequal(m->slots[i].id, id))
+			return m->slots[i].element;
+		i = (i + 1) & mask;
+	}
+	return NULL;
+}
+
+/* One pre-order walk of the subtree at root, indexing every id. Returns
+ * false on OOM (the map is then left empty and the caller falls back). */
+static bool _dom_id_map_build(struct dom_id_map *m, dom_node_internal *root)
+{
+	dom_node_internal *node = root;
+
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT_NODE) {
+			dom_string *real_id = NULL;
+
+			_dom_element_get_id((dom_element *) node, &real_id);
+			if (real_id != NULL) {
+				bool ok = _dom_id_map_add(m, real_id,
+						(dom_element *) node);
+
+				dom_string_unref(real_id);
+				if (!ok)
+					return false;
+			}
+		}
+
+		if (node->first_child != NULL) {
+			node = node->first_child;
+		} else {
+			while (node != NULL) {
+				if (node->next != NULL) {
+					node = node->next;
+					break;
+				} else if (node->parent != root) {
+					node = node->parent;
+				} else {
+					node = NULL;
+				}
+			}
+		}
+	}
+
+	return true;
+}
+
 dom_exception _dom_document_get_element_by_id(dom_document *doc,
 		dom_string *id, dom_element **result)
 {
@@ -856,7 +1025,30 @@ dom_exception _dom_document_get_element_by_id(dom_document *doc,
 	if (err != DOM_NO_ERR)
 		return err;
 
-	err = _dom_find_element_by_id(root, id, result);
+	if (root == NULL)
+		return DOM_NO_ERR;
+
+	if (doc->id_map == NULL) {
+		doc->id_map = calloc(1, sizeof(*doc->id_map));
+		doc->id_map_gen = doc->id_gen - 1;	/* force a build */
+	}
+
+	if (doc->id_map != NULL && doc->id_map_gen != doc->id_gen) {
+		_dom_id_map_clear(doc->id_map);
+		if (_dom_id_map_build(doc->id_map, root)) {
+			doc->id_map_gen = doc->id_gen;
+		} else {
+			/* OOM: no index this time; the walk below still
+			 * answers. Leave the map empty and stale. */
+			_dom_id_map_clear(doc->id_map);
+		}
+	}
+
+	if (doc->id_map != NULL && doc->id_map_gen == doc->id_gen) {
+		*result = _dom_id_map_find(doc->id_map, id);
+	} else {
+		err = _dom_find_element_by_id(root, id, result);
+	}
 	dom_node_unref(root);
 
 	if (*result != NULL)
@@ -1074,11 +1266,13 @@ dom_exception _dom_document_set_uri(dom_document *doc,
  * finished with it.
  *
  * @note: The spec said adoptNode may be light weight than the importNode
- *	  because the former need no Node creation. But in our implementation
- *	  this can't be ensured. Both adoptNode and importNode create new
- *	  nodes using the importing/adopting document's resource manager. So,
- *	  generally, the adoptNode and importNode call the same function
- *	  dom_document_dup_node.
+ *	  because the former need no Node creation. For a node this document
+ *	  already owns that is now honoured: the node itself comes back, which
+ *	  is what the spec requires and what callers keeping the reference
+ *	  depend on. A node from another document is still duplicated through
+ *	  dom_document_dup_node, because re-owning a foreign subtree (and its
+ *	  attributes) while the source document may go away is importNode's
+ *	  job, not this one's.
  */
 dom_exception _dom_document_adopt_node(dom_document *doc,
 		dom_node *node, dom_node **result)
@@ -1096,11 +1290,7 @@ dom_exception _dom_document_adopt_node(dom_document *doc,
 	}
 
 	if (n->type == DOM_ENTITY_NODE ||
-			n->type == DOM_NOTATION_NODE ||
-			n->type == DOM_PROCESSING_INSTRUCTION_NODE ||
-			n->type == DOM_TEXT_NODE ||
-			n->type == DOM_CDATA_SECTION_NODE ||
-			n->type == DOM_COMMENT_NODE) {
+			n->type == DOM_NOTATION_NODE) {
 		*result = NULL;
 		return DOM_NO_ERR;
 	}
@@ -1108,6 +1298,43 @@ dom_exception _dom_document_adopt_node(dom_document *doc,
 	/* Support XML when necessary */
 	if (n->type == DOM_ENTITY_REFERENCE_NODE) {
 		return DOM_NOT_SUPPORTED_ERR;
+	}
+
+	/* A node already owned by this document is adopted by identity: the
+	 * spec's adoptNode returns the node you passed in, and duplicating it
+	 * instead breaks every caller that keeps the reference -- which is
+	 * most of them, since the whole point is to move a node you are about
+	 * to insert.  This is also the overwhelmingly common call: code
+	 * adopts defensively before an insert, and the node is usually from
+	 * this document already.
+	 *
+	 * A genuinely foreign node still gets the duplicate below.  Moving
+	 * one for real means re-owning every node in the subtree, and its
+	 * attributes, while the source document may be freed underneath --
+	 * importNode is the operation with those semantics, and it is what
+	 * callers crossing documents are told to use.
+	 */
+	if (n->owner == doc) {
+		dom_node_internal *old_parent = n->parent;
+
+		/* Take the caller's reference before unlinking: the parent
+		 * may have been holding the only one, and the unref that
+		 * balances remove_child would then free the node we are
+		 * about to return. */
+		dom_node_ref(node);
+
+		if (old_parent != NULL) {
+			err = dom_node_remove_child(old_parent, node,
+						    (void *) &tmp);
+			if (err != DOM_NO_ERR) {
+				dom_node_unref(node);
+				return err;
+			}
+			dom_node_unref(tmp);
+		}
+
+		*result = node;
+		return DOM_NO_ERR;
 	}
 
 	err = dom_document_dup_node(doc, node, true, result, DOM_NODE_ADOPTED);
@@ -1239,9 +1466,31 @@ void _dom_document_destroy(dom_node_internal *node)
 {
 	dom_document *doc = (dom_document *) node;
 
+	/* Re-entrancy guard. Destroying a child can come back here: a node
+	 * that was on this document's pending list takes itself off it at
+	 * the end of _dom_node_finalise() and calls
+	 * _dom_document_try_destroy(), which -- with the document's refcount
+	 * already zero -- lands straight back in this function while the
+	 * outer finalise is still walking the document. Freeing it here would
+	 * pull the document out from under that walk.
+	 *
+	 * Dropping the inner attempt loses nothing: the outer one is tearing
+	 * the same document down, and by the time it reaches the pending-list
+	 * check the entry that triggered this is gone, so it completes the
+	 * job. */
+	if (doc->in_destroy)
+		return;
+
+	doc->in_destroy = true;
+
 	if (_dom_document_finalise(doc) == true) {
 		free(doc);
+		return;
 	}
+
+	/* Still nodes pending: the document lives on, and a later
+	 * _dom_document_try_destroy() has to be able to finish it. */
+	doc->in_destroy = false;
 }
 
 /* The copy constructor function of this class */
@@ -1438,13 +1687,34 @@ dom_exception dom_document_dup_node(dom_document *doc, dom_node *node,
 	if (opt == DOM_NODE_ADOPTED && _dom_node_readonly(n))
 		return DOM_NO_MODIFICATION_ALLOWED_ERR;
 	
-	if (n->type == DOM_DOCUMENT_NODE ||
-			n->type == DOM_DOCUMENT_TYPE_NODE)
+	/* A Document still cannot be imported or adopted -- the standard says
+	 * so, and there is nothing sensible to copy it into. A DocumentType
+	 * used to be refused here as well, on DOM 3 Core's say-so; the DOM
+	 * standard has since made clone/import work for every node type, and
+	 * a document built by script needs its doctype to come across with
+	 * the rest of the tree. _dom_dt_copy() does the copying. */
+	if (n->type == DOM_DOCUMENT_NODE)
 		return DOM_NOT_SUPPORTED_ERR;
 
 	err = dom_node_copy(node, &ret);
 	if (err != DOM_NO_ERR)
 		return err;
+
+	/* dom_node_copy() keeps the source node's owner, which leaves an
+	 * imported or adopted node still belonging to the document it came
+	 * from -- and the insertion checks reject a node whose owner is not
+	 * the parent's, so the result of importNode() could never be put
+	 * anywhere. Both operations are defined to change the node document,
+	 * so do that here, moving the copy between the two documents' pending
+	 * lists as we go. The children are re-owned by their own recursive
+	 * dom_document_import_node() below. The cloned attribute nodes move
+	 * too: left with the source owner, their finalise reads that
+	 * document's class_string after it is freed. */
+	if (dom_node_get_owner(ret) != doc) {
+		dom_node_remove_pending(ret);
+		_dom_node_reown(ret, doc);
+		dom_node_mark_pending(ret);
+	}
 
 	if (n->type == DOM_ATTRIBUTE_NODE) {
 		_dom_attr_set_specified((dom_attr *) node, true);
@@ -1534,10 +1804,23 @@ void _dom_document_set_id_name(dom_document *doc, dom_string *name)
 	if (doc->id_name != NULL)
 		dom_string_unref(doc->id_name);
 	doc->id_name = dom_string_ref(name);
+	_dom_document_id_index_dirty(doc);
 }
 
 /*-----------------------------------------------------------------------*/
 /* Semi-internal API extensions for NetSurf */
+
+/**
+ * The document's live-list generation: bumped by every node attach or
+ * detach and by every attribute write (see list_gen in document.h). A
+ * caller holding a snapshot of anything a live collection would answer --
+ * the JS bindings' document.links, for one -- can keep it while this stays
+ * put, and there is no cheaper test than an integer compare.
+ */
+uint32_t dom_document_get_list_generation(dom_document *doc)
+{
+	return doc->list_gen;
+}
 
 dom_exception _dom_document_get_quirks_mode(dom_document *doc,
 		dom_document_quirks_mode *result)

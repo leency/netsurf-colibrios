@@ -1,0 +1,38 @@
+/* HTMLTableHeaderCellElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Plain content-attribute reflection; every member here was a generated
+ * stub reading undefined. */
+
+prologue HTMLTableHeaderCellElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLTableHeaderCellElement::abbr()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "abbr");
+%}
+
+setter HTMLTableHeaderCellElement::abbr()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "abbr", val);
+%}
+
+getter HTMLTableHeaderCellElement::scope()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "scope");
+%}
+
+setter HTMLTableHeaderCellElement::scope()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "scope", val);
+%}

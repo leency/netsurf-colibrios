@@ -1,0 +1,126 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>redditbits</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- Two shapes lifted straight out of reddit.com, both of which come up blank
+     in the port while Chrome draws them:
+
+     A. <faceplate-search-input center-placeholder placeholder="Search Reddit">
+        hides the NATIVE placeholder with `color: transparent` and draws its
+        own centred <span>, which a `:not(:has(textarea:placeholder-shown))`
+        rule un-hides. Nothing is drawn here at all, so one of the two halves
+        is wrong. libcss matches the selector correctly on a synthetic tree
+        (hosttools/phhas.c), so if it fails here it fails on the DOM side.
+
+     B. <rpl-number number="1234" pretty> is EMPTY in the markup: the vote
+        score is rendered client-side into the element's own shadow root, and
+        the element is upgraded long after the parser saw it. The port shows
+        no score at all.
+-->
+
+<div id="ahost"></div>
+
+<p>B: score is <span class="lbl" style="padding:0 2px"><rpl-num id="n1"></rpl-num></span> here.</p>
+
+<script>
+var lines = [];
+function say(s) { lines.push(s); try { console.log('RB ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+var fails = 0;
+
+/* ---- A: the search input ------------------------------------------------ */
+
+var CSS_A =
+  ':host{display:block}' +
+  'textarea::placeholder{color:#5c6c74}' +
+  ':host([center-placeholder]) textarea::placeholder{color:transparent}' +
+  ':host([center-placeholder]) .centered-placeholder{position:absolute;' +
+    'inset:0;display:flex;align-items:center;justify-content:center;' +
+    'color:#5c6c74}' +
+  ':host([center-placeholder]) .label-container:not(:has(textarea:placeholder-shown))' +
+    ' .centered-placeholder{display:none}';
+
+var MARKUP_A =
+  '<style>' + CSS_A + '</style>' +
+  '<label><div class="label-container without-label">' +
+    '<span class="input-container">' +
+      '<div class="text-area-wrapper">' +
+        '<textarea placeholder="Search Reddit"></textarea>' +
+      '</div>' +
+    '</span>' +
+    '<span class="centered-placeholder" aria-hidden="true">Search Reddit</span>' +
+  '</div></label>';
+
+var host = document.createElement('x-search');
+host.setAttribute('center-placeholder', '');
+host.setAttribute('placeholder', 'Search Reddit');
+document.getElementById('ahost').appendChild(host);
+var sr = host.attachShadow({ mode: 'open' });
+sr.innerHTML = MARKUP_A;
+
+/* ---- B: rpl-number ------------------------------------------------------ */
+
+/* Defined AFTER the element is in the document, which is the upgrade path
+ * every reddit component takes: the markup is server-rendered and the class
+ * arrives with a lazily loaded chunk. */
+function defineNum() {
+  function RplNum() { return Reflect.construct(HTMLElement, [], RplNum); }
+  RplNum.prototype = Object.create(HTMLElement.prototype);
+  RplNum.prototype.constructor = RplNum;
+  RplNum.prototype.connectedCallback = function () {
+    var r = this.shadowRoot || this.attachShadow({ mode: 'open' });
+    r.textContent = '1.2K';
+  };
+  Object.setPrototypeOf(RplNum, HTMLElement);
+  customElements.define('rpl-num', RplNum);
+}
+
+try { defineNum(); } catch (e) { say('FAIL define threw ' + e); }
+
+/* ---- report ------------------------------------------------------------- */
+
+setTimeout(function () {
+  var ta = sr.querySelector('textarea');
+  var cp = sr.querySelector('.centered-placeholder');
+  var lc = sr.querySelector('.label-container');
+  var n1 = document.getElementById('n1');
+
+  try {
+    chk('A textarea matches :placeholder-shown',
+        ta.matches(':placeholder-shown'), 'true');
+  } catch (e) { say('FAIL matches() threw ' + e); }
+  try {
+    chk('A label-container matches :has(textarea:placeholder-shown)',
+        lc.matches(':has(textarea:placeholder-shown)'), 'true');
+  } catch (e) { say('FAIL :has matches() threw ' + e); }
+
+  chk('A centred span display', getComputedStyle(cp).display, 'flex');
+  /* Informational, not a check: getComputedStyle()'s second argument is
+   * accepted and ignored by this port (Window.bnd says so), for every
+   * pseudo-element and not just this one, so what comes back is the
+   * ELEMENT's colour. The cascade itself does resolve the pseudo -- that is
+   * what box_textarea_style_placeholder() reads and what the centred-hint
+   * checks above actually depend on. */
+  say('A native placeholder colour via getComputedStyle = ' +
+      getComputedStyle(ta, '::placeholder').color +
+      "  (the element's own; pseudo argument is ignored)");
+  chk('A centred span has a box',
+      cp.getBoundingClientRect().width > 0, 'true');
+
+  chk('B rpl-num is defined', !!customElements.get('rpl-num'), 'true');
+  chk('B rpl-num has a shadow root', !!n1.shadowRoot, 'true');
+  chk('B rpl-num shadow text', n1.shadowRoot && n1.shadowRoot.textContent,
+      '1.2K');
+  chk('B rpl-num paints a box',
+      n1.getBoundingClientRect().width > 0, 'true');
+
+  say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+  document.getElementById('out').textContent = lines.join('\n');
+}, 300);
+</script>

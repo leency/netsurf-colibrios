@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<title>XHR responseType + Angular onLoad replica</title>
+<body style="font:13px sans-serif">
+<pre id="out">running...</pre>
+<script>
+/* Replicates, line for line, what Angular 19's HttpXhrBackend does with a
+ * JSON response (chunk-UHW6QDWT.js) -- because on rozetka.com.ua every zod
+ * validator receives null while XHRDONE shows the body arriving whole, and
+ * XHRREAD shows responseType STILL "" at read time even though Angular
+ * always sets it to "text" first. Somewhere between those facts is a lie.
+ *
+ * Angular's exact steps:
+ *   i.responseType = "text"                          (setter must stick)
+ *   u = typeof i.response > "u" ? i.responseText : i.response
+ *   if (typeof u == "string") { u = u.replace(XSSI, ""); u = u !== "" ? JSON.parse(u) : null }
+ */
+var out = [];
+function log(t) {
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+var x = new XMLHttpRequest();
+
+/* 1. Does the responseType setter stick, in sloppy script code? */
+x.responseType = 'text';
+log('sloppy set before open: rt=[' + x.responseType + ']');
+
+x.open('GET', 'xhrdata.json');
+x.responseType = 'text';
+log('sloppy set after open: rt=[' + x.responseType + ']');
+
+/* 2. Where does the property live? */
+try {
+  var d = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseType');
+  log('proto descriptor: ' + (d ? ('get=' + typeof d.get + ' set=' + typeof d.set) : 'none'));
+  var od = Object.getOwnPropertyDescriptor(x, 'responseType');
+  log('own descriptor: ' + (od ? ('value=' + od.value + ' get=' + typeof od.get) : 'none'));
+} catch (e) { log('descriptor threw ' + e); }
+
+x.addEventListener('load', function () {
+  log('--- load ---');
+  log('status=' + x.status + ' rt=[' + x.responseType + ']');
+  log('typeof response=' + (typeof x.response));
+  log('cond (typeof>"u")=' + (typeof x.response > 'u'));
+
+  var u = typeof x.response > 'u' ? x.responseText : x.response;
+  log('u typeof=' + typeof u + ' len=' + (u && u.length));
+
+  if (typeof u == 'string') {
+    var orig = u;
+    u = u.replace(/^\)\]\}',?\n/, '');
+    log('after XSSI replace len=' + u.length + ' equal=' + (u === orig));
+    try {
+      u = u !== '' ? JSON.parse(u) : null;
+      log('parsed: ' + (u === null ? 'NULL' : typeof u) + ' ' + JSON.stringify(u).slice(0, 60));
+    } catch (e) {
+      log('JSON.parse THREW ' + e);
+    }
+  } else {
+    log('u is not a string -> Angular would skip parsing');
+  }
+
+  log(u === null ? 'VERDICT: NULL (the rozetka bug reproduces)' :
+      'VERDICT: body survives in sloppy mode');
+});
+x.send();
+
+/* ---- the actual bug: Angular's FetchBackend never calls .json() ----------
+ * It reads a response ONLY through response.body.getReader(), and treats a
+ * falsy .body as "no body", emitting HttpResponse{body: null} with a 200.
+ * With no such property every JSON API answered null and nothing threw. */
+fetch('xhrdata.json').then(function (r) {
+  log('--- fetch ---');
+  log('status=' + r.status + ' typeof body=' + (typeof r.body));
+  if (!r.body) {
+    log('FAIL: response.body missing -- Angular would see a null body');
+    return;
+  }
+  log('body === body (memoised): ' + (r.body === r.body));
+
+  var reader = r.body.getReader();
+  var chunks = [], total = 0;
+
+  return (function pump() {
+    return reader.read().then(function (res) {
+      if (res.done) {
+        var all = new Uint8Array(total), off = 0, i;
+
+        for (i = 0; i < chunks.length; i++) {
+          all.set(chunks[i], off);
+          off += chunks[i].length;
+        }
+        /* Angular's parseBody, verbatim. */
+        var text = new TextDecoder().decode(all).replace(/^\)\]\}',?\n/, '');
+        var parsed = text === '' ? null : JSON.parse(text);
+
+        log('streamed bytes=' + total + ' decoded=' + text.length);
+        log(parsed === null ?
+            'FETCH VERDICT: NULL (bug still present)' :
+            'FETCH VERDICT: parsed ' + JSON.stringify(parsed).slice(0, 50));
+        return;
+      }
+      chunks.push(res.value);
+      total += res.value.length;
+      return pump();
+    });
+  }());
+}).catch(function (e) { log('fetch path threw: ' + e); });
+</script>
+
+<!-- The chunks run as ES MODULES: strict mode, where assigning through a
+     broken accessor throws instead of silently doing nothing. Same sequence
+     again, compiled in module goal. -->
+<script type="module">
+function log(t) {
+  var o = document.getElementById('out');
+  o.textContent += '\n' + t;
+}
+try {
+  const m = new XMLHttpRequest();
+  m.open('GET', 'xhrdata.json');
+  m.responseType = 'text';
+  log('module set after open: rt=[' + m.responseType + ']');
+  m.addEventListener('load', function () {
+    const u = typeof m.response > 'u' ? m.responseText : m.response;
+    log('module: typeof response=' + typeof m.response +
+        ' u typeof=' + typeof u + ' len=' + (u && u.length));
+    let v = typeof u == 'string' ? (u !== '' ? JSON.parse(u) : null) : u;
+    log('module parsed: ' + (v === null ? 'NULL' : typeof v));
+    log(v === null ? 'MODULE VERDICT: NULL (bug reproduces)' :
+        'MODULE VERDICT: body survives in module goal');
+  });
+  m.send();
+} catch (e) {
+  log('MODULE THREW: ' + e + ' -- strict-mode set through a broken accessor');
+}
+</script>
+</body>

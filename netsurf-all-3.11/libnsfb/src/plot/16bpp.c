@@ -116,6 +116,7 @@ const nsfb_plotter_fns_t _nsfb_16bpp_plotters = {
         .bitmap_tiles = bitmap_tiles,
         .glyph8 = glyph8,
         .glyph1 = glyph1,
+        .glyph_lcd = glyph_lcd,
         .readrect = readrect,
 };
 

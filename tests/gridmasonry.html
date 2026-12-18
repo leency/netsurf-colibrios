@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<title>grid masonry: getComputedStyle of grid-auto-rows / grid-row-gap</title>
+<style>
+.masonry { display: grid; grid-gap: 20px 10px;
+	grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); }
+.card { border: 1px solid #888; background: #eef; }
+.inner { display: flex; flex-flow: column; height: 100%; }
+.a { height: 120px } .b { height: 200px } .c { height: 60px } .d { height: 260px }
+#out { font: 13px monospace; white-space: pre; padding: 8px; background: #ffd }
+</style>
+<div id="out">running...</div>
+<div class="masonry">
+	<div class="card"><div class="inner"><div class="a">card 1</div></div></div>
+	<div class="card"><div class="inner"><div class="b">card 2</div></div></div>
+	<div class="card"><div class="inner"><div class="c">card 3</div></div></div>
+	<div class="card"><div class="inner"><div class="d">card 4</div></div></div>
+</div>
+<script>
+/* The same arithmetic linux.org's masonry does. */
+window.addEventListener('load', function () {
+	var m = document.querySelector('.masonry'), lines = [];
+	m.style.gridAutoRows = '0';
+	var cs = getComputedStyle(m);
+	var gap = parseInt(cs.getPropertyValue('grid-row-gap'));
+	var auto = parseInt(cs.getPropertyValue('grid-auto-rows'));
+	lines.push('grid-row-gap  = "' + cs.getPropertyValue('grid-row-gap') + '" -> ' + gap);
+	lines.push('grid-auto-rows= "' + cs.getPropertyValue('grid-auto-rows') + '" -> ' + auto);
+	document.querySelectorAll('.card').forEach(function (b, i) {
+		var e = b.querySelector('.inner');
+		e.style.height = 'auto';
+		var h = parseInt(getComputedStyle(e).getPropertyValue('height'));
+		var span = Math.ceil((h + gap) / (auto + gap));
+		b.style.gridRowEnd = 'span ' + span;
+		e.style.height = '100%';
+		lines.push('card ' + (i + 1) + ': height ' + h + ' -> span ' + span);
+	});
+	/* The container is `repeat(auto-fill, minmax(400px, 1fr))`, so how many
+	 * columns there are depends on the window: check that no two cards
+	 * overlap, not that they are in one column. */
+	var r = [].map.call(document.querySelectorAll('.card'),
+			function (b) { return b.getBoundingClientRect(); });
+	var bad = 0, i, j;
+	for (i = 0; i < r.length; i++)
+		for (j = i + 1; j < r.length; j++)
+			if (r[i].left < r[j].right - 1 && r[j].left < r[i].right - 1 &&
+			    r[i].top < r[j].bottom - 1 && r[j].top < r[i].bottom - 1)
+				bad++;
+	lines.push('card boxes: ' + r.map(function (b) {
+			return '(' + (b.left|0) + ',' + (b.top|0) + ' ' +
+				(b.width|0) + 'x' + (b.height|0) + ')'; }).join(' '));
+	lines.push(bad === 0 ? 'PASS: cards do not overlap' :
+			'FAIL: ' + bad + ' pair(s) of cards overlap');
+	document.getElementById('out').textContent = lines.join('\n');
+});
+</script>

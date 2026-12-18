@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>WebSocket</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; max-width: 900px; }
+h1 { font-size: 18px; }
+#log { font-family: monospace; font-size: 12px; border: 1px solid #ccc;
+	padding: 8px; min-height: 120px; white-space: pre-wrap; }
+input { font: inherit; width: 380px; }
+.ok { color: #060; } .bad { color: #a00; }
+table { border-collapse: collapse; margin: 12px 0; }
+th, td { border: 1px solid #ccc; padding: 3px 8px; font-size: 12px;
+	text-align: left; }
+</style>
+
+<h1>WebSocket</h1>
+
+<p>The API surface is checked without a network. To exercise the protocol,
+point it at an echo server — <code>wss://echo.websocket.org</code> is the
+usual one — and press Connect; the log records every state change, the
+message that comes back and the close code.</p>
+
+<p><input id="url" value="wss://echo.websocket.org">
+<button id="go">Connect</button>
+<button id="bye">Close</button></p>
+
+<div id="log"></div>
+
+<h2>API surface</h2>
+<table id="t"><tr><th>check</th><th>expected</th><th>actual</th></tr></table>
+
+<script>
+var logEl = document.getElementById('log');
+var t = document.getElementById('t');
+var ws = null;
+
+function log(s) {
+  logEl.textContent += s + '\n';
+}
+
+/* Cells are built element by element rather than with innerHTML: a
+ * detached <tr> has no table context, so the fragment parser drops bare
+ * <td> children and tr.cells comes back empty. */
+function cell(tr, text, cls) {
+  var td = document.createElement('td');
+
+  td.appendChild(document.createTextNode(String(text)));
+  if (cls) { td.className = cls; }
+  tr.appendChild(td);
+  return td;
+}
+
+function check(what, got, want) {
+  var g = JSON.stringify(got), w = JSON.stringify(want);
+  var tr = document.createElement('tr');
+
+  cell(tr, what, '');
+  cell(tr, w, '');
+  cell(tr, g, (g === w) ? 'ok' : 'bad');
+  t.appendChild(tr);
+}
+
+check('typeof WebSocket', typeof WebSocket, 'function');
+if (typeof WebSocket === 'function') {
+  check('CONNECTING', WebSocket.CONNECTING, 0);
+  check('OPEN', WebSocket.OPEN, 1);
+  check('CLOSING', WebSocket.CLOSING, 2);
+  check('CLOSED', WebSocket.CLOSED, 3);
+
+  try {
+    new WebSocket('http://example.com/');
+    check('http:// URL rejected', 'no throw', 'SyntaxError');
+  } catch (e) {
+    check('http:// URL rejected', e.name, 'SyntaxError');
+  }
+}
+
+document.getElementById('go').onclick = function () {
+  var url = document.getElementById('url').value;
+
+  logEl.textContent = '';
+  try {
+    ws = new WebSocket(url);
+  } catch (e) {
+    log('constructor threw: ' + e.name + ' ' + e.message);
+    return;
+  }
+
+  log('readyState after construct: ' + ws.readyState + ' (want 0)');
+  log('url: ' + ws.url);
+  log('binaryType: ' + ws.binaryType);
+
+  ws.onopen = function () {
+    log('OPEN (readyState ' + ws.readyState + ', protocol "' +
+        ws.protocol + '")');
+    ws.send('hello from NetSurf');
+    log('sent; bufferedAmount ' + ws.bufferedAmount);
+  };
+
+  ws.onmessage = function (e) {
+    log('MESSAGE: ' + (typeof e.data === 'string'
+                       ? e.data
+                       : '[' + e.data.byteLength + ' bytes]'));
+  };
+
+  ws.onerror = function () {
+    log('ERROR');
+  };
+
+  ws.onclose = function (e) {
+    log('CLOSE code=' + e.code + ' reason="' + e.reason +
+        '" wasClean=' + e.wasClean + ' readyState=' + ws.readyState);
+  };
+};
+
+document.getElementById('bye').onclick = function () {
+  if (ws) {
+    ws.close(1000, 'bye');
+    log('close() called; readyState ' + ws.readyState);
+  }
+};
+</script>

@@ -75,6 +75,11 @@ dom_exception dom_html_text_area_element_get_value(
 dom_exception dom_html_text_area_element_set_value(
 	dom_html_text_area_element *text_area, dom_string *value);
 
+/* Drop the dirtiness of the value, so it follows the element's text content
+ * again -- what a form reset does. */
+dom_exception dom_html_text_area_element_reset_value(
+	dom_html_text_area_element *text_area);
+
 dom_exception dom_html_text_area_element_blur(dom_html_text_area_element *ele);
 dom_exception dom_html_text_area_element_focus(dom_html_text_area_element *ele);
 dom_exception dom_html_text_area_element_select(dom_html_text_area_element *ele);

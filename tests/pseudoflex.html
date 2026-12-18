@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>flex pseudo items, and :not() with a selector list</title>
+<!--
+  Two things git.kolibrios.org's Gitea login form needs, reduced.
+
+  1. `.divider-text::before/::after { content:""; flex:1; border-top:1px }`
+     draws the rules either side of the "or" between the password field and
+     the OAuth buttons. A pseudo element of a flex container is a flex item,
+     so it is blockified (CSS Flexbox 1 4) exactly as a real child is; as an
+     inline it could only contribute a text run, and with empty content that
+     is nothing at all -- both lines were missing.
+
+  2. `.ui.form input:not([type=checkbox],[type=radio]) { padding:.67em 1em }`
+     gives the text fields their padding and deliberately spares the
+     checkboxes. The port used to text-strip any `:not()` libcss could not
+     parse, and a selector list was one of those, so the "Remember This
+     Device" checkbox was laid out as a text field -- a wide box that painted
+     over the first letter of its own label.
+
+  Expected values measured in Chrome 141 on this markup.
+-->
+<style>
+html, body { margin: 0; font: 16px/20px sans-serif; }
+.box { width: 400px; margin-bottom: 12px; }
+
+/* 1. divider */
+.divider {
+	display: flex;
+	align-items: center;
+	padding: 5px 0;
+}
+.divider::before, .divider::after {
+	content: "";
+	flex: 1;
+	border-top: 1px solid #c00;
+}
+.divider::before { margin-right: 12px; }
+.divider::after { margin-left: 12px; }
+#ortext { width: 40px; text-align: center; }
+
+/* the same idiom with a visible pseudo, to prove the item is a real box */
+.bars { display: flex; }
+.bars::before, .bars::after {
+	content: "";
+	flex: 1;
+	height: 8px;
+	background: #39c;
+}
+#mid { width: 100px; height: 8px; background: #333; }
+
+/* 2. the :not() guard */
+.form input:not([type=checkbox],[type=radio]) {
+	padding: 0 40px;
+	border: 1px solid #888;
+}
+#cb { width: 14px; height: 14px; margin: 0; }
+
+#out { font: 13px/18px monospace; white-space: pre; }
+.fail { color: #c00; font-weight: bold; }
+</style>
+
+<div class="box"><div class="divider"><div id="ortext">or</div></div></div>
+<div class="box"><div class="bars"><div id="mid"></div></div></div>
+<div class="box form">
+	<div><input id="txt" type="text"></div>
+	<div><input id="cb" type="checkbox"><label for="cb">Remember This Device</label></div>
+</div>
+
+<div id="out"></div>
+<script>
+window.onload = function () {
+	var lines = [], fails = 0;
+
+	function check(what, got, want) {
+		var ok = got === want;
+		if (!ok) fails++;
+		lines.push((ok ? 'ok   ' : 'FAIL ') + what +
+			': ' + got + (ok ? '' : ' (want ' + want + ')'));
+	}
+
+	/* The two pseudo items each take half of what the "or" leaves, so the
+	 * text sits in the middle of the 400px box: (400 - 40) / 2 = 180. With
+	 * no pseudo boxes at all it would start at 0. */
+	check('divider text x', Math.round(
+		document.getElementById('ortext').offsetLeft), 180);
+	/* Same shape, visible items: the 100px bar is centred too. */
+	check('bar x', Math.round(
+		document.getElementById('mid').offsetLeft), 150);
+
+	/* The guard spares the checkbox: 14px plus its own border only. The
+	 * text input beside it keeps the padding (40px each side). */
+	check('checkbox width', document.getElementById('cb').offsetWidth, 14);
+	lines.push('     text input width (padded): ' +
+		document.getElementById('txt').offsetWidth);
+
+	lines.push('');
+	lines.push(fails === 0 ? 'PASS' : 'FAIL (' + fails + ')');
+
+	var out = document.getElementById('out');
+	out.textContent = lines.join('\n');
+	if (fails) out.className = 'fail';
+};
+</script>

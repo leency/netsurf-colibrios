@@ -64,6 +64,8 @@ dom_exception _dom_html_option_element_initialise(
 {
 	ele->default_selected = false;
 	ele->default_selected_set = false;
+	ele->selected = false;
+	ele->selected_set = false;
 
 	return _dom_html_element_initialise(params, &ele->base);
 }
@@ -148,7 +150,11 @@ dom_exception dom_html_option_element_set_default_selected(
 	option->default_selected = default_selected;
 	option->default_selected_set = true;
 
-	return DOM_NO_ERR;
+	/* defaultSelected reflects the `selected` content attribute; an
+	 * option whose selectedness has never been dirtied reads through to
+	 * it, so this is all selectedIndex needs to see the change. */
+	return dom_html_element_set_bool_property(&option->base, "selected",
+			SLEN("selected"), default_selected);
 }
 
 /**
@@ -338,6 +344,12 @@ dom_exception dom_html_option_element_set_label(
 /**
  * Get the selected property
  *
+ * An option's selectedness is a state of its own, not the `selected` content
+ * attribute: the attribute is only the default the state starts from, and is
+ * what a form reset puts back.  Until something dirties the state -- a script
+ * assigning to .selected or .selectedIndex, or the user picking an item --
+ * the attribute is the answer.
+ *
  * \param ele       The dom_html_option_element object
  * \param selected  The returned status
  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
@@ -345,12 +357,21 @@ dom_exception dom_html_option_element_set_label(
 dom_exception dom_html_option_element_get_selected(dom_html_option_element *ele,
 		bool *selected)
 {
+	if (ele->selected_set) {
+		*selected = ele->selected;
+		return DOM_NO_ERR;
+	}
+
 	return dom_html_element_get_bool_property(&ele->base, "selected",
 			SLEN("selected"), selected);
 }
 
 /**
  * Set the selected property
+ *
+ * Dirties the selectedness and leaves the content attribute alone, so that
+ * defaultSelected -- and hence a later reset -- still knows what the markup
+ * asked for.
  *
  * \param ele       The dom_html_option_element object
  * \param selected  The status
@@ -359,8 +380,25 @@ dom_exception dom_html_option_element_get_selected(dom_html_option_element *ele,
 dom_exception dom_html_option_element_set_selected(dom_html_option_element *ele,
 		bool selected)
 {
-	return dom_html_element_set_bool_property(&ele->base, "selected",
-			SLEN("selected"), selected);
+	ele->selected = selected;
+	ele->selected_set = true;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Undirty the selectedness, so it follows the content attribute again.
+ *
+ * \param ele  The dom_html_option_element object
+ * \return DOM_NO_ERR.
+ */
+dom_exception dom_html_option_element_reset_selected(
+		dom_html_option_element *ele)
+{
+	ele->selected = false;
+	ele->selected_set = false;
+
+	return DOM_NO_ERR;
 }
 
 /**
@@ -479,6 +517,8 @@ dom_exception _dom_html_option_element_copy_internal(
 
 	new->default_selected = old->default_selected;
 	new->default_selected_set = old->default_selected_set;
+	new->selected = old->selected;
+	new->selected_set = old->selected_set;
 
 	return DOM_NO_ERR;
 }

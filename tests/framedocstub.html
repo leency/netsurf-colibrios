@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>iframe document stand-in</title>
+<!--
+The two things a script does to a blank child frame, both in the SAME task the
+frame is appended in -- which is the window in which the frame has no browsing
+context yet and contentWindow.document is the stand-in from
+HTMLIFrameElement.bnd rather than a real Document.
+
+1. Cloudflare's challenge-platform bootstrap: createElement in the child, then
+   reach the child's <head> through getElementsByTagName('head')[0].
+2. The Boomerang RUM loader: d.open(); d.write(...); d.close().
+
+Both threw TypeError before the stand-in grew these methods, and both throws
+came out of code with no try/catch around it, so the rest of the enclosing
+function (all of Boomerang's install, the whole CF bootstrap) was lost.
+
+A real browser prints ok for every line. So should we.
+-->
+<pre id="out">running...</pre>
+<script>
+var lines = [];
+
+var bad = 0;
+
+/* Every line goes to the console as well as the <pre>: console.* lands in
+   the log as JSLOG, so `тяни лог` alone settles this fixture and nobody has
+   to take a screenshot to read the verdict. */
+function check(name, fn) {
+  var line;
+
+  try {
+    var v = fn();
+    line = (v === true ? 'ok   ' : 'BAD  ') + name +
+           (v === true ? '' : ': ' + v);
+    if (v !== true) {
+      bad++;
+    }
+  } catch (e) {
+    line = 'THREW ' + name + ': ' + e;
+    bad++;
+  }
+  lines.push(line);
+  console.log('FRAMEDOC ' + line);
+}
+
+var f = document.createElement('iframe');
+f.style.display = 'none';
+document.body.appendChild(f);
+
+var doc = f.contentDocument || (f.contentWindow && f.contentWindow.document);
+
+check('contentWindow.document is an object', function () {
+  return (doc && typeof doc === 'object') || String(doc);
+});
+
+/* --- Cloudflare challenge-platform shape --- */
+check('createElement in the child', function () {
+  var d = doc.createElement('script');
+  d.nonce = 'x';
+  d.innerHTML = 'window.__CF$cv$params={};';
+  return (d && d.tagName === 'SCRIPT') || ('tagName=' + (d && d.tagName));
+});
+
+check('getElementsByTagName("head")[0].appendChild', function () {
+  var head = doc.getElementsByTagName('head')[0];
+  var d = doc.createElement('script');
+  return (head && head.appendChild(d) === d) || ('head=' + head);
+});
+
+/* A tag nothing above created: about:blank has one <html>, one <head> and
+   one <body> and nothing else, so this is empty in a real browser too. */
+check('getElementsByTagName("table") is empty', function () {
+  var l = doc.getElementsByTagName('table');
+  return (l && l.length === 0) || ('length=' + (l && l.length));
+});
+
+/* --- Boomerang loader shape --- */
+check('open()/write()/close()', function () {
+  var d = doc.open();
+  doc.write('<bo' + 'dy onload="void 0">');
+  doc.close();
+  return d === doc || ('open() returned ' + d);
+});
+
+/* --- the neighbours that used to throw one call further along --- */
+check('createTextNode', function () {
+  var t = doc.createTextNode('hi');
+  return (t.nodeType === 3 && t.data === 'hi') ||
+         ('nodeType=' + t.nodeType + ' data=' + t.data);
+});
+
+check('body.appendChild returns its argument', function () {
+  var d = doc.createElement('style');
+  return doc.body.appendChild(d) === d || 'no';
+});
+
+check('getElementById finds nothing', function () {
+  return doc.getElementById('nope') === null ||
+         ('got ' + doc.getElementById('nope'));
+});
+
+check('querySelectorAll is an empty list', function () {
+  var l = doc.querySelectorAll('div');
+  return l.length === 0 || ('length=' + l.length);
+});
+
+check('readyState is an end state', function () {
+  return doc.readyState === 'complete' || ('readyState=' + doc.readyState);
+});
+
+/* Read only: writing throws in a real browser whenever the frame's origin
+   cannot hold cookies (a data: or file: embedder), which says nothing about
+   the stand-in. What matters is that reading answers a string rather than
+   undefined -- `document.cookie.indexOf(...)` is the idiom. */
+check('cookie reads as a string', function () {
+  if (!('cookie' in doc)) {
+    return 'absent';
+  }
+  try {
+    return typeof doc.cookie === 'string' || ('typeof ' + typeof doc.cookie);
+  } catch (e) {
+    /* An embedder whose origin cannot hold cookies (data:, file:) refuses
+       the read outright. The property is there, which is the point. */
+    return true;
+  }
+});
+
+check('element getBoundingClientRect', function () {
+  var r = doc.createElement('div').getBoundingClientRect();
+  return (r.width === 0 && r.height === 0) ||
+         ('w=' + r.width + ' h=' + r.height);
+});
+
+lines.unshift(bad === 0 ? 'PASS (' + lines.length + '/' + lines.length + ')'
+                        : 'FAIL (' + bad + ' of ' + lines.length + ')');
+console.log('FRAMEDOC ' + lines[0]);
+document.getElementById('out').textContent = lines.join('\n');
+</script>

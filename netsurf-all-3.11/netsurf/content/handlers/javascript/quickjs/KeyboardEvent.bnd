@@ -1,0 +1,284 @@
+/* Binding for browser using duktape and libdom
+ *
+ * Copyright 2019 Michael Drake <tlsa@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue KeyboardEvent()
+%{
+#include <string.h>
+#include "utils/corestrings.h"
+
+/* The legacy keyCode for a KeyboardEvent.
+ *
+ * keyCode, charCode and which are all deprecated and all still everywhere:
+ * anything that predates `key` -- and a great deal that does not, because
+ * `e.which` reads shorter -- branches on these numbers.  They read undefined
+ * here, so `if (e.keyCode === 13)` was false for every Enter ever pressed and
+ * no such handler ran once.
+ *
+ * The numbers are the US-layout virtual key codes every engine froze in
+ * place; there is no specification to follow, only the shared table.  A key
+ * this does not recognise gets 0, which is what browsers report for keys
+ * outside the table too.
+ */
+static int nsk_key_to_keycode(dom_string *key)
+{
+	static const struct {
+		const char *name;
+		int code;
+	} named[] = {
+		{ "Backspace", 8 }, { "Tab", 9 }, { "Enter", 13 },
+		{ "Shift", 16 }, { "Control", 17 }, { "Alt", 18 },
+		{ "Pause", 19 }, { "CapsLock", 20 }, { "Escape", 27 },
+		{ "PageUp", 33 }, { "PageDown", 34 },
+		{ "End", 35 }, { "Home", 36 },
+		{ "ArrowLeft", 37 }, { "ArrowUp", 38 },
+		{ "ArrowRight", 39 }, { "ArrowDown", 40 },
+		{ "PrintScreen", 44 }, { "Insert", 45 }, { "Delete", 46 },
+		{ "Meta", 91 }, { "OS", 91 }, { "ContextMenu", 93 },
+		{ "NumLock", 144 }, { "ScrollLock", 145 },
+		{ "F1", 112 }, { "F2", 113 }, { "F3", 114 }, { "F4", 115 },
+		{ "F5", 116 }, { "F6", 117 }, { "F7", 118 }, { "F8", 119 },
+		{ "F9", 120 }, { "F10", 121 }, { "F11", 122 }, { "F12", 123 },
+	};
+	/* Punctuation, in the OEM ranges.  Both the unshifted and the shifted
+	 * glyph of a US key report the same code, which is the whole reason
+	 * these are separate from charCode. */
+	static const struct {
+		char ch;
+		int code;
+	} punct[] = {
+		{ ';', 186 }, { ':', 186 }, { '=', 187 }, { '+', 187 },
+		{ ',', 188 }, { '<', 188 }, { '-', 189 }, { '_', 189 },
+		{ '.', 190 }, { '>', 190 }, { '/', 191 }, { '?', 191 },
+		{ '`', 192 }, { '~', 192 }, { '[', 219 }, { '{', 219 },
+		{ '\\', 220 }, { '|', 220 }, { ']', 221 }, { '}', 221 },
+		{ '\'', 222 }, { '"', 222 },
+	};
+	const char *s;
+	size_t len, i;
+
+	if (key == NULL) {
+		return 0;
+	}
+	s = dom_string_data(key);
+	len = dom_string_byte_length(key);
+
+	if (len == 1) {
+		unsigned char c = (unsigned char)s[0];
+
+		if (c >= 'a' && c <= 'z') {
+			return c - 'a' + 'A';
+		}
+		if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return c;
+		}
+		if (c == ' ') {
+			return 32;
+		}
+		for (i = 0; i < sizeof(punct) / sizeof(punct[0]); i++) {
+			if (punct[i].ch == (char)c) {
+				return punct[i].code;
+			}
+		}
+		return 0;
+	}
+
+	for (i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+		if (strlen(named[i].name) == len &&
+		    memcmp(named[i].name, s, len) == 0) {
+			return named[i].code;
+		}
+	}
+
+	return 0;
+}
+
+/* charCode is the character the keypress produced, and is defined to be 0 on
+ * keydown and keyup.  This port only fires those two, so in practice it is
+ * always 0 -- but answering 0 is the correct answer, where undefined was not:
+ * `String.fromCharCode(e.charCode)` on undefined yields "\0", not "". */
+static int nsk_key_to_charcode(dom_string *key, dom_string *type)
+{
+	const char *s;
+
+	if (key == NULL || type == NULL ||
+	    dom_string_isequal(type, corestring_dom_keypress) == false) {
+		return 0;
+	}
+	if (dom_string_byte_length(key) != 1) {
+		return 0;
+	}
+	s = dom_string_data(key);
+	return (unsigned char)s[0];
+}
+%}
+
+init KeyboardEvent (struct dom_keyboard_event *evt::ui_event);
+
+/* keyCode / charCode / which.  See nsk_key_to_keycode() above for why these
+ * three deprecated numbers are worth carrying. */
+getter KeyboardEvent::keyCode ()
+%{
+	dom_string *key = NULL;
+	int code;
+
+	if (dom_keyboard_event_get_key(priv->parent.parent.evt, &key) !=
+			DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	code = nsk_key_to_keycode(key);
+	if (key != NULL) {
+		dom_string_unref(key);
+	}
+	return JS_NewInt32(ctx, code);
+%}
+
+getter KeyboardEvent::charCode ()
+%{
+	dom_string *key = NULL;
+	dom_string *type = NULL;
+	int code;
+
+	if (dom_keyboard_event_get_key(priv->parent.parent.evt, &key) !=
+			DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	dom_event_get_type((dom_event *)priv->parent.parent.evt, &type);
+	code = nsk_key_to_charcode(key, type);
+	if (key != NULL) {
+		dom_string_unref(key);
+	}
+	if (type != NULL) {
+		dom_string_unref(type);
+	}
+	return JS_NewInt32(ctx, code);
+%}
+
+/* which is charCode on keypress and keyCode everywhere else. */
+getter KeyboardEvent::which ()
+%{
+	dom_string *key = NULL;
+	dom_string *type = NULL;
+	int code;
+
+	if (dom_keyboard_event_get_key(priv->parent.parent.evt, &key) !=
+			DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	dom_event_get_type((dom_event *)priv->parent.parent.evt, &type);
+	code = nsk_key_to_charcode(key, type);
+	if (code == 0) {
+		code = nsk_key_to_keycode(key);
+	}
+	if (key != NULL) {
+		dom_string_unref(key);
+	}
+	if (type != NULL) {
+		dom_string_unref(type);
+	}
+	return JS_NewInt32(ctx, code);
+%}
+
+/* The front end delivers one event per keystroke with no auto-repeat flag,
+ * and no composition input exists on this platform.  Both were undefined,
+ * which is truthy -- so `if (e.repeat) return;`, a standard guard at the top
+ * of a keydown handler, discarded every keystroke. */
+getter KeyboardEvent::repeat ()
+%{
+	return JS_NewBool(ctx, false);
+%}
+
+getter KeyboardEvent::isComposing ()
+%{
+	return JS_NewBool(ctx, false);
+%}
+
+getter KeyboardEvent::key ()
+%{
+	dom_string *s = NULL;
+
+	if (dom_keyboard_event_get_key(priv->parent.parent.evt, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, false);
+%}
+
+getter KeyboardEvent::code ()
+%{
+	dom_string *s = NULL;
+
+	if (dom_keyboard_event_get_code(priv->parent.parent.evt, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	return nsq_dom_string_take(ctx, s, false);
+%}
+
+getter KeyboardEvent::location ()
+%{
+	dom_key_location location = 0;
+
+	if (dom_keyboard_event_get_location(priv->parent.parent.evt, &location) != DOM_NO_ERR) {
+		location = 0;
+	}
+	return JS_NewUint32(ctx, (uint32_t) location);
+%}
+
+getter KeyboardEvent::ctrlKey ()
+%{
+	bool v = false;
+
+	if (dom_keyboard_event_get_ctrl_key(priv->parent.parent.evt, &v) != DOM_NO_ERR) {
+		v = false;
+	}
+	return JS_NewBool(ctx, v);
+%}
+
+getter KeyboardEvent::shiftKey ()
+%{
+	bool v = false;
+
+	if (dom_keyboard_event_get_shift_key(priv->parent.parent.evt, &v) != DOM_NO_ERR) {
+		v = false;
+	}
+	return JS_NewBool(ctx, v);
+%}
+
+getter KeyboardEvent::altKey ()
+%{
+	bool v = false;
+
+	if (dom_keyboard_event_get_alt_key(priv->parent.parent.evt, &v) != DOM_NO_ERR) {
+		v = false;
+	}
+	return JS_NewBool(ctx, v);
+%}
+
+getter KeyboardEvent::metaKey ()
+%{
+	bool v = false;
+
+	if (dom_keyboard_event_get_meta_key(priv->parent.parent.evt, &v) != DOM_NO_ERR) {
+		v = false;
+	}
+	return JS_NewBool(ctx, v);
+%}
+
+method KeyboardEvent::getModifierState ()
+%{
+	dom_string *modifier = NULL;
+	dom_exception err;
+	bool state = false;
+
+	if (nsq_to_dom_string(ctx, argv[0], &modifier) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_keyboard_event_get_modifier_state(priv->parent.parent.evt, modifier, &state);
+	dom_string_unref(modifier);
+	return JS_NewBool(ctx, err == DOM_NO_ERR && state);
+%}

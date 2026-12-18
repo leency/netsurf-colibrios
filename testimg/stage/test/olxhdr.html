@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<!-- olx.ua masthead: shadow-DOM selectors must not take the rule with them.
+
+     Tailwind v4 declares a site's whole design-token palette in ONE rule,
+     `:host,:root{--...}`. libcss knew no `:host`, and an unrecognised pseudo
+     invalidates the selector -- so the rule was dropped, the palette with it,
+     and every var() on the page went unresolved: the OLX masthead lost its
+     background and its left/right:0, rendering as a white bar shrink-wrapped
+     around its contents at the left edge.
+
+     `:host` and friends are VALID selectors that simply never match outside a
+     shadow tree, so libcss now parses them and never matches them (see
+     parsePseudo in libcss/src/parse/language.c). A genuinely unknown pseudo
+     must still invalidate, which is what case 5 pins.
+
+     EVERY box below must be GREEN, and the bar at the top must be dark teal
+     and span the full window width. Red is a failure. Chrome renders this
+     page all-green; that is the reference. -->
+<html><head><meta charset="utf-8"><title>olx masthead / :host</title>
+<style>
+body { margin: 0; padding: 84px 6px 6px; font: 13px sans-serif; }
+p.lbl { margin: 6px 0 2px; background: #ff0; font-weight: bold; }
+/* Red is the default: a case goes green only when its rule survives. Keep
+   this a bare class -- `div.box` would outrank the case rules below. */
+.box { height: 34px; background: #c62828; color: #fff; padding: 4px;
+       margin-bottom: 10px; }
+
+/* --- the palette, exactly as Tailwind v4 emits it --------------------- */
+:host,:root { --brand: #02282c; --edge: 0px; --gap: 24px; }
+
+/* 1: the masthead. Both the background and the inset come from the block
+      above, so a dropped palette gives a white, shrink-to-fit bar. */
+.bar { position: fixed; top: 0; left: var(--edge); right: var(--edge);
+       height: 72px; background: var(--brand); color: #fff;
+       display: flex; align-items: center; justify-content: space-between;
+       padding: 0 16px; gap: var(--gap); }
+.bar b { font-size: 20px; color: #23e5db; }
+
+/* 2: vendor-prefixed pseudo-element sharing a list (Selectors 4 requires
+      unknown -webkit- pseudo-elements to be valid-but-never-matching). */
+.b2,::-webkit-scrollbar { background: #2e7d32; }
+
+/* 3: standardised pseudos this engine has no state for. */
+.b3,::selection,:focus-within { background: #2e7d32; }
+
+/* 4: functional shadow selector -- its arguments must be consumed, or the
+      token stream desyncs and the NEXT rule is lost too. */
+:host(.foo) .nomatch,.b4 { background: #2e7d32; }
+.b4after { background: #2e7d32; }
+
+/* 5: control. A truly unknown pseudo must still invalidate the whole list,
+      so this rule must NOT reach .b5 (which is green already). */
+.b5 { background: #2e7d32; }
+.b5,:krokozyabra { background: #c62828; }
+
+/* 6: a `:host` definition belongs to a shadow tree that does not exist, so
+      it must not leak into the document and --x must stay undefined. */
+:host { --x: #c62828; }
+.b6 { background: var(--x, #2e7d32); }
+</style></head>
+<body>
+
+<div class="bar"><b>OLX</b><span>full width, dark teal, ends flush right</span></div>
+
+<p class="lbl">1 masthead above: dark teal, spans the whole window, logo left
+and text hard against the right edge</p>
+
+<p class="lbl">2 list shared with ::-webkit-scrollbar</p>
+<div class="box b2">green</div>
+
+<p class="lbl">3 list shared with ::selection and :focus-within</p>
+<div class="box b3">green</div>
+
+<p class="lbl">4 list shared with :host(.foo) .nomatch</p>
+<div class="box b4">green</div>
+
+<p class="lbl">4b the rule right after it still parses</p>
+<div class="box b4after">green</div>
+
+<p class="lbl">5 control: rule listing an unknown :krokozyabra must be dropped</p>
+<div class="box b5">green (red = we got too permissive)</div>
+
+<p class="lbl">6 control: a :host definition must not leak into the document</p>
+<div class="box b6">green (red = --x escaped its shadow tree)</div>
+
+<p class="lbl">END OF PAGE</p>
+</body></html>

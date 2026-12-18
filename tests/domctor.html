@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<title>The DOM interfaces you may simply new</title>
+<style>
+body { font: 14px sans-serif; }
+.pass { color: #060; } .fail { color: #b00; font-weight: bold; }
+</style>
+
+<h1>new DocumentFragment() and friends</h1>
+
+<p>Every unbound interface used to get the same generated stub, and that stub
+throws <code>TypeError: Illegal constructor</code> unless the target is a
+registered custom element. That is right for <code>HTMLDivElement</code> and
+wrong for the handful of interfaces the DOM spec says are constructible.
+<code>new DocumentFragment()</code> is the expensive one: React builds one to
+hold a subtree before committing it, so the throw escaped the render and
+vimeo.com replaced its whole homepage with "Application error: a client-side
+exception has occurred".</p>
+
+<p>The custom-element checks at the bottom are the other half: the interface
+object keeps its identity, so upgrades and <code>instanceof</code> must still
+behave exactly as before.</p>
+
+<div id="host"></div>
+<ul id="out"></ul>
+
+<script>
+function check(name, ok, detail) {
+	var li = document.createElement('li');
+	li.className = ok ? 'pass' : 'fail';
+	li.textContent = (ok ? 'PASS ' : 'FAIL ') + name +
+			 (detail === undefined ? '' : ' -- ' + detail);
+	document.getElementById('out').appendChild(li);
+}
+
+function tryNew(make) {
+	try {
+		return { ok: true, v: make() };
+	} catch (e) {
+		return { ok: false, v: String(e) };
+	}
+}
+
+window.onload = function () {
+	var r, frag, sub;
+
+	/* ---- DocumentFragment ---------------------------------------- */
+	r = tryNew(function () { return new DocumentFragment(); });
+	check('new DocumentFragment() does not throw', r.ok, r.ok ? '' : r.v);
+	if (r.ok) {
+		frag = r.v;
+		check('it is a fragment node', frag.nodeType === 11,
+		      'nodeType ' + frag.nodeType);
+		check('instanceof DocumentFragment',
+		      frag instanceof DocumentFragment);
+		check('it starts empty', frag.childNodes.length === 0);
+		frag.appendChild(document.createElement('span'));
+		check('it takes children', frag.childNodes.length === 1);
+	}
+
+	/* A fragment built this way must still be insertable, which is the
+	 * whole reason a framework makes one. */
+	r = tryNew(function () {
+		var f = new DocumentFragment();
+		var p = document.createElement('p');
+		p.textContent = 'from a constructed fragment';
+		f.appendChild(p);
+		document.getElementById('host').appendChild(f);
+		return document.getElementById('host').childNodes.length;
+	});
+	check('a constructed fragment inserts into the document',
+	      r.ok && r.v === 1, r.ok ? ('children ' + r.v) : r.v);
+
+	/* ---- Text / Comment / Range ----------------------------------- */
+	r = tryNew(function () { return new Text('hello'); });
+	check('new Text("hello")', r.ok && r.v.nodeType === 3 &&
+	      r.v.data === 'hello', r.ok ? r.v.data : r.v);
+
+	r = tryNew(function () { return new Text(); });
+	check('new Text() is empty, not undefined',
+	      r.ok && r.v.data === '', r.ok ? JSON.stringify(r.v.data) : r.v);
+
+	r = tryNew(function () { return new Comment('c'); });
+	check('new Comment("c")', r.ok && r.v.nodeType === 8 &&
+	      r.v.data === 'c', r.ok ? r.v.data : r.v);
+
+	r = tryNew(function () { return new Range(); });
+	check('new Range()', r.ok && typeof r.v.setStart === 'function',
+	      r.ok ? '' : r.v);
+
+	/* ---- subclassing ---------------------------------------------- */
+	r = tryNew(function () {
+		function Bag() {
+			var f = Reflect.construct(DocumentFragment, [], Bag);
+			return f;
+		}
+		Bag.prototype = Object.create(DocumentFragment.prototype);
+		Bag.prototype.constructor = Bag;
+		Bag.prototype.tag = 'bag';
+		return new Bag();
+	});
+	check('a subclass gets its own prototype',
+	      r.ok && r.v.tag === 'bag' && r.v.nodeType === 11,
+	      r.ok ? ('nodeType ' + r.v.nodeType) : r.v);
+
+	/* ---- the stub still throws for what is not constructible ------ */
+	r = tryNew(function () { return new HTMLDivElement(); });
+	check('new HTMLDivElement() still throws', !r.ok, r.ok ? 'it did not' : r.v);
+
+	/* ---- custom elements are untouched ---------------------------- */
+	if (typeof customElements === 'object' && customElements !== null) {
+		r = tryNew(function () {
+			function Card() {
+				return Reflect.construct(HTMLElement, [], Card);
+			}
+			Card.prototype = Object.create(HTMLElement.prototype);
+			Card.prototype.constructor = Card;
+			customElements.define('ctor-card', Card);
+			var el = new Card();
+			return el;
+		});
+		check('new (a registered custom element)', r.ok &&
+		      r.v.nodeType === 1 &&
+		      r.v.tagName.toLowerCase() === 'ctor-card',
+		      r.ok ? r.v.tagName : r.v);
+	} else {
+		check('customElements present', false, 'no registry');
+	}
+};
+</script>

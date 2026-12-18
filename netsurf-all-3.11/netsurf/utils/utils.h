@@ -89,4 +89,29 @@
  */
 bool is_dir(const char *path);
 
+
+/**
+ * Everything after the last path separator.
+ *
+ * \param path a path, which may be NULL
+ * \return pointer into \a path (never NULL)
+ */
+const char *filename_leafname(const char *path);
+
+
+/**
+ * Guess a MIME type from a filename's extension.
+ *
+ * For content the browser SENDS -- the parts of a multipart/form-data upload
+ * and the `type` of a File handed to script.  Deliberately not the file
+ * fetcher's filetype(), which defaults an unknown extension to text/html
+ * because it is answering for a document being loaded; mislabelling an
+ * upload is worse than admitting ignorance, so this defaults to
+ * application/octet-stream.
+ *
+ * \param name a filename or path, which may be NULL
+ * \return a static MIME type string (never NULL)
+ */
+const char *mime_type_from_filename(const char *name);
+
 #endif

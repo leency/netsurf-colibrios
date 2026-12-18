@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>ElementInternals</title>
+
+<!--
+attachInternals() is not an optional extra: a design system calls it in the
+constructor, so a missing one is a TypeError thrown out of the upgrade, which
+marks the element failed and leaves it inert for the life of the page.
+redhat.com threw it 138 times -- its whole primary navigation, its tabs and
+its tiles -- and rendered as the server-side shadow markup with nothing
+behind it.
+
+The submission half runs in the iframe at the bottom (eiform.html ->
+eiecho.html): form.submit() from script always navigates the form's own
+window, so the page that submits cannot also be the page that reports.
+-->
+
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 24em; }
+iframe { width: 100%; height: 9em; border: 1px solid #ccc; }
+</style>
+
+<h3>ElementInternals</h3>
+<div id="out">running...</div>
+
+<form id="f">
+  <label id="lab" for="fld">Field</label>
+  <ei-field id="fld" name="cell"></ei-field>
+</form>
+<ei-plain id="loose"></ei-plain>
+
+<h4>submission (eiform.html)</h4>
+<iframe src="eiform.html"></iframe>
+
+<script>
+var out = document.getElementById('out');
+var lines = [];
+var fails = 0;
+
+function log(t) { lines.push(t); out.textContent = lines.join('\n'); }
+function check(name, cond) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+function threw(name, fn, wantName) {
+  var got = null;
+  try { fn(); } catch (e) { got = e; }
+  check(name + ' throws ' + wantName,
+        got !== null && (got.name === wantName ||
+                         (wantName === 'TypeError' &&
+                          got instanceof TypeError)));
+}
+
+/* Reaction traces, filled in by the definitions below. */
+var trace = { associated: [], disabled: [], reset: 0 };
+
+/* A plain custom element: internals exist, the form half refuses. */
+class EIPlain extends HTMLElement {
+  constructor() {
+    super();
+    this.internals = this.attachInternals();
+  }
+}
+customElements.define('ei-plain', EIPlain);
+
+class EIField extends HTMLElement {
+  static formAssociated = true;
+  constructor() {
+    super();
+    this.internals = this.attachInternals();
+    this.internals.setFormValue('42');
+  }
+  formAssociatedCallback(form) {
+    trace.associated.push(form === null ? null : form.id);
+  }
+  formDisabledCallback(disabled) { trace.disabled.push(disabled); }
+  formResetCallback() { trace.reset++; }
+}
+customElements.define('ei-field', EIField);
+
+/* ---- 1. the interface exists and the upgrades succeeded --------------- */
+check('window.ElementInternals exists',
+      typeof globalThis.ElementInternals === 'function');
+check('HTMLElement.prototype.attachInternals is a function',
+      typeof HTMLElement.prototype.attachInternals === 'function');
+
+var loose = document.getElementById('loose');
+var fld = document.getElementById('fld');
+
+check('a plain custom element upgraded', loose instanceof EIPlain);
+check('a form-associated one upgraded', fld instanceof EIField);
+check('internals is an ElementInternals',
+      loose.internals instanceof globalThis.ElementInternals);
+
+/* ---- 2. the spec's exceptions ---------------------------------------- */
+threw('a second attachInternals()',
+      function () { loose.attachInternals(); }, 'NotSupportedError');
+threw('attachInternals() on a plain <div>',
+      function () { document.createElement('div').attachInternals(); },
+      'NotSupportedError');
+threw('.form on a non-form-associated element',
+      function () { return loose.internals.form; }, 'NotSupportedError');
+threw('setFormValue() on a non-form-associated element',
+      function () { loose.internals.setFormValue('x'); },
+      'NotSupportedError');
+
+/* ---- 3. ARIAMixin ----------------------------------------------------- */
+check('internals.role starts null', loose.internals.role === null);
+check('internals.ariaLabel starts null', loose.internals.ariaLabel === null);
+loose.internals.role = 'button';
+loose.internals.ariaLabel = 'Close';
+check('internals.role round-trips', loose.internals.role === 'button');
+check('internals.ariaLabel round-trips',
+      loose.internals.ariaLabel === 'Close');
+/* A real browser does not reflect these either: they set default semantics
+ * that an author attribute overrides, and stay out of the DOM. */
+check('ARIA does not reflect to an attribute',
+      !loose.hasAttribute('role') && !loose.hasAttribute('aria-label'));
+
+/* ---- 4. states -------------------------------------------------------- */
+check('internals.states is a Set', loose.internals.states instanceof Set);
+loose.internals.states.add('--busy');
+check('states remembers what was added',
+      loose.internals.states.has('--busy'));
+
+/* ---- 5. form association --------------------------------------------- */
+var form = document.getElementById('f');
+check('internals.form is the containing form', fld.internals.form === form);
+check('internals.labels finds the <label for>',
+      fld.internals.labels.length === 1 &&
+      fld.internals.labels[0] === document.getElementById('lab'));
+check('formAssociatedCallback saw the form',
+      trace.associated.length > 0 && trace.associated[0] === 'f');
+
+/* ---- 6. validity ------------------------------------------------------ */
+check('starts valid', fld.internals.validity.valid === true);
+threw('setValidity() with a flag and no message',
+      function () { fld.internals.setValidity({ valueMissing: true }); },
+      'TypeError');
+fld.internals.setValidity({ valueMissing: true }, 'Say something');
+check('setValidity() sets the flag',
+      fld.internals.validity.valueMissing === true &&
+      fld.internals.validity.valid === false);
+check('validationMessage is the message',
+      fld.internals.validationMessage === 'Say something');
+
+var sawInvalid = false;
+fld.addEventListener('invalid', function () { sawInvalid = true; });
+check('checkValidity() is false while invalid',
+      fld.internals.checkValidity() === false);
+check('checkValidity() fired `invalid`', sawInvalid === true);
+
+fld.internals.setValidity({});
+check('setValidity({}) clears it', fld.internals.validity.valid === true);
+check('validationMessage cleared', fld.internals.validationMessage === '');
+
+/* ---- 7. formDisabledCallback ----------------------------------------- */
+fld.setAttribute('disabled', '');
+check('formDisabledCallback(true)',
+      trace.disabled.length === 1 && trace.disabled[0] === true);
+fld.removeAttribute('disabled');
+check('formDisabledCallback(false)',
+      trace.disabled.length === 2 && trace.disabled[1] === false);
+
+/* ---- 8. form.reset() ------------------------------------------------- */
+form.reset();
+check('formResetCallback ran', trace.reset === 1);
+
+/* ---- 9. the submission, graded in the frame -------------------------- */
+window.addEventListener('load', function () {
+  var frame = document.getElementsByTagName('iframe')[0];
+  var tries = 0;
+  var poll = setInterval(function () {
+    var text = null;
+    try {
+      var el = frame.contentDocument &&
+	       frame.contentDocument.getElementById('out');
+      text = el && el.textContent;
+    } catch (ignored) {
+    }
+    if (typeof text == 'string' && text.indexOf('fails: ') !== -1) {
+      clearInterval(poll);
+      check('the submission frame reports no failures',
+            text.indexOf('fails: 0') !== -1);
+      log('fails: ' + fails + '  (frame reports its own above)');
+      return;
+    }
+    if (++tries > 150) {
+      clearInterval(poll);
+      check('the submission frame reached eiecho.html', false);
+      log('fails: ' + fails);
+    }
+  }, 100);
+});
+</script>

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>form-associated custom elements submit</title>
+<!-- A helper eltinternals.html loads in an iframe, not a fixture: it submits
+     itself the moment it loads and navigates its own window to eiecho.html,
+     so an unattended sweep that hands it out loses the browser off the
+     queue and never gets it back. eiecho.html is marked for the same
+     reason. -->
+<meta name="ns-sweep" content="manual">
+
+<!--
+Loaded in an iframe by eltinternals.html and submitted at once; eiecho.html
+grades the query string it arrives with.
+
+Separate from the main fixture because form.submit() from script always
+navigates the form's own window (HTMLFormElement::submit() hands
+form_submit() htmlc->bw, target attribute and all), so the page that submits
+cannot also be the page that reports.
+-->
+
+<form id="f" method="get" action="eiecho.html">
+  <input name="plain" value="p">
+  <ei-field name="cell"></ei-field>
+  <ei-fd></ei-fd>
+  <ei-off name="ignored"></ei-off>
+  <ei-dis name="off" disabled></ei-dis>
+</form>
+<p>submitting...</p>
+
+<script>
+class EIField extends HTMLElement {
+  static formAssociated = true;
+  constructor() {
+    super();
+    this.attachInternals().setFormValue('42');
+  }
+}
+customElements.define('ei-field', EIField);
+
+/* A FormData value carries its own names and replaces the element's. */
+class EIFd extends HTMLElement {
+  static formAssociated = true;
+  constructor() {
+    super();
+    var fd = new FormData();
+    fd.append('a', '1');
+    fd.append('b', '2');
+    this.attachInternals().setFormValue(fd);
+  }
+}
+customElements.define('ei-fd', EIFd);
+
+/* Never calls setFormValue(): contributes nothing however named. */
+class EIOff extends HTMLElement {
+  static formAssociated = true;
+  constructor() { super(); this.attachInternals(); }
+}
+customElements.define('ei-off', EIOff);
+
+/* Disabled: a value was set, but a disabled control is not successful. */
+class EIDis extends HTMLElement {
+  static formAssociated = true;
+  constructor() {
+    super();
+    this.attachInternals().setFormValue('nope');
+  }
+}
+customElements.define('ei-dis', EIDis);
+
+window.addEventListener('load', function () {
+  document.getElementById('f').submit();
+});
+</script>

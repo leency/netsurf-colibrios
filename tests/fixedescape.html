@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- no script: the three cases are graded by looking at them -->
+<meta name="ns-sweep" content="visual">
+<title>position:fixed escapes an ancestor's overflow clip</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  section { margin-bottom: 24px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  .note { color: #555; font-size: 12px; margin: 2px 0 8px; max-width: 460px; }
+
+  /* The shape ibm.com's masthead has: a short bar that clips its own
+     overflow, holding a flyout that hangs out of it. */
+  .bar {
+    position: relative;
+    overflow: hidden;
+    width: 420px;
+    height: 34px;
+    background: #eee;
+    border: 1px solid #bbb;
+  }
+  .trigger { padding: 8px; font-weight: 600; }
+  .panel {
+    width: 420px;
+    height: 96px;
+    color: #fff;
+    padding: 8px;
+    box-sizing: border-box;
+    line-height: 20px;
+  }
+</style>
+
+<section>
+  <h2>1. position:fixed panel inside overflow:hidden</h2>
+  <div class="note">PASS: a 96px-tall GREEN panel at the top right of the
+      window, all four of its lines readable.
+      FAIL: a 34px sliver showing only line one, or nothing at all.</div>
+  <div class="bar" style="z-index: 900">
+    <div class="trigger">Support &and;</div>
+    <div class="panel" style="position: fixed; top: 16px; left: 520px;
+                              background: #2a2; z-index: 8000">
+      GREEN, line one<br>line two<br>line three<br>line four
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>2. the same panel, position:absolute (control)</h2>
+  <div class="note">PASS: the RED panel is cut off at the bottom edge of its
+      grey bar -- line one only. An absolute box IS clipped by the overflow of
+      an ancestor of its containing block.
+      FAIL: all four red lines hang below the bar.</div>
+  <div class="bar">
+    <div class="trigger">Support &and;</div>
+    <div class="panel" style="position: absolute; top: 12px; left: 0;
+                              background: #c22">
+      RED, line one<br>line two<br>line three<br>line four
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>3. fixed panel two clipping ancestors deep</h2>
+  <div class="note">PASS: a BLUE panel below the green one, all four lines,
+      and a full 420px wide -- not narrowed to the 200px box it is written
+      inside. FAIL: a sliver, or a 200px-wide strip.</div>
+  <div style="overflow:hidden; width:200px; height:34px; background:#ddd">
+    <div class="bar" style="width:420px">
+      <div class="trigger">Support &and;</div>
+      <div class="panel" style="position: fixed; top: 128px; left: 520px;
+                                background: #24c; z-index: 8000">
+        BLUE, line one<br>line two<br>line three<br>line four
+      </div>
+    </div>
+  </div>
+</section>
+
+<p style="margin-top:24px; color:#555; font-size:12px">
+  The two fixed panels are anchored to the window, so they stay put while the
+  page scrolls; the red one scrolls away with its bar.
+</p>

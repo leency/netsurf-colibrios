@@ -1,0 +1,1699 @@
+/* CSSStyleDeclaration binding for browser using duktape and libdom
+ *
+ * ColibriOS: minimal but real element.style support. The declaration object
+ * carries the element node; property reads/writes go straight to the inline
+ * style="" attribute. The attribute mutation fires DOMSubtreeModified, which
+ * the dynamic-DOM re-box picks up, so style changes actually repaint.
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class CSSStyleDeclaration {
+	private struct dom_node *node;
+	/* Set on the object getComputedStyle() hands back. The same interface
+	 * serves both, but element.style is the inline declaration -- writable,
+	 * and empty for anything the author did not write there -- while a
+	 * computed declaration is read-only and answers from the cascade. */
+	private bool computed;
+	/* Which declaration block on that node this is: -1 for the element's
+	 * style="" attribute, otherwise the index of a rule in a <style>
+	 * element's text, for the declaration CSSStyleRule.style hands out.
+	 * Both are a run of `name: value;` text with an owner that has to be
+	 * told when it changes, so they are the same object with two
+	 * back ends rather than two classes. */
+	private int rule;
+};
+
+prologue CSSStyleDeclaration()
+%{
+#include <libcss/query.h>
+
+#include "desktop/system_colour.h"
+
+#include "utils/corestrings.h"
+#include "netsurf/browser_window.h"
+#include "content/hlcache.h"
+#include "html/html.h"
+#include "html/private.h"
+#include "html/dom_event.h"
+#include "html/css.h"
+#include "netsurf/content.h"
+#include "javascript/quickjs/nsk_cssrules.h"
+#include "css/customprops.h"
+#include "css/fxprops.h"
+
+/* One declaration of an inline style attribute.
+ *
+ * The attribute is the storage for element.style, so every question CSSOM
+ * asks -- what is the value of X, how many are there, what is the name of the
+ * third -- is a walk over the same text. They used to be three separate
+ * walks, each with its own idea of where the whitespace went; this is the
+ * one iterator they now share.
+ *
+ * The pointers are into the attribute's own storage and live only as long as
+ * the caller's reference to it.
+ */
+struct kos_decl {
+	const char *name;
+	size_t namelen;
+	const char *value;
+	size_t valuelen;
+};
+
+/**
+ * Step to the next declaration
+ *
+ * \param pos  Cursor, advanced past the declaration returned
+ * \param end  One past the last byte of the attribute
+ * \param out  Pointer to location to receive the declaration
+ * \return true if a declaration was returned, false at the end of the text
+ *
+ * Anything that is not `name: value` is skipped rather than reported: the
+ * attribute is author text and half of the web ends a style attribute with a
+ * stray semicolon.
+ */
+static bool kos_decl_next(const char **pos, const char *end,
+			  struct kos_decl *out)
+{
+	while (*pos < end) {
+		const char *s = *pos;
+		const char *semi = memchr(s, ';', end - s);
+		const char *colon;
+
+		if (semi == NULL)
+			semi = end;
+		*pos = (semi < end) ? semi + 1 : end;
+
+		colon = memchr(s, ':', semi - s);
+		if (colon == NULL)
+			continue;
+
+		out->name = s;
+		out->namelen = colon - s;
+		while (out->namelen > 0 &&
+		       (*out->name == ' ' || *out->name == '\t' ||
+			*out->name == '\n' || *out->name == '\r')) {
+			out->name++;
+			out->namelen--;
+		}
+		while (out->namelen > 0 &&
+		       (out->name[out->namelen - 1] == ' ' ||
+			out->name[out->namelen - 1] == '\t' ||
+			out->name[out->namelen - 1] == '\n' ||
+			out->name[out->namelen - 1] == '\r'))
+			out->namelen--;
+
+		out->value = colon + 1;
+		out->valuelen = semi - out->value;
+		while (out->valuelen > 0 &&
+		       (*out->value == ' ' || *out->value == '\t' ||
+			*out->value == '\n' || *out->value == '\r')) {
+			out->value++;
+			out->valuelen--;
+		}
+		while (out->valuelen > 0 &&
+		       (out->value[out->valuelen - 1] == ' ' ||
+			out->value[out->valuelen - 1] == '\t' ||
+			out->value[out->valuelen - 1] == '\n' ||
+			out->value[out->valuelen - 1] == '\r'))
+			out->valuelen--;
+
+		if (out->namelen == 0)
+			continue;
+
+		return true;
+	}
+
+	return false;
+}
+
+/** Does this declaration name the given property? */
+static bool kos_decl_is(const struct kos_decl *decl, const char *name,
+			size_t namelen)
+{
+	return decl->namelen == namelen &&
+		strncasecmp(decl->name, name, namelen) == 0;
+}
+
+/**
+ * Would the CSS parser accept this declaration?
+ *
+ * CSSOM requires an assignment naming a property the engine does not have, or
+ * giving one a value outside its grammar, to leave the declaration block
+ * untouched -- and that requirement is the whole of `CSS.supports()` and of
+ * every feature test built on `element.style`. Answering it with a table here
+ * would mean maintaining a second, worse copy of the property parser, so the
+ * question goes to the parser itself.
+ *
+ * Custom properties have no grammar to fail: `--anything: whatever` is always
+ * a valid declaration, and only the substitution site can judge the value.
+ *
+ * nscss_carrier_supports() names the one thing the parser cannot answer for.
+ */
+static bool kos_style_valid(const char *name, const char *value)
+{
+	/* Direct-mapped memo. Setting a property is a hot path -- a
+	 * transition driven from script writes one every frame -- and
+	 * css_supports() builds a parser to answer. Repeats are the common
+	 * case: the same handful of declarations, over and over. */
+	enum { MEMO_SIZE = 64, MEMO_KEY_MAX = 96 };
+	static struct {
+		char key[MEMO_KEY_MAX];
+		bool valid;
+	} memo[MEMO_SIZE];
+	char key[MEMO_KEY_MAX];
+	char *cond;
+	size_t namelen, valuelen, condlen;
+	unsigned hash = 2166136261u;
+	unsigned slot;
+	size_t i;
+	bool result = false;
+
+	if (name == NULL || value == NULL)
+		return false;
+
+	if (name[0] == '-' && name[1] == '-')
+		return true;
+
+	/* The one declaration the parser cannot answer for: css.c's rewrite
+	 * pass turns it into a carrier custom property that layout does act
+	 * on. See nscss_carrier_supports(). */
+	if (nscss_carrier_supports(name, value))
+		return true;
+
+	/* The other declarations no cascade will ever see: an inline <svg> is
+	 * re-serialised out of the DOM and decoded by libsvgtiny, which reads
+	 * the stroke geometry out of this very attribute. Dropping one here
+	 * left apple.com's progress rings solid. */
+	if (nscss_svg_presentation_supports(name, value))
+		return true;
+
+	namelen = strlen(name);
+	valuelen = strlen(value);
+
+	if (namelen == 0 || valuelen == 0)
+		return false;
+
+	if (namelen + valuelen + 2 <= sizeof(key)) {
+		memcpy(key, name, namelen);
+		key[namelen] = ':';
+		memcpy(key + namelen + 1, value, valuelen);
+		key[namelen + 1 + valuelen] = '\0';
+
+		for (i = 0; key[i] != '\0'; i++) {
+			hash ^= (unsigned char) key[i];
+			hash *= 16777619u;
+		}
+		slot = hash % MEMO_SIZE;
+
+		if (memo[slot].key[0] != '\0' &&
+		    strcmp(memo[slot].key, key) == 0)
+			return memo[slot].valid;
+	} else {
+		key[0] = '\0';
+		slot = 0;
+	}
+
+	/* `(name: value)` -- an @supports declaration condition. */
+	condlen = namelen + valuelen + 4;
+	cond = malloc(condlen + 1);
+	if (cond == NULL)
+		return false;
+
+	snprintf(cond, condlen + 1, "(%s: %s)", name, value);
+
+	/* Only a definite "no" drops the declaration. An error is not an
+	 * answer: it means the probe could not run -- out of memory, or a
+	 * value with brackets of its own that made the condition unparseable
+	 * -- and refusing every write on that basis would silently disable
+	 * element.style for the whole page. Storing a declaration the cascade
+	 * will not use costs nothing; dropping one it would have is a
+	 * page-breaking bug, so the doubt is resolved towards keeping it. */
+	if (css_supports(cond, strlen(cond), ns_system_colour, NULL,
+			 &result) != CSS_OK)
+		result = true;
+
+	free(cond);
+
+	/* A property this engine publishes but does not parse (fxprops.c).
+	 * The parser has just said no, as it must -- `@supports` and
+	 * `CSS.supports()` go through the same call and keep saying no, so a
+	 * page asking whether the declaration would APPLY still takes its
+	 * fallback. But CSSOM is not that question: every browser stores such
+	 * an assignment in the declaration and reads it back, and a name that
+	 * is published and then refuses every value is a shape no browser
+	 * has. The value goes in unexamined -- there is no grammar here to
+	 * examine it with -- and the cascade skips the declaration. */
+	if (!result && nscss_fx_property_initial(name) != NULL)
+		result = true;
+
+	if (key[0] != '\0') {
+		memcpy(memo[slot].key, key, strlen(key) + 1);
+		memo[slot].valid = result;
+	}
+
+	return result;
+}
+
+/* Bring the box tree (and with it the cascade) up to date with the DOM
+ * before a computed read.
+ *
+ * A mutation only SCHEDULES a re-box here, so without this getComputedStyle()
+ * answers from the cascade as it was before the script's own change -- and
+ * the set-then-read pair is exactly how scripts use it: write a custom
+ * property on :root, read it back to confirm, or set a class and measure the
+ * result. The same flush is what nsk_border_box() does for the geometry
+ * getters, for the same reason.
+ *
+ * This takes the un-throttled variant: the geometry flush skips the re-box
+ * when one ran less than 100ms ago, which for a value read (as opposed to a
+ * pixel) means answering with the cascade from before the write.
+ */
+/* TEMPORARY (Sheets getPropertyValue 63s/994 calls): ~36s of that is the
+ * re-box flush, already visible as REBOXINC; where the other ~27ms/call
+ * goes is this profile's whole question. Cycle counts, reported as a
+ * GCSPROF line every 200 computed reads; phases are cumulative. */
+static inline uint64_t nsk_gcs_tsc(void)
+{
+	unsigned lo, hi;
+
+	__asm__ volatile ("rdtsc" : "=a" (lo), "=d" (hi));
+	return ((uint64_t) hi << 32) | lo;
+}
+static unsigned nsk_gcs_calls;
+static uint64_t nsk_gcs_anc_cy, nsk_gcs_pend_cy, nsk_gcs_reconv_cy,
+		nsk_gcs_val_cy;
+
+static void nsk_gcs_note_call(void)
+{
+
+	if (++nsk_gcs_calls % 200 != 0)
+		return;
+	{
+		extern uint64_t nsk_pend_mod_cy, nsk_pend_spin_cy,
+				nsk_pend_late_cy;
+		char b[240];
+		uint64_t total = nsk_gcs_anc_cy + nsk_gcs_pend_cy +
+				nsk_gcs_reconv_cy + nsk_gcs_val_cy;
+
+		if (total == 0)
+			total = 1;
+		snprintf(b, sizeof(b),
+			 "GCSPROF calls=%u Mcy: anc=%llu pend=%llu "
+			 "(mod=%llu spin=%llu late=%llu) "
+			 "reconv=%llu val=%llu (%%: %llu/%llu/%llu/%llu)\n",
+			 nsk_gcs_calls,
+			 (unsigned long long) (nsk_gcs_anc_cy >> 20),
+			 (unsigned long long) (nsk_gcs_pend_cy >> 20),
+			 (unsigned long long) (nsk_pend_mod_cy >> 20),
+			 (unsigned long long) (nsk_pend_spin_cy >> 20),
+			 (unsigned long long) (nsk_pend_late_cy >> 20),
+			 (unsigned long long) (nsk_gcs_reconv_cy >> 20),
+			 (unsigned long long) (nsk_gcs_val_cy >> 20),
+			 (unsigned long long) (nsk_gcs_anc_cy * 100 / total),
+			 (unsigned long long) (nsk_gcs_pend_cy * 100 / total),
+			 (unsigned long long) (nsk_gcs_reconv_cy * 100 / total),
+			 (unsigned long long) (nsk_gcs_val_cy * 100 / total));
+		nsk_log(b);
+	}
+}
+
+static void kos_computed_flush(struct dom_node *node)
+{
+	dom_document *doc = NULL;
+	html_content *htmlc = NULL;
+
+	if (node == NULL)
+		return;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL)
+		return;
+
+	if (dom_node_get_user_data((dom_node *)doc,
+			corestring_dom___ns_key_html_content_data,
+			&htmlc) == DOM_NO_ERR && htmlc != NULL) {
+		/* Ancestors first, outermost inward. A document inside an
+		 * IFRAME is sized by its parent's box tree, so a script that
+		 * resizes the frame and then reads a computed style inside it
+		 * is waiting on the PARENT's pending re-box: flushing only
+		 * this content answers from the frame's previous size, and
+		 * every @media query in it is a tick behind. Acid3 test 46
+		 * does exactly that. Depth-bounded -- a cycle here would hang
+		 * the browser, and no legitimate nesting is this deep. */
+		struct browser_window *bw = htmlc->bw;
+		struct browser_window *chain[16];
+		int depth = 0;
+		uint64_t t0 = nsk_gcs_tsc(), t1;
+
+		while (bw != NULL && depth < 16) {
+			chain[depth++] = bw;
+			bw = browser_window_get_parent(bw);
+		}
+
+		while (depth-- > 0) {
+			struct hlcache_handle *h =
+				browser_window_get_content(chain[depth]);
+			html_content *anc;
+
+			if (h == NULL ||
+			    content_get_type(h) != CONTENT_HTML) {
+				continue;
+			}
+
+			anc = (html_content *) hlcache_handle_get_content(h);
+			if (anc == NULL || anc == htmlc) {
+				continue;
+			}
+
+			html_css_flush_pending_styles(anc);
+			html_kos_flush_reconvert_style(anc);
+		}
+		t1 = nsk_gcs_tsc();
+		nsk_gcs_anc_cy += t1 - t0;
+		t0 = t1;
+
+		/* Scripted <style> edits first: the sheet pipeline is
+		 * asynchronous and the cascade below must select against
+		 * the edited rules, not last tick's. */
+		html_css_flush_pending_styles(htmlc);
+		t1 = nsk_gcs_tsc();
+		nsk_gcs_pend_cy += t1 - t0;
+		t0 = t1;
+		html_kos_flush_reconvert_style(htmlc);
+		nsk_gcs_reconv_cy += nsk_gcs_tsc() - t0;
+	}
+
+	dom_node_unref(doc);
+}
+
+/* Read a custom property (`--name`) off an element's computed style.
+ *
+ * Custom properties are why getComputedStyle matters to a modern bundle: a
+ * design system publishes its colours as `--color-*` on :root and the UI code
+ * reads them back through here. They are reachable through no generated
+ * accessor -- they have no grammar -- so this goes to the libcss API added
+ * for it.
+ *
+ * The element must have a computed style, which means it must have been laid
+ * out: a node that was never boxed (display:none, or a document that has not
+ * reflowed yet) has nothing to report. */
+static char *kos_computed_custom_get(struct dom_node *node, const char *name)
+{
+	const css_computed_style *style;
+	lwc_string *iname = NULL;
+	char *value = NULL;
+
+	style = html_computed_style_for_node(node);
+	{
+		const css_computed_style *fresh =
+			html_computed_style_fresh_for_node(node);
+
+		if (fresh != NULL)
+			style = fresh;
+	}
+	if (style == NULL)
+		return NULL;
+
+	if (lwc_intern_string(name, strlen(name), &iname) != lwc_error_ok)
+		return NULL;
+
+	if (css_computed_custom_property(style, iname, &value) != CSS_OK)
+		value = NULL;
+
+	/* TEMPORARY (parse-time cascade survey). */
+	html_note_parse_time_var(node, value == NULL || value[0] == 0);
+
+	lwc_string_unref(iname);
+
+	return value;
+}
+
+/**
+ * Fetch the text of the declaration block.
+ *
+ * The two back ends differ only in where the characters live: an element's
+ * style="" attribute, or the braces of one rule in a <style> element's text.
+ * Everything above this line parses; everything below stores; nothing in
+ * between needs to know which it is.
+ *
+ * \param node  The element (inline) or <style> element (rule)
+ * \param rule  Rule index, or -1 for the inline style attribute
+ * \param pos   Updated with the first byte of the block
+ * \param end   Updated with one past its last byte
+ * \return the string holding the text, to unref, or NULL
+ */
+static dom_string *kos_decl_text(struct dom_node *node, int rule,
+				 const char **pos, const char **end)
+{
+	dom_string *s = NULL;
+
+	*pos = *end = NULL;
+
+	if (node == NULL)
+		return NULL;
+
+	if (rule < 0) {
+		if (dom_element_get_attribute((struct dom_element *)node,
+				corestring_dom_style, &s) != DOM_NO_ERR ||
+		    s == NULL)
+			return NULL;
+
+		*pos = dom_string_data(s);
+		*end = *pos + dom_string_byte_length(s);
+		return s;
+	}
+
+	{
+		size_t rs = 0, re = 0, off = 0, len;
+
+		if (!kos_css_rule_range(node, (unsigned int)rule, &s,
+					&rs, &re))
+			return NULL;
+
+		len = kos_css_rule_body(dom_string_data(s) + rs, re - rs,
+					&off);
+		*pos = dom_string_data(s) + rs + off;
+		*end = *pos + len;
+		return s;
+	}
+}
+
+/**
+ * Store new text for the declaration block.
+ *
+ * For a rule the surrounding selector and braces are put back, so the write
+ * lands in the sheet as an edit to that one rule; kos_css_rule_set() then
+ * rewrites the <style> element's text, which fires DOMSubtreeModified and
+ * schedules the re-parse.  For an element it is just the attribute, whose
+ * mutation the dynamic-DOM re-box already watches.  Either way the change
+ * repaints without a separate write-back path.
+ *
+ * \param node  The element (inline) or <style> element (rule)
+ * \param rule  Rule index, or -1 for the inline style attribute
+ * \param s     Declaration text
+ * \param len   Length of \a s
+ */
+static void kos_decl_store(struct dom_node *node, int rule,
+			   const char *s, size_t len)
+{
+	dom_string *ns = NULL;
+
+	if (node == NULL)
+		return;
+
+	if (rule < 0) {
+		if (dom_string_create((const uint8_t *)s, len, &ns) ==
+				DOM_NO_ERR) {
+			dom_element_set_attribute((struct dom_element *)node,
+					corestring_dom_style, ns);
+			dom_string_unref(ns);
+		}
+		return;
+	}
+
+	{
+		dom_string *txt = NULL;
+		size_t rs = 0, re = 0;
+		char *buf;
+
+		if (!kos_css_rule_range(node, (unsigned int)rule, &txt,
+					&rs, &re))
+			return;
+
+		{
+			const char *r = dom_string_data(txt) + rs;
+			size_t plen = kos_css_rule_prelude(r, re - rs);
+
+			buf = malloc(plen + len + 4);
+			if (buf != NULL) {
+				size_t used = plen;
+
+				memcpy(buf, r, plen);
+				buf[used++] = '{';
+				memcpy(buf + used, s, len);
+				used += len;
+				buf[used++] = '}';
+
+				dom_string_unref(txt);
+				kos_css_rule_set(node, (unsigned int)rule,
+						 buf, used);
+				free(buf);
+				return;
+			}
+		}
+
+		dom_string_unref(txt);
+	}
+}
+
+/**
+ * Is the whole value a number written without its leading zero?
+ *
+ * CSSOM hands back a *serialized* value, not the author's text, and a CSS
+ * number serializes with the integer part present: `opacity: .55` reads back
+ * as "0.55". jQuery's opacity feature test is literally
+ * `/^0.55$/.test(a.style.opacity)` on an element built from
+ * `style='...opacity:.55;'`, so answering ".55" tells every jQuery page that
+ * this engine has no opacity and sends it down the IE `filter:` path --
+ * where it calls `style.removeAttribute()` and, on fancybox, throws before
+ * the gallery ever binds its keyboard handlers.
+ *
+ * Only a value that is *entirely* such a number is rewritten. Anything
+ * longer is left alone: a general serializer belongs to libcss, and touching
+ * the text here would reach into `url(./x.png)` and quoted strings.
+ */
+static bool kos_value_bare_fraction(const char *v, size_t len)
+{
+	size_t i = 0;
+
+	if (i < len && (v[i] == '+' || v[i] == '-'))
+		i++;
+	if (i >= len || v[i] != '.')
+		return false;
+	i++;
+	if (i >= len)
+		return false;
+	for (; i < len; i++) {
+		if (!isdigit((unsigned char)v[i]))
+			return false;
+	}
+
+	return true;
+}
+
+/* Serialise every url() in a value the CSSOM way: `url(` + the address as
+ * a string + `)`, so `url(a.png)` reads back as `url("a.png")` (CSSOM
+ * section 6.7.2, "serialize a URL"), which is what every other browser
+ * answers. An address already quoted is left alone; a `"` or `\` inside
+ * a bare one is escaped. The rewrite happens in place and is dropped
+ * whole if it would not fit. */
+static void kos_css_quote_urls(char *val, size_t outlen)
+{
+	char tmp[1024];
+	size_t i = 0, o = 0, len = strlen(val);
+	bool changed = false;
+
+	if (len + 1 > sizeof(tmp))
+		return;
+
+	while (i < len) {
+		const char *a;
+		size_t as, ae, k;
+
+		if (val[i] == '"' || val[i] == '\'') {
+			/* a string: copy it through, escapes and all */
+			char q = val[i];
+
+			tmp[o++] = val[i++];
+			while (i < len && val[i] != q) {
+				if (val[i] == '\\' && i + 1 < len)
+					tmp[o++] = val[i++];
+				tmp[o++] = val[i++];
+			}
+			if (i < len)
+				tmp[o++] = val[i++];
+			continue;
+		}
+		if (strncasecmp(val + i, "url(", 4) != 0 ||
+		    (i > 0 && (isalnum((unsigned char) val[i - 1]) ||
+			       val[i - 1] == '-' || val[i - 1] == '_'))) {
+			tmp[o++] = val[i++];
+			continue;
+		}
+
+		/* url( ws* <address> ws* ) */
+		as = i + 4;
+		while (as < len && isspace((unsigned char) val[as]))
+			as++;
+		if (as < len && (val[as] == '"' || val[as] == '\'')) {
+			memcpy(tmp + o, val + i, as - i);
+			o += as - i;
+			i = as;
+			continue;
+		}
+		ae = as;
+		while (ae < len && val[ae] != ')')
+			ae++;
+		if (ae >= len) {
+			tmp[o++] = val[i++];
+			continue;
+		}
+		a = val + as;
+		k = ae - as;
+		while (k > 0 && isspace((unsigned char) a[k - 1]))
+			k--;
+
+		if (o + 6 + 2 * k + 1 > sizeof(tmp))
+			return;
+		memcpy(tmp + o, "url(\"", 5);
+		o += 5;
+		while (k-- > 0) {
+			if (*a == '"' || *a == '\\')
+				tmp[o++] = '\\';
+			tmp[o++] = *a++;
+		}
+		tmp[o++] = '"';
+		tmp[o++] = ')';
+		i = ae + 1;
+		changed = true;
+	}
+	tmp[o] = '\0';
+
+	if (changed && o + 1 <= outlen)
+		memcpy(val, tmp, o + 1);
+}
+
+/* Fetch the current value of one property from the declaration block into
+ * out (empty string when absent). */
+static void kos_inline_style_get(struct dom_node *node, int rule,
+				 const char *name, char *out, size_t outlen)
+{
+	dom_string *attr = NULL;
+	struct kos_decl decl;
+	const char *pos, *end;
+	size_t nlen = strlen(name);
+
+	out[0] = '\0';
+
+	attr = kos_decl_text(node, rule, &pos, &end);
+	if (attr == NULL)
+		return;
+
+	while (kos_decl_next(&pos, end, &decl)) {
+		if (!kos_decl_is(&decl, name, nlen))
+			continue;
+		if (kos_value_bare_fraction(decl.value, decl.valuelen) &&
+		    decl.valuelen + 1 < outlen) {
+			size_t pre = (decl.value[0] == '+' ||
+				      decl.value[0] == '-') ? 1 : 0;
+
+			memcpy(out, decl.value, pre);
+			out[pre] = '0';
+			memcpy(out + pre + 1, decl.value + pre,
+			       decl.valuelen - pre);
+			out[decl.valuelen + 1] = '\0';
+		} else if (decl.valuelen < outlen) {
+			memcpy(out, decl.value, decl.valuelen);
+			out[decl.valuelen] = '\0';
+		}
+		break;
+	}
+
+	dom_string_unref(attr);
+}
+
+/* The same, into a buffer sized for the value that is actually there.
+ *
+ * A declaration longer than the caller's fixed buffer used to come back as
+ * the EMPTY STRING -- and an empty value means "remove this declaration",
+ * so the universal `prev = el.style.x; el.style.x = 'none'; ...;
+ * el.style.x = prev;` idiom silently deleted every long value: a data: URL
+ * background, a multi-stop gradient, a multi-shadow box-shadow.
+ *
+ * \param cap_out  receives the buffer's capacity, which carries headroom
+ *                 for kos_css_quote_urls() to expand in place
+ * \return malloc'd NUL-terminated value ("" when absent), or NULL on OOM
+ */
+static char *kos_inline_style_dup(struct dom_node *node, int rule,
+				  const char *name, size_t *cap_out)
+{
+	dom_string *attr = NULL;
+	struct kos_decl decl;
+	const char *pos, *end;
+	size_t nlen = strlen(name);
+	char *out;
+	size_t cap = 64;
+
+	attr = kos_decl_text(node, rule, &pos, &end);
+	if (attr != NULL) {
+		while (kos_decl_next(&pos, end, &decl)) {
+			if (!kos_decl_is(&decl, name, nlen))
+				continue;
+			/* Room for the bare-fraction '0' insertion and for
+			 * the URL quoting the caller may do in place. */
+			cap = decl.valuelen * 2 + 64;
+			break;
+		}
+		dom_string_unref(attr);
+	}
+
+	out = malloc(cap);
+	if (out == NULL)
+		return NULL;
+
+	kos_inline_style_get(node, rule, name, out, cap);
+	if (cap_out != NULL)
+		*cap_out = cap;
+
+	return out;
+}
+
+/**
+ * Number of declarations in the element's inline style attribute
+ *
+ * This is CSSStyleDeclaration.length, and feature detection leans on it
+ * harder than anything else in CSSOM: the standard way to ask whether an
+ * engine accepts a value is to assign it and see whether a declaration
+ * appeared.
+ */
+static uint32_t kos_inline_style_count(struct dom_node *node, int rule)
+{
+	dom_string *attr = NULL;
+	struct kos_decl decl;
+	const char *pos, *end;
+	uint32_t count = 0;
+
+	attr = kos_decl_text(node, rule, &pos, &end);
+	if (attr == NULL)
+		return 0;
+
+	while (kos_decl_next(&pos, end, &decl))
+		count++;
+
+	dom_string_unref(attr);
+
+	return count;
+}
+
+/** Name of the index'th declaration, empty when there is no such thing. */
+static void kos_inline_style_item(struct dom_node *node, int rule,
+				  uint32_t index, char *out, size_t outlen)
+{
+	dom_string *attr = NULL;
+	struct kos_decl decl;
+	const char *pos, *end;
+	uint32_t i = 0;
+
+	out[0] = '\0';
+
+	attr = kos_decl_text(node, rule, &pos, &end);
+	if (attr == NULL)
+		return;
+
+	while (kos_decl_next(&pos, end, &decl)) {
+		if (i++ != index)
+			continue;
+		if (decl.namelen < outlen) {
+			memcpy(out, decl.name, decl.namelen);
+			out[decl.namelen] = '\0';
+		}
+		break;
+	}
+
+	dom_string_unref(attr);
+}
+
+/* Replace/add one property in the declaration block. An empty value removes
+ * the property. */
+static void kos_inline_style_set(struct dom_node *node, int rule,
+				 const char *name, const char *value)
+{
+	dom_string *attr = NULL;
+	char *buf;
+	size_t buflen, used = 0;
+	const char *s = "", *end = "";
+	size_t nlen = strlen(name);
+
+	if (node == NULL)
+		return;
+
+	attr = kos_decl_text(node, rule, &s, &end);
+	if (attr == NULL) {
+		s = end = "";
+	}
+
+	/* Each surviving declaration is re-emitted as `name: value;`, which
+	 * can be longer than the text it came from -- a minified `a:b` gains
+	 * the space and the separator. Nothing can more than double, so twice
+	 * the input plus the incoming declaration is a bound, not a guess. */
+	buflen = 2 * (size_t) (end - s) + nlen + strlen(value) + 8;
+	buf = malloc(buflen);
+	if (buf == NULL) {
+		if (attr != NULL)
+			dom_string_unref(attr);
+		return;
+	}
+
+	/* copy existing declarations except `name` */
+	{
+		struct kos_decl decl;
+
+		while (kos_decl_next(&s, end, &decl)) {
+			if (kos_decl_is(&decl, name, nlen))
+				continue;
+
+			memcpy(buf + used, decl.name, decl.namelen);
+			used += decl.namelen;
+			buf[used++] = ':';
+			buf[used++] = ' ';
+			memcpy(buf + used, decl.value, decl.valuelen);
+			used += decl.valuelen;
+			buf[used++] = ';';
+		}
+	}
+	if (value[0] != '\0') {
+		used += sprintf(buf + used, "%s: %s", name, value);
+	} else if (used > 0 && buf[used - 1] == ';') {
+		used--; /* drop trailing ';' */
+	}
+
+	if (attr != NULL)
+		dom_string_unref(attr);
+
+	kos_decl_store(node, rule, buf, used);
+	free(buf);
+}
+
+/* Common bodies for the named-property accessors.
+ *
+ * `computed` picks the source: getComputedStyle() answers from the cascade
+ * (and, for geometry, from the laid-out box), element.style only ever from
+ * the inline attribute. A computed property this port has no text mapping
+ * for falls back to the inline value -- not right, but a value the author
+ * wrote rather than one invented here. */
+static JSValue kos_style_named_get_src(JSContext *ctx,
+					 struct dom_node *node, int rule,
+					 const char *name, bool computed)
+{
+	char val[256];
+
+	if (computed)
+		kos_computed_flush(node);
+
+	if (computed &&
+	    html_computed_style_text(node, name, val, sizeof(val))) {
+		return JS_NewString(ctx, val);
+	}
+
+	{
+		/* Heap, so a value longer than val[] is returned rather than
+		 * read back as absent -- see kos_inline_style_dup(). */
+		char *big = kos_inline_style_dup(node, rule, name, NULL);
+		const char *initial;
+
+		/* A published property the cascade knows nothing about
+		 * (fxprops.c): the author's own declaration if there is one,
+		 * and otherwise the initial value -- which is the honest
+		 * computed value for a property nothing here acts on. "" is
+		 * not a computed value any browser reports. */
+		if (computed && (big == NULL || big[0] == '\0') &&
+		    (initial = nscss_fx_property_initial(name)) != NULL) {
+			free(big);
+			return JS_NewString(ctx, initial);
+		}
+
+		{
+			JSValue r = JS_NewString(ctx, big != NULL ? big : "");
+
+			free(big);
+			return r;
+		}
+	}
+}
+
+/**
+ * CSS Syntax EOF recovery for one declaration value: close open parens.
+ *
+ * A value that ends with functions still open is *valid* CSS -- the spec
+ * closes every open construct at EOF -- and when a single declaration is
+ * assigned through CSSOM, that EOF is the end of the value. Chrome both
+ * accepts such a value and re-serializes it with the parens restored.
+ * Sourcepoint's consent renderer depends on exactly that: its own source
+ * builds `calc(100% - 0px` with no closing paren (the `)` in the bundle
+ * closes a JS grouping, not the string).
+ *
+ * This storage keeps the author's text in the attribute, so the closers
+ * must be materialized at write time: stored raw, the unmatched '(' would
+ * swallow every declaration after it when libcss parses the attribute as a
+ * list -- which is how weather.com's cookie modal lost the row's
+ * justify-content/align-items and centered its heading out of the visible
+ * scroll area.
+ *
+ * Parens inside strings do not count. An unterminated string means the
+ * value is beyond this repair: it is left alone.
+ *
+ * \return a malloc'd repaired copy, or NULL when no repair is needed
+ */
+static char *kos_value_close_eof(const char *v)
+{
+	size_t len = strlen(v), i;
+	int depth = 0;
+	char quote = 0;
+	char *out;
+
+	for (i = 0; i < len; i++) {
+		char c = v[i];
+
+		if (quote != 0) {
+			if (c == '\\' && i + 1 < len)
+				i++;
+			else if (c == quote)
+				quote = 0;
+		} else if (c == '"' || c == '\'') {
+			quote = c;
+		} else if (c == '(') {
+			depth++;
+		} else if (c == ')') {
+			if (depth > 0)
+				depth--;
+		}
+	}
+
+	if (depth <= 0 || quote != 0)
+		return NULL;
+
+	out = malloc(len + (size_t) depth + 1);
+	if (out == NULL)
+		return NULL;
+	memcpy(out, v, len);
+	for (i = 0; i < (size_t) depth; i++)
+		out[len + i] = ')';
+	out[len + (size_t) depth] = '\0';
+
+	return out;
+}
+
+/**
+ * Write one property to the inline style, if the parser will have it
+ *
+ * The gate is what makes `element.style` usable as a feature test, which is
+ * how every library on the web asks what this engine can do: assign, read
+ * back, and believe the answer. Letting an unparseable value through would
+ * make the answer yes to everything.
+ *
+ * An empty value removes the declaration, per CSSOM.
+ */
+/**
+ * Is this declaration block the descriptor block of an @font-face rule?
+ *
+ * A CSSFontFaceRule's `style` is this same object over the rule's text, but
+ * what it holds are descriptors, not properties: `src`, `unicode-range`,
+ * `font-display` are meaningless to css_supports() and would read as
+ * unknown. Their grammar lives in libcss's @font-face parser, so a block
+ * that belongs to one routes its validation there.
+ */
+static bool kos_decl_is_font_face(struct dom_node *node, int rule)
+{
+	dom_string *txt = NULL;
+	size_t rs = 0, re = 0;
+	bool result = false;
+
+	if (rule < 0 || node == NULL)
+		return false;
+
+	if (kos_css_rule_range(node, (unsigned int) rule, &txt, &rs, &re)) {
+		result = kos_css_rule_type(dom_string_data(txt) + rs,
+					   re - rs) == 5;
+		dom_string_unref(txt);
+	}
+
+	return result;
+}
+
+static bool kos_font_face_descriptor_valid(const char *name, const char *value)
+{
+	bool result = false;
+
+	if (css_font_face_descriptor_supported(name, strlen(name), value,
+			strlen(value), &result) != CSS_OK)
+		return false;
+
+	return result;
+}
+
+static void kos_style_set_checked(struct dom_node *node, int rule,
+				  const char *name, const char *value)
+{
+	char *fixed;
+
+	if (value == NULL || value[0] == '\0') {
+		kos_inline_style_set(node, rule, name, "");
+		return;
+	}
+
+	fixed = kos_value_close_eof(value);
+	if (fixed != NULL)
+		value = fixed;
+
+	if (kos_decl_is_font_face(node, rule) ?
+			kos_font_face_descriptor_valid(name, value) :
+			kos_style_valid(name, value))
+		kos_inline_style_set(node, rule, name, value);
+
+	free(fixed);
+}
+
+static JSValue kos_style_named_set(JSContext *ctx, JSValueConst v,
+				   struct dom_node *node, int rule,
+				   const char *name)
+{
+	NSQ_CSTR(value) = nsq_cstr(ctx, v);
+
+	if (value.s == NULL)
+		return JS_EXCEPTION;
+	kos_style_set_checked(node, rule, name, value.s);
+	return JS_UNDEFINED;
+}
+
+/**
+ * Publish the parser's property list on the prototype
+ *
+ * The IDL cannot carry these: there are two hundred of them, they change
+ * whenever a property is implemented, and each needs two spellings. So the
+ * list is handed to polyfill.js, which defines the accessors from it and
+ * removes this property afterwards -- nothing runs in between, so no script
+ * can observe it.
+ *
+ */
+/* ---- priority, and the rule this declaration belongs to -----------------
+ *
+ * `!important` is part of the value text here rather than a separate field,
+ * because that is how it is stored -- in the attribute, or in the rule's
+ * block.  These three all work on that suffix.
+ */
+
+/** Length of the value with any `!important` suffix removed. */
+static size_t kos_decl_unimportant(const char *v, size_t len)
+{
+	size_t n = len;
+
+	while (n > 0 && isspace((unsigned char)v[n - 1]))
+		n--;
+	if (n >= 9 && strncasecmp(v + n - 9, "important", 9) == 0) {
+		n -= 9;
+		while (n > 0 && isspace((unsigned char)v[n - 1]))
+			n--;
+		if (n > 0 && v[n - 1] == '!') {
+			n--;
+			while (n > 0 && isspace((unsigned char)v[n - 1]))
+				n--;
+			return n;
+		}
+	}
+
+	return len;
+}
+
+static void kos_style_publish_properties(JSContext *ctx, JSValueConst proto)
+{
+	uint32_t count = nscss_fx_property_count();
+	uint32_t i, n = 0;
+
+	/* The names, not our parser's list.
+	 *
+	 * CSSOM gives every supported property a member of the declaration, so
+	 * this list is what a script sees when it asks what the engine knows --
+	 * including the ones whose only purpose is to tell browsers apart. It
+	 * is therefore the list of the browser whose user agent we send, not
+	 * the list of what libcss happens to parse: see fxprops.c, which holds
+	 * Firefox 128's and says which of them the cascade answers for.
+	 *
+	 * The two lists overlap in the bulk of the properties. Ours carried 34
+	 * names Firefox does not have (the CSS 2.1 aural set, `orphans`,
+	 * `widows`, a handful of Chrome-only spellings) and was missing 164 it
+	 * does, most of them the -moz-/-webkit- aliases. The missing ones were
+	 * measurable: youtube.com's integrity check read `WebkitTransitionDuration`
+	 * and `shape-margin` off a declaration and got `undefined` (2026-09-20).
+	 */
+	JSValue arr = JS_NewArray(ctx);
+
+	if (JS_IsException(arr)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return;
+	}
+	for (i = 0; i < count; i++) {
+		const char *name = nscss_fx_property_name(i);
+
+		if (name == NULL)
+			continue;
+
+		JS_SetPropertyUint32(ctx, arr, n++, JS_NewString(ctx, name));
+	}
+
+	JS_SetPropertyStr(ctx, proto, "__propertyNames", arr);
+}
+
+/* ---- the IE trio ------------------------------------------------------
+ *
+ * getAttribute/setAttribute/removeAttribute on a style declaration are the
+ * pre-CSSOM spellings of getPropertyValue/setProperty/removeProperty, and
+ * they name the property the way JS does: `backgroundColor`, not
+ * `background-color`. Everything below them is the same code path; only the
+ * spelling of the name differs, so it is converted once here.
+ */
+static void kos_style_decamel(const char *js, char *out, size_t outlen)
+{
+	size_t o = 0;
+
+	for (; *js != '\0' && o + 2 < outlen; js++) {
+		if (isupper((unsigned char)*js)) {
+			out[o++] = '-';
+			out[o++] = (char)tolower((unsigned char)*js);
+		} else {
+			out[o++] = *js;
+		}
+	}
+
+	out[o] = '\0';
+}
+
+/* The IE trio's JS-spelled name argument, decamelised into out. */
+static int kos_style_decamel_arg(JSContext *ctx, JSValueConst v, char *out,
+				 size_t outlen)
+{
+	NSQ_CSTR(js) = nsq_cstr(ctx, v);
+
+	if (js.s == NULL)
+		return -1;
+	kos_style_decamel(js.s, out, outlen);
+	return 0;
+}
+%}
+
+prototype CSSStyleDeclaration()
+%{
+	kos_style_publish_properties(ctx, proto);
+%}
+
+init CSSStyleDeclaration(struct dom_node *node, int rule)
+%{
+	priv->node = node;
+	priv->rule = rule;
+	if (node != NULL)
+		dom_node_ref(node);
+%}
+
+fini CSSStyleDeclaration()
+%{
+	if (priv->node != NULL)
+		dom_node_unref(priv->node);
+%}
+
+method CSSStyleDeclaration::setProperty()
+%{
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	const char *name = name_c.s;
+	NSQ_CSTR(value_c) = nsq_cstr(ctx, argv[1]);
+	const char *value = value_c.s;
+
+	if (name == NULL)
+		return JS_EXCEPTION;
+	if (value == NULL)
+		return JS_EXCEPTION;
+
+	/* A computed declaration is read-only: CSSOM says modifying one
+	 * throws, and a script that tries is confused about which object it
+	 * is holding rather than asking for the cascade to be rewritten. */
+	if (priv->computed)
+		return JS_UNDEFINED;
+
+	/* [LegacyNullToEmptyString]: null removes the property */
+	if (JS_IsNull(argv[1]))
+		value = "";
+	kos_style_set_checked(priv->node, priv->rule, name, value);
+	return JS_UNDEFINED;
+%}
+
+getter CSSStyleDeclaration::length()
+%{
+	return JS_NewUint32(ctx, kos_inline_style_count(priv->node, priv->rule));
+%}
+
+method CSSStyleDeclaration::item()
+%{
+	char name[128];
+	uint32_t index;
+
+	if (JS_ToUint32(ctx, &index, argv[0]) < 0)
+		return JS_EXCEPTION;
+	kos_inline_style_item(priv->node, priv->rule, index, name, sizeof(name));
+	return JS_NewString(ctx, name);
+%}
+
+method CSSStyleDeclaration::getPropertyValue()
+%{
+	char val[256];
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	const char *name = name_c.s;
+
+	if (name == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->computed) {
+		uint64_t v0;
+
+		kos_computed_flush(priv->node);
+		nsk_gcs_note_call();
+		v0 = nsk_gcs_tsc();
+
+		/* Custom properties are answered from the cascade, which is
+		 * the whole reason this path exists. */
+		if (name[0] == '-' && name[1] == '-') {
+			char *custom = kos_computed_custom_get(priv->node, name);
+
+			JSValue r = JS_NewString(ctx,
+					(custom != NULL) ? custom : "");
+
+			free(custom);
+			nsk_gcs_val_cy += nsk_gcs_tsc() - v0;
+			return r;
+		}
+
+		if (html_computed_style_text(priv->node, name, val,
+					     sizeof(val))) {
+			nsk_gcs_val_cy += nsk_gcs_tsc() - v0;
+			return JS_NewString(ctx, val);
+		}
+		nsk_gcs_val_cy += nsk_gcs_tsc() - v0;
+		/* Not covered by the computed-to-text mapping: fall through
+		 * to the inline declaration rather than answer with a made-up
+		 * value. */
+	}
+
+	{
+		/* Heap: a declaration longer than val[] used to read back as
+		 * the empty string, and an empty value REMOVES the property
+		 * -- so save/restore silently deleted every data: URL,
+		 * gradient and long shadow. */
+		size_t cap = 0;
+		char *big = kos_inline_style_dup(priv->node, priv->rule,
+						 name, &cap);
+
+		if (big == NULL) {
+			return JS_NewString(ctx, "");
+		}
+		kos_css_quote_urls(big, cap);
+
+		/* An @font-face block reports only the descriptors its
+		 * parser takes: an unknown descriptor, or an invalid value
+		 * the author wrote, is not part of the rule (CSSOM: the
+		 * declaration block holds the parsed descriptors, not the
+		 * text). */
+		if (big[0] != '\0' &&
+		    kos_decl_is_font_face(priv->node, priv->rule) &&
+		    kos_font_face_descriptor_valid(name, big) == false)
+			big[0] = '\0';
+
+		/* Same last resort as kos_style_named_get_src(): a computed
+		 * read of a property the cascade does not carry answers the
+		 * initial value rather than "". */
+		if (priv->computed && big[0] == '\0') {
+			const char *initial = nscss_fx_property_initial(name);
+
+			if (initial != NULL) {
+				free(big);
+				return JS_NewString(ctx, initial);
+			}
+		}
+
+		{
+			JSValue r = JS_NewString(ctx, big);
+
+			free(big);
+			return r;
+		}
+	}
+%}
+
+method CSSStyleDeclaration::removeProperty()
+%{
+	char val[256];
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	const char *name = name_c.s;
+	if (name == NULL)
+		return JS_EXCEPTION;
+
+	kos_inline_style_get(priv->node, priv->rule, name, val, sizeof(val));
+	kos_inline_style_set(priv->node, priv->rule, name, "");
+	return JS_NewString(ctx, val);
+%}
+
+method CSSStyleDeclaration::getAttribute()
+%{
+	char name[128];
+	char val[256];
+
+	if (kos_style_decamel_arg(ctx, argv[0], name, sizeof(name)) < 0)
+		return JS_EXCEPTION;
+	kos_inline_style_get(priv->node, priv->rule, name, val, sizeof(val));
+	return JS_NewString(ctx, val);
+%}
+
+method CSSStyleDeclaration::setAttribute()
+%{
+	char name[128];
+	NSQ_CSTR(value_c) = nsq_cstr(ctx, argv[1]);
+	const char *value = value_c.s;
+
+	if (value == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->computed)
+		return JS_UNDEFINED;
+
+	if (kos_style_decamel_arg(ctx, argv[0], name, sizeof(name)) < 0)
+		return JS_EXCEPTION;
+	kos_style_set_checked(priv->node, priv->rule, name, value);
+	return JS_UNDEFINED;
+%}
+
+/* IE returns whether a declaration was actually there to remove. */
+method CSSStyleDeclaration::removeAttribute()
+%{
+	char name[128];
+	char val[256];
+
+	if (priv->computed) {
+		return JS_NewBool(ctx, false);
+	}
+
+	if (kos_style_decamel_arg(ctx, argv[0], name, sizeof(name)) < 0)
+		return JS_EXCEPTION;
+	kos_inline_style_get(priv->node, priv->rule, name, val, sizeof(val));
+	kos_inline_style_set(priv->node, priv->rule, name, "");
+	return JS_NewBool(ctx, val[0] != '\0');
+%}
+
+
+
+
+
+
+
+
+
+/* Remaining named properties. camelCase JS name -> kebab-case CSS name;
+ * all of them read and write the element inline style attribute through the
+ * same two helpers above. Sites routinely undo a stylesheet clip with
+ * el.style.overflow / el.style.paddingRight, which silently did nothing while
+ * only a handful of properties were exposed here.
+ */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/* cssFloat is the JS spelling of `float`, which is a C keyword and so has
+ * no generated named accessor of its own. */
+getter CSSStyleDeclaration::cssFloat()
+%{
+	return kos_style_named_get_src(ctx, priv->node, priv->rule, "float",
+				       priv->computed);
+%}
+setter CSSStyleDeclaration::cssFloat()
+%{
+	if (priv->computed)
+		return JS_UNDEFINED;
+	return kos_style_named_set(ctx, val, priv->node, priv->rule, "float");
+%}
+
+
+
+
+
+
+
+
+
+
+
+
+getter CSSStyleDeclaration::cssText()
+%{
+	dom_string *attr = NULL;
+	const char *pos, *end;
+	JSValue r;
+
+	attr = kos_decl_text(priv->node, priv->rule, &pos, &end);
+	if (attr == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	r = JS_NewStringLen(ctx, pos, (size_t)(end - pos));
+	dom_string_unref(attr);
+	return r;
+%}
+
+setter CSSStyleDeclaration::cssText()
+%{
+	struct kos_decl decl;
+	NSQ_CSTR(text) = nsq_cstr(ctx, val);
+	const char *s = text.s;
+	size_t slen = text.len;
+	const char *pos = s, *end = s + slen;
+	char *buf;
+	size_t used = 0;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+	if (strstr(s, "margin-top:-1px") != NULL)
+		NSLOG(netsurf, WARNING, "STYLESPY cssText set node=%p computed=%d",
+		      priv->node, (int)priv->computed);
+
+	if (priv->node == NULL || priv->computed)
+		return JS_UNDEFINED;
+
+	/* Assigning a whole block is parsed a declaration at a time, and one
+	 * the engine cannot take is dropped on its own rather than costing
+	 * the block. That is what CSS does everywhere else, and it is what
+	 * Supports.value() is reading when it counts what survived: a block
+	 * kept verbatim would report every value as accepted.
+	 *
+	 * Same bound as kos_inline_style_set: re-emitting `name: value;` can
+	 * grow a minified declaration, but never past double. */
+	buf = malloc(2 * slen + 8);
+	if (buf == NULL)
+		return JS_UNDEFINED;
+
+	while (kos_decl_next(&pos, end, &decl)) {
+		char name[128];
+		char *value, *fixed, *grown;
+
+		if (decl.namelen >= sizeof(name))
+			continue;
+		memcpy(name, decl.name, decl.namelen);
+		name[decl.namelen] = '\0';
+
+		value = malloc(decl.valuelen + 1);
+		if (value == NULL)
+			continue;
+		memcpy(value, decl.value, decl.valuelen);
+		value[decl.valuelen] = '\0';
+
+		/* The last declaration of a block may end mid-function; EOF
+		 * closes it (kos_value_close_eof). The repaired copy can be
+		 * longer than the text the buffer was sized from, so the
+		 * buffer grows with it. */
+		fixed = kos_value_close_eof(value);
+		if (fixed != NULL) {
+			size_t need = used + decl.namelen + 2 +
+					strlen(fixed) + 2;
+
+			grown = realloc(buf, need + 2 * slen + 8);
+			if (grown != NULL) {
+				buf = grown;
+				free(value);
+				value = fixed;
+			} else {
+				free(fixed);
+			}
+		}
+
+		if (kos_style_valid(name, value)) {
+			memcpy(buf + used, decl.name, decl.namelen);
+			used += decl.namelen;
+			buf[used++] = ':';
+			buf[used++] = ' ';
+			memcpy(buf + used, value, strlen(value));
+			used += strlen(value);
+			buf[used++] = ';';
+		}
+
+		free(value);
+	}
+
+	if (used > 0 && buf[used - 1] == ';')
+		used--;
+
+	kos_decl_store(priv->node, priv->rule, buf, used);
+
+	free(buf);
+	return JS_UNDEFINED;
+%}
+
+method CSSStyleDeclaration::getPropertyPriority()
+%{
+	char val[256];
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	const char *name = name_c.s;
+	size_t len;
+
+	if (name == NULL)
+		return JS_EXCEPTION;
+
+	kos_inline_style_get(priv->node, priv->rule, name, val, sizeof(val));
+	len = strlen(val);
+
+	return JS_NewString(ctx, (kos_decl_unimportant(val, len) != len) ?
+				"important" : "");
+%}
+
+/* setPropertyValue(name, value) keeps whatever priority is already there;
+ * that is the difference from setProperty(), which replaces the whole
+ * declaration. */
+method CSSStyleDeclaration::setPropertyValue()
+%{
+	char old[256];
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	const char *name = name_c.s;
+	NSQ_CSTR(value_c) = nsq_cstr(ctx, argv[1]);
+	const char *value = value_c.s;
+	size_t len;
+
+	if (name == NULL)
+		return JS_EXCEPTION;
+	if (value == NULL)
+		return JS_EXCEPTION;
+
+	if (priv->computed)
+		return JS_UNDEFINED;
+
+	kos_inline_style_get(priv->node, priv->rule, name, old, sizeof(old));
+	len = strlen(old);
+
+	if (value[0] != '\0' && kos_decl_unimportant(old, len) != len) {
+		char *fixed = kos_value_close_eof(value);
+		char *both;
+
+		if (fixed != NULL)
+			value = fixed;
+
+		both = malloc(strlen(value) + 12);
+		if (both != NULL) {
+			sprintf(both, "%s !important", value);
+			/* The gate is asked about the value alone: the
+			 * @supports grammar css_supports() is built on has no
+			 * place for `!important`, so validating the whole
+			 * string would reject every important declaration. */
+			if (kos_style_valid(name, value))
+				kos_inline_style_set(priv->node, priv->rule,
+						     name, both);
+			free(both);
+			free(fixed);
+			return JS_UNDEFINED;
+		}
+		free(fixed);
+	}
+
+	kos_style_set_checked(priv->node, priv->rule, name, value);
+	return JS_UNDEFINED;
+%}
+
+/* setPropertyPriority(name, priority) is the other half: the value stays and
+ * only the `!important` flag moves.  A property that is not set is left
+ * alone -- CSSOM says so, and inventing an empty declaration to hang a
+ * priority off would show up in length and in item(). */
+method CSSStyleDeclaration::setPropertyPriority()
+%{
+	char val[256];
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	const char *name = name_c.s;
+	NSQ_CSTR(priority_c) = nsq_cstr(ctx, argv[1]);
+	const char *priority = priority_c.s;
+	bool important;
+	size_t len, base;
+
+	if (name == NULL)
+		return JS_EXCEPTION;
+	if (priority == NULL)
+		return JS_EXCEPTION;
+	important = (strcasecmp(priority, "important") == 0);
+
+	if (priv->computed)
+		return JS_UNDEFINED;
+
+	kos_inline_style_get(priv->node, priv->rule, name, val, sizeof(val));
+	len = strlen(val);
+	if (len == 0)
+		return JS_UNDEFINED;
+
+	base = kos_decl_unimportant(val, len);
+	val[base] = '\0';
+
+	if (important) {
+		char *both = malloc(base + 12);
+
+		if (both != NULL) {
+			sprintf(both, "%s !important", val);
+			/* Already in the block, so it has been through the
+			 * gate once; see setPropertyValue(). */
+			kos_inline_style_set(priv->node, priv->rule, name,
+					     both);
+			free(both);
+			return JS_UNDEFINED;
+		}
+	}
+
+	kos_style_set_checked(priv->node, priv->rule, name, val);
+	return JS_UNDEFINED;
+%}
+
+/* The rule a declaration came from -- null for element.style and for a
+ * computed declaration, both of which belong to an element rather than to
+ * any rule. */
+getter CSSStyleDeclaration::parentRule()
+%{
+	if (priv->node == NULL || priv->rule < 0)
+		return JS_NULL;
+	return kos_css_rule_object(ctx, priv->node, (unsigned int)priv->rule);
+%}
+
+/* `_dashed_attribute` is the IDL's placeholder for "properties with dashes
+ * in their names"; the real named accessors come from the parser's property
+ * list via the polyfill.  Nothing can read or write a property literally
+ * called dashed-attribute, so the pair answers emptily rather than
+ * undefined. */
+getter CSSStyleDeclaration::dashed_attribute()
+%{
+	return JS_NewString(ctx, "");
+%}
+
+setter CSSStyleDeclaration::dashed_attribute()
+%{
+	return JS_UNDEFINED;
+%}

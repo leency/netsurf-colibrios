@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<title>Worker on its own thread</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 16em; }
+#tick { font: bold 20px monospace; }
+</style>
+<body>
+<h3>Dedicated Worker on a thread of its own</h3>
+<p>Page ticks while the worker spins: <span id="tick">0</span></p>
+<div id="out">running...</div>
+
+<script>
+/* What a worker thread buys, measured: the worker burns the CPU for three
+ * seconds without once returning to its event loop, and the page counts
+ * its own 100 ms interval meanwhile. On the old same-thread path the page
+ * gets NO ticks in that window -- the worker is running inside it. That is
+ * how Google's reCAPTCHA timed out: its worker's 22 s start-up held the
+ * page, and the frames' 15 s RPC deadlines expired in the queue.
+ *
+ * Also checked: messages both ways (typed arrays survive), the reCAPTCHA
+ * shape of port traffic (a port in, then a fresh port per request for the
+ * answer), and a fetch made from the worker, which goes through the page.
+ */
+var out = document.getElementById('out');
+var tickEl = document.getElementById('tick');
+var lines = [];
+var pass = 0, fail = 0;
+var ticks = 0;
+
+function log(t) {
+  lines.push(t);
+  out.textContent = lines.join('\n');
+  try { console.log('WORKERTHREAD ' + t); } catch (e) { }
+}
+
+function check(name, cond) {
+  if (cond) { pass++; } else { fail++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+var w = new Worker('workerthread.js');
+var spinTicks0 = -1;
+var chan = null;
+
+setInterval(function () { ticks++; tickEl.textContent = ticks; }, 100);
+
+w.onerror = function (e) { check('worker error: ' + e.message, false); };
+
+w.onmessage = function (e) {
+  var d = e.data;
+
+  if (d.t === 'check') {
+    check('worker: ' + d.what, d.ok);
+  } else if (d.t === 'hello') {
+    log('worker runs on: ' + d.where);
+    check('the worker has a thread of its own', d.where === 'own thread');
+    w.postMessage({ cmd: 'bytes', buf: new Uint8Array([1, 2, 3, 250]) });
+  } else if (d.t === 'bytes') {
+    check('bytes crossed both ways', d.sum === 256 &&
+          d.back instanceof Uint8Array && d.back[0] === 250);
+    chan = new MessageChannel();
+    chan.port1.onmessage = function (ev) {
+      if (ev.data && ev.data.ready) {
+        var answer = new MessageChannel();
+
+        answer.port1.onmessage = function (a) {
+          check('answer on a fresh per-request port', a.data.answer === 42);
+          w.postMessage({ cmd: 'fetch', url: 'workerthread.html' });
+        };
+        chan.port1.postMessage({ q: 21 }, [answer.port2]);
+      }
+    };
+    w.postMessage({ cmd: 'port' }, [chan.port2]);
+  } else if (d.t === 'fetched') {
+    check('fetch from the worker (' + (d.err || d.len + ' bytes') + ')',
+          !d.err && d.head === '<!DOCTYPE html>');
+    spinTicks0 = ticks;
+    log('worker spins for 3 s...');
+    w.postMessage({ cmd: 'spin', ms: 3000 });
+  } else if (d.t === 'spun') {
+    var during = ticks - spinTicks0;
+
+    log('worker spun ' + d.ms + ' ms; the page ticked ' + during +
+        ' times meanwhile');
+    check('the page kept running while the worker spun', during >= 5);
+    log('');
+    log('RESULT ' + (fail === 0 ? 'PASS' : 'FAIL') + ' pass=' + pass +
+        ' fail=' + fail);
+    w.terminate();
+  }
+};
+</script>
+</body>

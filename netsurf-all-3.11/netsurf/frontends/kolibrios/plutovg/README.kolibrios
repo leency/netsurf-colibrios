@@ -1,0 +1,50 @@
+plutovg, vendored
+=================
+
+Upstream: https://github.com/sammycage/plutovg
+Commit:   f63f9b59dda96c7d1ca3c76e9b33e5ae4b91fab1 (2026-07-16), version 1.3.3
+Licence:  MIT (see LICENSE)
+
+Used by frontends/kolibrios/framebuffer.c to rasterise vector paths
+(framebuffer_plot_path), replacing a hand-rolled scanline filler that had no
+anti-aliasing and drew strokes as one quad per segment.  Its rasteriser is
+FreeType's `ftgrays` cell algorithm -- integer fixed point, so nothing here
+depends on the port's single-precision libm.
+
+Why the sources sit inside the frontend rather than being another component
+library under netsurf-all-3.11: plutovg ships CMake only, and the whole thing
+is eleven .c files with no dependencies.  Adding them to S_FRONTEND is less
+machinery than teaching the NetSurf buildsystem about it, and it inherits the
+frontend's CFLAGS, which matters -- see below.
+
+Local changes
+-------------
+
+None.  The sources are upstream byte for byte; keep it that way.
+
+Three portability hazards are handled by build flags rather than by editing the
+sources, which is worth knowing before anyone "tidies" them:
+
+* -DPLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD compiles out plutovg-font.c's
+  font-file loader (mmap / CreateFileMapping) and its fontconfig-style
+  directory scan (dirent) -- none of which ColibriOS has.  Upstream provides
+  the switch and stubs the entry points out behind it.  Nothing in NetSurf
+  calls plutovg's text API (glyphs go through the port's own FreeType), but
+  plutovg-canvas.c references the font object's lifecycle functions, so the
+  file cannot simply be dropped from the build.
+
+* kos32-gcc defines _WIN32 (it is a mingw derivative), and plutovg-private.h
+  reaches for <windows.h> under it.  The frontend already compiles with
+  -U_WIN32.
+* With _WIN32 gone, plutovg-private.h next tries C11 <stdatomic.h> for its
+  reference counts, which GCC 5.4 mishandles.  The frontend compiles with
+  -std=c99, so __STDC_VERSION__ is below the C11 gate and plutovg falls through
+  to its plain-int reference counting.  Single threaded here anyway.
+
+Updating
+--------
+
+Re-copy source/*.c, source/*.h and include/plutovg.h, then re-apply the
+plutovg-font.c change.  Rebuild the host benchmark (hosttools/build-vgbench.sh)
+and re-run it over hosttools/vgsvg/ before and after: that harness compiles the
+same sources for the host and is the cheapest way to see a regression.

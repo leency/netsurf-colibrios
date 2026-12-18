@@ -1,0 +1,156 @@
+<html><body><script>
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 640; canvas.height = 480;
+  document.body.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+
+  const GL_TRIANGLES = 1;
+
+  let angleX = 0.5;
+  let angleY = 0.5;
+  let timeColor = 0; 
+  let timeDepth = 0; // Время для изменения глубины
+
+  const gl = {
+    TRIANGLES: GL_TRIANGLES,
+    COLOR_BUFFER_BIT: 1,
+    vertices: [],
+
+    clearColor: function(r, g, b, a) { ctx.fillStyle = `rgba(${r*255},${g*255},${b*255},${a})`; },
+    clear: function(mask) { ctx.fillRect(0, 0, canvas.width, canvas.height); },
+
+    begin: function(mode) {
+      this.vertices = [];
+    },
+
+    glVertex3f: function(p) {
+      let x = p.x, y = p.y, z = p.z;
+
+      // 1. Вращение Y
+      let cosY = Math.cos(angleY), sinY = Math.sin(angleY);
+      let x1 = x * cosY - z * sinY;
+      let z1 = x * sinY + z * cosY;
+
+      // 2. Вращение X
+      let cosX = Math.cos(angleX), sinX = Math.sin(angleX);
+      let y2 = y * cosX - z1 * sinX;
+      let z2 = y * sinX + z1 * cosX;
+
+      // 3. Перспектива
+      const cameraDistance = 3.5;
+      const fov = 400;
+      
+      let factor = fov / (z2 + cameraDistance);
+      let screenX = 320 + x1 * factor;
+      let screenY = 240 + y2 * factor;
+
+      // Жидкий градиент
+      let r = Math.floor((Math.sin(x1 * 2 + timeColor) * 0.5 + 0.5) * 255);
+      let g = Math.floor((Math.sin(y2 * 2 + timeColor * 1.5) * 0.5 + 0.5) * 255);
+      let b = Math.floor((Math.cos(z2 * 2 + timeColor) * 0.5 + 0.5) * 255);
+      let vertexColor = `rgb(${r}, ${g}, ${b})`;
+
+      this.vertices.push({ x: screenX, y: screenY, z: z2, color: vertexColor });
+    },
+
+    glEnd: function() {
+      const triangles = [];
+      for (let i = 0; i < this.vertices.length; i += 3) {
+        if (!this.vertices[i+2]) break;
+        let v1 = this.vertices[i], v2 = this.vertices[i+1], v3 = this.vertices[i+2];
+        let avgZ = (v1.z + v2.z + v3.z) / 3;
+        triangles.push({ v1, v2, v3, avgZ });
+      }
+
+      // Сортировка (Painter's Algorithm)
+      triangles.sort((a, b) => b.avgZ - a.avgZ);
+
+      // Отрисовка
+      for (let t of triangles) {
+        let gradient = ctx.createLinearGradient(t.v1.x, t.v1.y, t.v3.x, t.v3.y);
+        gradient.addColorStop(0, t.v1.color);
+        gradient.addColorStop(0.5, t.v2.color);
+        gradient.addColorStop(1, t.v3.color);
+
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.moveTo(t.v1.x, t.v1.y);
+        ctx.lineTo(t.v2.x, t.v2.y);
+        ctx.lineTo(t.v3.x, t.v3.y);
+        ctx.closePath();
+        ctx.fill();
+        
+        ctx.strokeStyle = "rgba(10, 10, 20, 0.15)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+  };
+
+  function drawTetrahedron(p1, p2, p3, p4) {
+    gl.glVertex3f(p1); gl.glVertex3f(p2); gl.glVertex3f(p3);
+    gl.glVertex3f(p1); gl.glVertex3f(p3); gl.glVertex3f(p4);
+    gl.glVertex3f(p1); gl.glVertex3f(p4); gl.glVertex3f(p2);
+    gl.glVertex3f(p2); gl.glVertex3f(p3); gl.glVertex3f(p4);
+  }
+
+  function midpoint(p1, p2) {
+    return {
+      x: (p1.x + p2.x) / 2,
+      y: (p1.y + p2.y) / 2,
+      z: (p1.z + p2.z) / 2
+    };
+  }
+
+  function sierpinski3D(p1, p2, p3, p4, depth) {
+    if (depth === 0) {
+      drawTetrahedron(p1, p2, p3, p4);
+      return;
+    }
+
+    let m12 = midpoint(p1, p2);
+    let m23 = midpoint(p2, p3);
+    let m31 = midpoint(p3, p1);
+    let m14 = midpoint(p1, p4);
+    let m24 = midpoint(p2, p4);
+    let m34 = midpoint(p3, p4);
+
+    sierpinski3D(p1, m12, m31, m14, depth - 1);
+    sierpinski3D(m12, p2, m23, m24, depth - 1);
+    sierpinski3D(m31, m23, p3, m34, depth - 1);
+    sierpinski3D(m14, m24, m34, p4, depth - 1);
+  }
+
+  const topV   = { x: 0,  y: -1,   z: 0 };
+  const leftV  = { x: -1, y: 0.7,  z: -0.5 };
+  const rightV = { x: 1,  y: 0.7,  z: -0.5 };
+  const backV  = { x: 0,  y: 0.7,  z: 1 };
+
+  function animate() {
+    gl.clearColor(0.0, 0.0, 0.0, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    // ДИНАМИЧЕСКИЙ РАСЧЕТ ГЛУБИНЫ
+    // Синусоида плавно выдает значения от 1 до 4, Math.floor делает их целыми шагами
+    let currentDepth = Math.floor(2.5 + Math.sin(timeDepth) * 1.6);
+    
+    // Предохранитель границ (строго от 1 до 4)
+    currentDepth = Math.max(1, Math.min(4, currentDepth));
+
+    gl.begin(gl.TRIANGLES);
+    sierpinski3D(topV, leftV, rightV, backV, currentDepth);
+    gl.glEnd();
+
+    angleX += 0.003;
+    angleY += 0.007;
+    timeColor += 0.02;
+    timeDepth += 0.008; // Скорость «пульсации» деления фрактала
+
+    requestAnimationFrame(animate);
+  }
+
+  animate();
+
+
+</script></body></html>

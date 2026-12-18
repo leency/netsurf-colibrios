@@ -1,0 +1,49 @@
+<!doctype html><meta charset=utf-8><title>auto-width table grows to what its percentage columns demand</title>
+<meta name="ns-sweep" content="measure">
+<style>
+ body{font:13px Arial;margin:12px}
+ .wrap{width:600px;outline:1px solid #ccc;margin:6px 0}
+ table{border-collapse:separate;border-spacing:0}
+ td{padding:0 4px;white-space:nowrap}
+ h2{font:bold 13px Arial;margin:14px 0 2px}
+ #out{font:12px monospace;white-space:pre;margin-top:10px}
+ /* Gitea's unified diff (git.kolibrios.org pulls/690/files) */
+ .diff{table-layout:fixed}
+ .diff .num{width:1%;min-width:50px;padding:0 5px;background:#cde}
+ .diff .mark{width:10px;min-width:10px;background:#dfd}
+ .diff .code{background:#efe}
+ .fl{float:left}
+</style>
+<h2>a: Gitea diff, fixed layout, width:auto, 1% line numbers &mdash; the table fills the box.<br>Chrome: table=600, cells 60,60,18,462</h2>
+<div class=wrap><table id=a class=diff><tbody>
+<tr><td class=num>3</td><td class=num>3</td><td class=mark>+</td><td class=code>section '.flat' code readable</td></tr>
+</tbody></table></div>
+<h2>b: the same table inside a float &mdash; Chrome: float=600 (the expansion reaches the float).<br>NetSurf deliberately keeps the float shrink-wrapped: the expansion lives in layout_table, not in minmax.</h2>
+<div class=wrap style="overflow:hidden"><div class=fl id=bf><table id=b class=diff><tbody>
+<tr><td class=num>3</td><td class=num>3</td><td class=mark>+</td><td class=code>section</td></tr>
+</tbody></table></div></div>
+<h2>c: 20% column, auto layout &mdash; same shape as tblpct b.<br>Chrome: table=362, cells 72,157,132 (NetSurf splits the extra evenly: ~72,149,138)</h2>
+<div class=wrap><table id=c><tbody>
+<tr><td style="width:20%">Dow Jones</td><td>54,036.93</td><td>+151.83</td></tr>
+</tbody></table></div>
+<h2>d: no percentages &mdash; shrinks to content as before.<br>Chrome: table=194, cells 72,66,55</h2>
+<div class=wrap><table id=d><tbody>
+<tr><td>Dow Jones</td><td>54,036.93</td><td>+151.83</td></tr>
+</tbody></table></div>
+<div id=out></div>
+<script>
+function row(tag) {
+  let s = tag + ': ';
+  for (const id of ['a','b','c','d']) {
+    const t = document.getElementById(id);
+    s += id + ' table=' + t.getBoundingClientRect().width.toFixed(0) +
+      ' cells=' + [...t.rows[0].cells].map(
+        c => c.getBoundingClientRect().width.toFixed(0)).join(',') + '  ';
+  }
+  s += 'bfloat=' + document.getElementById('bf').getBoundingClientRect().width.toFixed(0);
+  return s + '\n';
+}
+window.addEventListener('load', function () {
+  out.textContent += row('load');
+});
+</script>

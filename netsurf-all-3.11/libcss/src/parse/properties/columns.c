@@ -86,15 +86,23 @@ css_error css__parse_columns(css_language *c,
 
 		/* Try each property parser in turn, but only if we
 		 * haven't already got a value for this property.
+		 *
+		 * column-COUNT is tried before column-WIDTH: a bare integer
+		 * (`columns: 5`) is a column-count, but the column-width unit
+		 * parser wrongly accepts a unitless number as `5px`, so if
+		 * width went first `columns:5` became column-width:5px and
+		 * column-count stayed auto (BBC's footer nav rendered as one
+		 * column). column-count only accepts NUMBER/IDENT tokens, so a
+		 * real width dimension (`5.625rem`) falls through to width.
 		 */
-		if ((width) &&
-				(error = css__parse_column_width(c, vector, ctx,
-						width_style)) == CSS_OK) {
-			width = false;
-		} else if ((count) &&
+		if ((count) &&
 				(error = css__parse_column_count(c, vector, ctx,
 						count_style)) == CSS_OK) {
 			count = false;
+		} else if ((width) &&
+				(error = css__parse_column_width(c, vector, ctx,
+						width_style)) == CSS_OK) {
+			width = false;
 		}
 
 		if (error == CSS_OK) {

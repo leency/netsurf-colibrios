@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>background-size / position on a gradient</title>
+<meta name="ns-sweep" content="visual">
+<style>
+  body { font: 16px/1.6 sans-serif; margin: 20px; max-width: 50em; }
+  h2 { font-size: 1em; margin: 1.4em 0 0.3em; }
+  .sample { font-family: monospace; font-size: 20px; }
+
+  /* The CodeMirror merge-view idiom: a two-pixel bar along the bottom
+     edge, drawn as a gradient that is sized and positioned rather than
+     stretched over the whole box. */
+  .under-a { background: linear-gradient(#ee4433, #ee4433) bottom/100% 2px no-repeat; }
+  .under-b { background: linear-gradient(#22bb22, #22bb22) bottom/100% 2px no-repeat; }
+
+  /* The same thing on a block, and on the other edge. */
+  .blockbar {
+    background: linear-gradient(#3355ee, #3355ee) top/100% 4px no-repeat;
+    padding: 10px; border: 1px solid #ccc;
+  }
+  .rightbar {
+    background: linear-gradient(#aa22aa, #aa22aa) right/6px 100% no-repeat;
+    padding: 10px; border: 1px solid #ccc;
+  }
+  /* Half the box, centred. */
+  .halfway {
+    background: linear-gradient(#ffcc00, #ff6600) center/50% 50% no-repeat;
+    padding: 10px; border: 1px solid #ccc; height: 60px;
+  }
+  /* No size at all: still the whole box, as before. */
+  .whole {
+    background: linear-gradient(#dddddd, #888888);
+    padding: 10px; border: 1px solid #ccc;
+  }
+</style>
+</head>
+<body>
+
+<h1>Gradient backgrounds that are not the whole box</h1>
+
+<h2>1. inline, bottom/100% 2px no-repeat</h2>
+<p class="sample">one <span class="under-a">two</span> <span class="under-a">three</span>
+four <span class="under-b">five</span> six</p>
+<p>Each marked word should carry a thin coloured line along its baseline edge
+only &mdash; not a filled block of colour behind the letters.</p>
+
+<h2>2. block, top/100% 4px no-repeat</h2>
+<div class="blockbar">A blue bar across the top edge, nothing behind this text.</div>
+
+<h2>3. block, right/6px 100% no-repeat</h2>
+<div class="rightbar">A purple bar down the right-hand edge only.</div>
+
+<h2>4. block, center/50% 50% no-repeat</h2>
+<div class="halfway">A patch covering the middle quarter of the box.</div>
+
+<h2>5. block, no background-size (unchanged)</h2>
+<div class="whole">The gradient still fills this box from top to bottom.</div>
+
+</body>
+</html>

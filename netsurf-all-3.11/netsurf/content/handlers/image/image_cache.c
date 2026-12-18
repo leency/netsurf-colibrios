@@ -32,6 +32,7 @@
 #include "utils/log.h"
 #include "netsurf/misc.h"
 #include "netsurf/bitmap.h"
+#include "netsurf/content.h"
 #include "content/llcache.h"
 #include "content/content_protected.h"
 #include "desktop/gui_internal.h"
@@ -69,6 +70,17 @@ struct image_cache_entry_s {
 	cache_age bitmap_age; /**< Age of last conversion to a bitmap by cache*/
 
 	int conversion_count; /**< Number of times image has been converted */
+
+	/** Largest longest-edge, in device px, this content has ever been
+	 * asked to draw at. Converters that decode at reduced resolution to
+	 * bound heap use read it back through image_cache_target_dim() so a
+	 * photograph that really is painted huge gets decoded finely enough.
+	 */
+	int target_dim;
+	/** target_dim as it stood when ->bitmap was produced. Only a strict
+	 * increase since then can justify converting again, which is what
+	 * stops the re-decode in image_cache_redraw() from looping. */
+	int converted_dim;
 };
 
 /**
@@ -319,6 +331,40 @@ static void image_cache__clean(struct image_cache_s *icache)
 	}
 }
 
+/* exported interface documented in image_cache.h */
+void image_cache_shrink(void)
+{
+	size_t floor = 1024u * 1024u;
+
+	if (image_cache == NULL || image_cache->params.limit <= floor)
+		return;
+
+	image_cache->params.limit /= 2;
+	if (image_cache->params.limit < floor)
+		image_cache->params.limit = floor;
+	image_cache->params.hysteresis = image_cache->params.limit / 5;
+}
+
+/* exported interface documented in image_cache.h */
+void image_cache_purge(void)
+{
+	struct image_cache_entry_s *centry;
+
+	if (image_cache == NULL)
+		return;
+
+	/* Unconditional, unlike image_cache__clean() above: that one spares
+	 * anything younger than a clean interval and then tosses a coin, which
+	 * is right for housekeeping and useless when the guest is about to run
+	 * out. Only the DECODED bitmap goes -- the entry and its source stay,
+	 * so a picture that is still on screen is converted again rather than
+	 * lost. */
+	for (centry = image_cache->entries; centry != NULL;
+	     centry = centry->next) {
+		image_cache__free_bitmap(centry);
+	}
+}
+
 /**
  * Cache background scheduled callback.
  *
@@ -342,6 +388,43 @@ static void image_cache__background_update(void *p)
 				icache);
 }
 
+/**
+ * Longest edge of a decoded bitmap, in px.
+ */
+static int image_cache__bitmap_dim(struct bitmap *bitmap)
+{
+	int w = guit->bitmap->get_width(bitmap);
+	int h = guit->bitmap->get_height(bitmap);
+
+	return (w > h) ? w : h;
+}
+
+/* exported interface documented in image_cache.h */
+int image_cache_target_dim(const struct content *c)
+{
+	struct image_cache_entry_s *centry;
+
+	/*
+	 * Once the cache is at its limit, stop telling converters how big the
+	 * page paints things. Sizing a decode to the box is what makes a hero
+	 * photograph sharp, but on a page carrying dozens of them it is also
+	 * what filled the ColibriOS heap with bitmaps -- so a page like that
+	 * silently drops back to the converter's own conservative cap. The
+	 * accounted total is computed from intrinsic sizes, so it errs on the
+	 * high side, which is the safe direction for this decision.
+	 */
+	if (image_cache->total_bitmap_size >= image_cache->params.limit) {
+		return 0;
+	}
+
+	centry = image_cache__find(c);
+	if (centry == NULL) {
+		return 0;
+	}
+
+	return centry->target_dim;
+}
+
 /* exported interface documented in image_cache.h */
 struct bitmap *image_cache_get_bitmap(const struct content *c)
 {
@@ -354,6 +437,7 @@ struct bitmap *image_cache_get_bitmap(const struct content *c)
 
 	if (centry->bitmap == NULL) {
 		if (centry->convert != NULL) {
+			centry->converted_dim = centry->target_dim;
 			centry->bitmap = centry->convert(centry->content);
 		}
 
@@ -801,6 +885,7 @@ bool image_cache_redraw(struct content *c,
 			const struct redraw_context *ctx)
 {
 	struct image_cache_entry_s *centry;
+	int want;
 
 	/* get the cache entry */
 	centry = image_cache__find(c);
@@ -810,8 +895,47 @@ bool image_cache_redraw(struct content *c,
 		return false;
 	}
 
+	/*
+	 * How big this content actually gets painted, which is the only
+	 * place that knows. jpeg.c decodes oversized photographs at a
+	 * fraction of their true size to bound heap use, and until this was
+	 * fed back it had to guess from the intrinsic size alone: apple.com
+	 * paints a 3008px full-bleed hero at 1:1, so a 752px bitmap was
+	 * being magnified 4x and the page looked like a mosaic.
+	 *
+	 * The bitmap in hand is thrown away and converted again only when
+	 * the demand has grown since it was made AND the converter has room
+	 * to do better (its bitmap is smaller than the content's intrinsic
+	 * size). target_dim never decreases and converted_dim catches up on
+	 * every conversion, so this settles after at most a couple of
+	 * re-decodes per image and cannot loop.
+	 */
+	want = (data->width > data->height) ? data->width : data->height;
+	if (want > centry->target_dim) {
+		centry->target_dim = want;
+	}
+
+	if ((centry->bitmap != NULL) &&
+	    (centry->target_dim > centry->converted_dim) &&
+	    (centry->convert != NULL) &&
+	    (image_cache->total_bitmap_size < image_cache->params.limit)) {
+		int have = image_cache__bitmap_dim(centry->bitmap);
+		int full = (c->width > c->height) ? c->width : c->height;
+
+		if ((have < centry->target_dim) && (have < full)) {
+			{ extern void nsk_log(const char *); char b[128];
+			  snprintf(b, sizeof(b),
+			    "IMGREDEC have=%d want=%d full=%d %s\n",
+			    have, centry->target_dim, full,
+			    nsurl_access_leaf(llcache_handle_get_url(c->llcache)));
+			  nsk_log(b); }
+			image_cache__free_bitmap(centry);
+		}
+	}
+
 	if (centry->bitmap == NULL) {
 		if (centry->convert != NULL) {
+			centry->converted_dim = centry->target_dim;
 			centry->bitmap = centry->convert(centry->content);
 		}
 
@@ -822,6 +946,14 @@ bool image_cache_redraw(struct content *c,
 		} else {
 			image_cache->fail_count++;
 			image_cache->fail_size += centry->bitmap_size;
+			{ extern void nsk_log(const char *); char b[128];
+			  snprintf(b, sizeof(b),
+			    "IMGFAIL %dx%d size=%lu total=%lu fails=%u\n",
+			    c->width, c->height,
+			    (unsigned long)centry->bitmap_size,
+			    (unsigned long)image_cache->total_bitmap_size,
+			    (unsigned)image_cache->fail_count);
+			  nsk_log(b); }
 			return false;
 		}
 	} else {
@@ -873,4 +1005,32 @@ bool image_cache_is_opaque(struct content *c)
 content_type image_cache_content_type(void)
 {
 	return CONTENT_IMAGE;
+}
+
+/*
+ * Cache effectiveness, for the ColibriOS zone profiler.
+ *
+ * The decode zones show how much time went into decoders; this shows how much
+ * of it was avoidable. A conversion count well above the number of images on
+ * the page means the cache discarded bitmaps and had to decode them again,
+ * which is a cache-size problem, not a decoder problem -- and the two are
+ * indistinguishable from the cycle counts alone.
+ *
+ * The same figures go to NSLOG at fini(), but the log filter is WARNING+ so
+ * they are never seen, and fini() is too late to compare against a profile.
+ */
+void nsk_image_cache_counters(int *hit, int *miss, int *extra,
+			      unsigned int *bytes)
+{
+	if (image_cache == NULL) {
+		if (hit) *hit = 0;
+		if (miss) *miss = 0;
+		if (extra) *extra = 0;
+		if (bytes) *bytes = 0;
+		return;
+	}
+	if (hit) *hit = image_cache->hit_count;
+	if (miss) *miss = image_cache->miss_count;
+	if (extra) *extra = image_cache->total_extra_conversions;
+	if (bytes) *bytes = (unsigned int) image_cache->total_bitmap_size;
 }

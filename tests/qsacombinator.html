@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>querySelectorAll: child and sibling combinators</title>
+<!--
+  This port's querySelector(All) is a small hand-written matcher (the QSA
+  section of netsurf.bnd). It used to downgrade '>' to a descendant
+  combinator and mis-parse '+' and '~' as compounds of their own.
+
+  A looser answer looks harmless until a script counts what it gets back.
+  soundcloud.com (2026-08-28) hung on exactly that: its trending marquee
+  keeps its clones apart from the originals with
+
+      ul.querySelectorAll(":scope > :not([aria-hidden])")
+
+  and re-clones the list from a MutationObserver whenever that count
+  changes. Read as a descendant combinator the count swept up everything
+  INSIDE each clone too, so every re-clone changed it again -- 20 <li> grew
+  into a 151797px document over five rounds, the last reflow alone costing
+  177 seconds. The last group below is that loop, bounded.
+
+  Open it in Chrome first; everything should be green there.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 32em; font-family: ui-monospace, monospace; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+#fixtures { position: absolute; left: -9999px; top: 0; }
+</style>
+
+<h1>Selector combinators</h1>
+<p class=lede><code>&gt;</code>, <code>+</code> and <code>~</code> in
+<code>querySelectorAll</code>, <code>matches</code> and
+<code>closest</code>.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>selector<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=fixtures>
+	<div id=root>
+		<pre id=pre><code id=c1 class="language-html">x</code></pre>
+		<div id=wrap class="language-css"><code id=c2>y</code></div>
+		<code id=c3 class="lang-js">z</code>
+		<a id=a href="http://x/y" hreflang="en-GB">a</a>
+		<p id=p class="one two three">p</p>
+	</div>
+	<ul id=marquee>
+		<li id=m1><a id=ma1 href="#1">1</a></li>
+		<li id=m2><a id=ma2 href="#2">2</a></li>
+		<li id=m3><a id=ma3 href="#3">3</a></li>
+	</ul>
+</div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+	var root = document.getElementById('root');
+
+	function ids(list) {
+		var out = [], i;
+		for (i = 0; i < list.length; i++)
+			out.push(list[i].id || '?');
+		return out.join(',');
+	}
+
+	function row(name, want, got, ok) {
+		var cls = ok ? 'ok' : 'bad';
+		var tr = document.createElement('tr');
+
+		if (ok) pass++; else fail++;
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = got;
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	/* qsa under #root, compared as a comma-joined list of ids */
+	function q(sel, want) {
+		var got;
+		try {
+			got = ids(root.querySelectorAll(sel));
+		} catch (e) {
+			got = 'threw: ' + e;
+		}
+		row(sel, want, got, got === want);
+	}
+
+	function m(id, sel, want) {
+		var got;
+		try {
+			got = String(document.getElementById(id).matches(sel));
+		} catch (e) {
+			got = 'threw: ' + e;
+		}
+		row('#' + id + '.matches(' + sel + ')', String(want), got,
+		    got === String(want));
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	/* ---- child combinator ---------------------------------------- */
+	group('child combinator');
+
+	q('pre code', 'c1');		/* the descendant form, unchanged */
+	q('pre > code', 'c1');
+	q('pre>code', 'c1');		/* no whitespace around it */
+	q('div > code', 'c2,c3');	/* #root is a div too */
+	/* c2 is #wrap's child, c3 is #root's -- and #root sits in a div too,
+	 * so both chains really are div>div>code. c1's parent is a <pre>. */
+	q('div > div > code', 'c2,c3');
+	q('div > pre > code', 'c1');
+	q('p > code', '');
+	q('pre > pre > code', '');
+	/* the whole point: c1 is a grandchild of #wrap's sibling, so a
+	 * child combinator must not reach it the way a descendant one does */
+	q('#root > code', 'c3');
+	q('#root code', 'c1,c2,c3');
+
+	/* ---- sibling combinators ------------------------------------- */
+	group('sibling combinators');
+
+	/* #root's children, in order: pre, div#wrap, code#c3, a, p */
+	q('pre + div', 'wrap');
+	q('pre + code', '');		/* not the one immediately after */
+	q('pre ~ code', 'c3');
+	q('pre ~ p', 'p');
+	q('code + a', 'a');
+	q('a + p', 'p');
+	q('p + a', '');			/* preceding only, never following */
+	q('div ~ a', 'a');
+	q('#wrap ~ *', 'c3,a,p');
+
+	/* ---- matches() ----------------------------------------------- */
+	group('matches()');
+
+	m('c2', 'div > code', true);
+	m('c1', 'div > code', false);
+	m('c1', 'pre > code', true);
+	m('wrap', 'pre + div', true);
+	m('pre', 'pre + div', false);
+	m('p', 'a + p', true);
+	m('p', 'pre ~ p', true);
+
+	/* ---- the soundcloud marquee loop ----------------------------- */
+	group('a scoped child count is stable under cloning');
+
+	var ul = document.getElementById('marquee');
+
+	function originals() {
+		return ul.querySelectorAll(':scope > :not([aria-hidden])').length;
+	}
+
+	row(':scope > :not([aria-hidden]) before cloning', '3',
+	    String(originals()), originals() === 3);
+
+	/* one round of what the marquee does: deep-clone every original and
+	 * append it marked aria-hidden */
+	(function cloneOnce() {
+		var t = Array.prototype.slice.call(
+			ul.querySelectorAll(':scope > :not([aria-hidden])'));
+		Array.prototype.forEach.call(
+			ul.querySelectorAll(':scope > [aria-hidden]'),
+			function (e) { e.remove(); });
+		t.forEach(function (o) {
+			var c = o.cloneNode(true);
+			c.removeAttribute('id');
+			c.setAttribute('aria-hidden', 'true');
+			ul.appendChild(c);
+		});
+	}());
+
+	row(':scope > :not([aria-hidden]) after cloning', '3',
+	    String(originals()), originals() === 3);
+	row(':scope > [aria-hidden] after cloning', '3',
+	    String(ul.querySelectorAll(':scope > [aria-hidden]').length),
+	    ul.querySelectorAll(':scope > [aria-hidden]').length === 3);
+	/* the count the descendant reading produced: originals plus every
+	 * non-hidden node inside a clone */
+	row('total <li> after one round', '6',
+	    String(ul.getElementsByTagName('li').length),
+	    ul.getElementsByTagName('li').length === 6);
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}
+
+	summarise();
+	try {
+		console.log('QSACOMB pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}());
+</script>

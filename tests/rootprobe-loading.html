@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>viewport probe while the document is still loading: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+#filler { height: 3000px; background: linear-gradient(#eef, #ffe); }
+#tile { width: 200px; height: 100px; background: #9ab; }
+#vh { position: fixed; top: 0; left: 0; width: 10px; height: 100vh;
+      visibility: hidden; }
+</style>
+</head>
+<body>
+<h1>viewport probe while the document is still loading</h1>
+<div id="verdict">script did not run</div>
+<script>
+/* Measured DURING the parse: what makes html_kos_provisional_layout() run
+ * (PROVLAYOUT in the log), the state apple.com is in for its whole load. */
+window.__early = document.body.offsetHeight;
+</script>
+<div id="report"></div>
+<div id="tile">a tile</div>
+<div id="vh"></div>
+<!-- Keeps the document LOADING: a TCP connect into a black hole. The
+     ordinary apple.com load in the 2009 QEMU sits like this for the whole
+     of its script run (STUCK ... objects=73 held=1, status=0). -->
+<img src="http://10.255.255.1/never.png" alt="" width="1" height="1">
+<div id="filler"></div>
+
+<script>
+/* tests/rootprobe.html, but measured BEFORE the document is done.
+ *
+ * www.apple.com's gallery bundle initialises the shared AnimSystem from a
+ * rAF gate that fires while the page is still LOADING (2026-09-09 log:
+ * `INSROOT request status=0 ... prov=1`), and its viewport probe -- a fixed
+ * 100vh div appended to documentElement -- measured 0x0 there; the same
+ * page, initialised after DONE, measured 997x637. So: the same probe, read
+ * from DOMContentLoaded plus a timer, with an image that never arrives
+ * holding the document at LOADING. */
+var total = 0, failed = 0;
+var current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	var target = current ? current.host : document.getElementById("report");
+	target.appendChild(el("div", "row " + cls, text));
+}
+
+function near(a, b) { return Math.abs(a - b) <= 1; }
+
+function eq(name, got, want) {
+	var ok = near(got, want);
+	total++;
+	if (!ok) failed++;
+	if (current) {
+		current.total++;
+		if (ok) current.pass++;
+		renderCount(current);
+	}
+	row(ok ? "pass" : "fail", (ok ? "PASS  " : "FAIL  ") + name +
+		(ok ? "  =" + got : "  got [" + got + "] want [" + want + "]"));
+}
+
+function probe(name, value) {
+	row("probe", "probe " + name + ": [" + value + "]");
+}
+
+function makeProbe() {
+	var t = document.createElement("div");
+	t.style.position = "fixed";
+	t.style.top = "0";
+	t.style.width = "100%";
+	t.style.height = "100vh";
+	t.style.pointerEvents = "none";
+	t.style.visibility = "hidden";
+	t.style.zIndex = "-1";
+	return t;
+}
+
+function measure(label, parent, rootnote) {
+	var vw = document.documentElement.clientWidth;
+	var vh = document.documentElement.clientHeight;
+	var t = makeProbe();
+	var cw, ch, r;
+
+	/* apple.com's read went through a FULL re-box (`REBOXINC skip all`,
+	 * kos_inc_all): a class flipped on <html> is the cheapest way to
+	 * put the document in that state. */
+	if (rootnote)
+		document.documentElement.classList.add("probe-" + Date.now());
+	parent.appendChild(t);
+	cw = t.clientWidth;
+	ch = t.clientHeight;
+	r = t.getBoundingClientRect();
+
+	section(label);
+	probe("readyState", document.readyState);
+	probe("documentElement client", vw + "x" + vh);
+	probe("static #vh (100vh in the sheet)",
+	      document.getElementById("vh").clientHeight);
+	eq("clientWidth is the viewport width", cw, vw);
+	eq("clientHeight is the viewport height", ch, vh);
+	eq("getBoundingClientRect height agrees", r.height, vh);
+	return t;
+}
+
+function finish() {
+	var v = document.getElementById("verdict");
+	v.textContent = (failed ? "FAIL " + failed + "/" : "PASS ") + total +
+			" checks";
+	v.style.background = failed ? "#fdd" : "#dfd";
+	document.title = (failed ? "FAIL " + failed : "PASS") +
+			" - viewport probe while loading";
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+	setTimeout(function () {
+		var a = measure("1. at DOMContentLoaded + 500ms, under <html>, root note pending",
+				document.documentElement, true);
+		var b = measure("2. same moment, under <body>", document.body, false);
+		var c = measure("2b. under <html> again, no root note",
+				document.documentElement, false);
+
+		setTimeout(function () {
+			section("3. two seconds later, the same nodes");
+			probe("readyState", document.readyState);
+			eq("html probe", a.clientHeight,
+			   document.documentElement.clientHeight);
+			eq("body probe", b.clientHeight,
+			   document.documentElement.clientHeight);
+			eq("second html probe", c.clientHeight,
+			   document.documentElement.clientHeight);
+			probe("early parse-time body.offsetHeight", window.__early);
+			finish();
+		}, 2000);
+	}, 500);
+});
+</script>
+</body>
+</html>

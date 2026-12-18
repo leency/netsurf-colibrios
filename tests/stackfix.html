@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- no script at all: the four cases are graded by looking at them -->
+<meta name="ns-sweep" content="visual">
+<title>stacking collector fixes</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  section { margin-bottom: 28px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  .note { color: #555; font-size: 12px; margin: 2px 0 8px; }
+</style>
+
+<!-- An early out-of-flow box: makes html_box_prior_oof() true for everything
+     after it, which is what pushes the relative wrappers below into the
+     stacks-in-place path. Parked off in the corner so it covers nothing. -->
+<div style="position:absolute; top:0; right:0; width:8px; height:8px; background:#ddd"></div>
+
+<section>
+  <h2>1. absolute inside relative inside overflow:hidden</h2>
+  <div class="note">PASS: green square with "OK" on the grey card.
+       FAIL (drop bug): grey card only, no green.</div>
+  <div style="overflow:hidden; width:260px; height:90px; background:#eee">
+    <div style="position:relative; width:260px; height:90px">
+      <div style="position:absolute; left:20px; top:15px; width:60px; height:60px;
+                  background:#2a2; color:#fff; text-align:center; line-height:60px">OK</div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>2. translucent flex item with z-index inside a lifted relative unit</h2>
+  <div class="note">PASS: both red squares the SAME shade.
+       FAIL (double paint): the right one is darker.</div>
+  <!-- reference: the same rgba painted once, nothing stacking-related -->
+  <div style="display:flex; gap:20px">
+    <div style="width:60px; height:60px; background:rgba(200,0,0,.35)"></div>
+    <div style="position:relative; width:60px; height:60px; display:flex">
+      <div style="z-index:5; width:60px; height:60px; background:rgba(200,0,0,.35)"></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>3. fixed inside fixed with z-index:auto</h2>
+  <!-- Anchored bottom-RIGHT, and that is not cosmetic. A fixed box sits
+       where the WINDOW puts it, not where the document does, so on a viewport
+       around 640px tall a bottom-LEFT bar landed on top of the other cases --
+       and lost to them, correctly: case 5's heading span is `z-index:1`, and
+       case 5's wrapper is a later positioned sibling at `z-index:auto`, so
+       both paint above this bar wherever they overlap it. The fixture then
+       read as a drop bug that neither engine has -- Chrome hides the bar at
+       997x637 exactly as this port does, and shows it at 997x900. Every other
+       case here is a narrow column on the left, so the right-hand side is
+       clear at any window size and nothing can cover this one. -->
+  <div class="note">PASS: blue bar bottom-RIGHT with an orange "F" box on it.
+       FAIL (drop bug): blue bar without the orange box.</div>
+  <div style="position:fixed; right:16px; bottom:16px; width:220px; height:40px; background:#26c">
+    <div style="position:fixed; right:26px; bottom:22px; width:28px; height:28px;
+                background:#f80; color:#000; text-align:center; line-height:28px">F</div>
+  </div>
+</section>
+
+<section>
+  <h2>4. regressions guard: trapped z-index in a clipping unit (bbc consent shape)</h2>
+  <div class="note">PASS: "DIALOG" on top of the grey veil.
+       FAIL: veil covers it.</div>
+  <div style="position:relative; width:260px; height:70px">
+    <div style="position:absolute; inset:0; background:rgba(0,0,0,.55); z-index:100"></div>
+    <div style="position:relative; overflow:auto; width:260px; height:70px">
+      <div style="position:absolute; left:60px; top:20px; z-index:100; background:#fff;
+                  padding:4px 10px">DIALOG</div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>5. relative z-index inline vs the wrapper's absolute pseudo (hellomagazine)</h2>
+  <div class="note">PASS: "TV &amp; FILM" fully legible, the black rule broken
+       around it. FAIL: the white block cuts the top off the words and the
+       rule runs straight through them.</div>
+  <!-- The wrapper is `position:relative; z-index:auto` -- a containing block,
+       NOT a stacking context -- so the heading (z-index:1) and the rule
+       (absolute, z-index:auto, LATER in tree order) must be ordered against
+       each other in the stacking root ABOVE the wrapper. -->
+  <div style="position:relative; width:420px; padding-bottom:14px; background:#fff">
+    <div>
+      <span style="display:inline; position:relative; z-index:1; font-size:40px;
+                   line-height:1; padding-right:14px;
+                   background:linear-gradient(180deg,transparent 20%,#fff 0)">TV &amp; FILM</span>
+    </div>
+    <div style="position:absolute; left:0; top:0; width:100%; height:24px;
+                background:#fff; border-bottom:1px solid #000"></div>
+  </div>
+</section>

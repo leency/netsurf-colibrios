@@ -6,9 +6,9 @@
 
 S_JAVASCRIPT_BINDING:=
 
-ifeq ($(NETSURF_USE_DUKTAPE),YES)
-# Duktape
-include content/handlers/javascript/duktape/Makefile
+ifeq ($(NETSURF_USE_QUICKJS),YES)
+# QuickJS, bindings written directly against its API.
+include content/handlers/javascript/quickjs/Makefile
 else
 # None
 include content/handlers/javascript/none/Makefile

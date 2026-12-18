@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hasnot2</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}
+span[class^=cp]{display:inline-block;height:0}
+/* Only ONE rule in the sheet, and only one subject in the tree: nothing for a
+   shared style to come from. */
+#e .lc:not(:has(textarea:placeholder-shown)) .cpe{height:15px}
+</style>
+<pre id="out">running...</pre>
+
+<!-- hasnot.html: `.lc:not(:has(textarea:placeholder-shown)) .cp` applies even
+     though `.lc:has(textarea:placeholder-shown) .cp` also applies -- the same
+     `:has()` answering both ways. `:not(:has(textarea))` (no node state) is
+     right, so the state pseudo-class inside `:has()` inside `:not()` is what
+     goes wrong. Two candidates: the matcher itself, or the style-sharing
+     probe machinery replaying a node-state answer against the wrong element.
+     This page has a single subject and a single rule, which rules sharing
+     out. -->
+
+<div id="e"><div class="lc"><span class="cpe">e</span><span><textarea placeholder="hint"></textarea></span></div></div>
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('HN2 ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+setTimeout(function () {
+  chk('alone: :not(:has(textarea:placeholder-shown)) does not apply',
+      getComputedStyle(document.querySelector('.cpe')).height, '0px');
+  say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+  document.getElementById('out').textContent = lines.join('\n');
+}, 350);
+</script>

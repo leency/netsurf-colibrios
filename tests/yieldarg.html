@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>yieldarg</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- The prescript probe on reddit.com shows the feed's fetch() resolving with
+     the right status and content type, and then nothing: no
+     `faceplate-response` event, no insertion, isRequestInProgress stuck at
+     true. The generator that awaits the fetch does it in one expression:
+
+       yield yield __await(mkEvent('faceplate-response',
+                                   {response: yield __await(fetch(e, o))}))
+
+     -- a `yield` nested inside a call's ARGUMENT, whose result is then
+     yielded twice. The `faceplate-request` event just above it, a plain
+     `yield yield __await(a)` over a ready value, does arrive. So the suspect
+     is a yield in a nested expression position, where the compiler has to
+     save and restore an operand stack that is mid-call.
+
+     These are plain generators (no fetch, no async): if the value coming back
+     into a nested yield is wrong, or the generator stops there, it shows up
+     here with nothing else in the way. -->
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('YA ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + JSON.stringify(got) +
+      (ok ? '' : ' (want ' + JSON.stringify(want) + ')'));
+  if (!ok) { fails++; }
+}
+function drive(g, feed) {
+  /* Run a generator to completion, feeding `feed[i]` into the i-th resume,
+   * and collect everything it yields. */
+  var out = [], i = 0, r = g.next(), guard = 0;
+  while (!r.done) {
+    out.push(r.value);
+    if (++guard > 50) { out.push('RUNAWAY'); break; }
+    r = g.next(feed[i++]);
+  }
+  return out;
+}
+function tag(v) { return { t: v }; }
+
+/* 1. baseline: yield as a statement */
+function* g1() {
+  var a = yield 'A';
+  yield tag(a);
+}
+chk('1 yield as a statement', JSON.stringify(drive(g1(), ['x'])),
+    '["A",{"t":"x"}]');
+
+/* 2. yield inside a call argument */
+function* g2() {
+  yield tag(yield 'A');
+}
+chk('2 yield inside a call argument', JSON.stringify(drive(g2(), ['x'])),
+    '["A",{"t":"x"}]');
+
+/* 3. reddit's shape: yield of a yield of a call taking a nested yield */
+function* g3() {
+  yield yield tag({ r: yield 'A' });
+}
+chk('3 yield yield f({k: yield v})', JSON.stringify(drive(g3(), ['x', 'y'])),
+    '["A",{"t":{"r":"x"}},"y"]');
+
+/* 4. two arguments, the second one a yield */
+function* g4() {
+  yield [1, yield 'A', 3];
+}
+chk('4 yield inside an array literal', JSON.stringify(drive(g4(), ['x'])),
+    '["A",[1,"x",3]]');
+
+/* 5. yield as a method argument, receiver evaluated first */
+function* g5() {
+  var o = { m: function (v) { return 'm:' + v; } };
+  yield o.m(yield 'A');
+}
+chk('5 yield inside a method call argument', JSON.stringify(drive(g5(), ['x'])),
+    '["A","m:x"]');
+
+/* 6. yield on the right of a binary operator */
+function* g6() {
+  yield 'p' + (yield 'A') + 'q';
+}
+chk('6 yield inside a concatenation', JSON.stringify(drive(g6(), ['x'])),
+    '["A","pxq"]');
+
+/* 7. two nested yields in one call */
+function* g7() {
+  yield tag((yield 'A') + (yield 'B'));
+}
+chk('7 two yields in one argument', JSON.stringify(drive(g7(), ['x', 'y'])),
+    '["A","B",{"t":"xy"}]');
+
+/* 8. nested yield inside an object literal inside a call -- reddit exactly */
+function* g8() {
+  var ev = null;
+  ev = yield tag({ response: yield 'FETCH' });
+  yield ev;
+}
+chk('8 object literal argument', JSON.stringify(drive(g8(), ['R', 'E'])),
+    '["FETCH",{"t":{"response":"R"}},"E"]');
+
+say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+document.getElementById('out').textContent = lines.join('\n');
+</script>

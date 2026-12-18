@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>video / audio — DOM skeleton</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; max-width: 900px; }
+h1 { font-size: 18px; }
+table { border-collapse: collapse; margin: 12px 0; }
+th, td { border: 1px solid #ccc; padding: 3px 8px; font-size: 12px;
+	text-align: left; }
+th { background: #eee; }
+td.v { font-family: monospace; }
+.ok { color: #060; } .bad { color: #a00; }
+video { border: 1px solid #999; }
+.fallback { padding: 8px; background: #fee; border: 1px dashed #c66; }
+</style>
+
+<h1>Media elements</h1>
+<p>Nothing here can be decoded. What is being checked is that the DOM answers
+the way the spec says a media element with no usable resource answers, and
+that a <code>&lt;video&gt;</code> shows its poster.</p>
+
+<h2>poster</h2>
+<video id="v" width="200" height="120" poster="netsurf.png" controls>
+  <source src="nope.webm" type="video/webm">
+  <p class="fallback">fallback: should NOT be visible (the poster replaced it)</p>
+</video>
+
+<h2>no poster — fallback content shows instead</h2>
+<video id="v2" width="200" height="120">
+  <source src="nope.webm" type="video/webm">
+  <span class="fallback">fallback: this SHOULD be visible</span>
+</video>
+
+<h2>properties</h2>
+<table id="t"><tr><th>expression</th><th>expected</th><th>actual</th></tr></table>
+
+<script>
+var v = document.getElementById('v');
+var a = new Audio('nope.mp3');
+
+var cases = [
+  ['v.constructor.name',        'HTMLVideoElement'],
+  ['a.constructor.name',        'HTMLAudioElement'],
+  ['v.networkState',            3],
+  ['v.readyState',              0],
+  ['v.paused',                  true],
+  ['v.ended',                   false],
+  ['v.seeking',                 false],
+  ['isNaN(v.duration)',         true],
+  ['v.currentSrc',              ''],
+  ['v.error',                   null],
+  ['v.canPlayType("video/mp4")', ''],
+  ['v.buffered.length',         0],
+  ['v.played.length',           0],
+  ['v.seekable.length',         0],
+  ['v.width',                   200],
+  ['v.height',                  120],
+  ['v.videoWidth',              0],
+  ['v.videoHeight',             0],
+  ['/netsurf\\.png$/.test(v.poster)', true],
+  ['v.controls',                true],
+  ['v.loop',                    false],
+  ['v.autoplay',                false],
+  ['v.muted',                   false],
+  ['v.defaultMuted',            false],
+  ['v.volume',                  1],
+  ['v.playbackRate',            1],
+  ['v.currentTime',             0],
+  ['typeof v.play',             'function'],
+  ['typeof v.pause',            'function'],
+  ['typeof v.load',             'function'],
+  ['a.preload',                 'auto'],
+  ['/nope\\.mp3$/.test(a.src)', true]
+];
+
+var t = document.getElementById('t');
+
+/* Cells are built element by element rather than with innerHTML: a
+ * detached <tr> has no table context, so the fragment parser drops bare
+ * <td> children and tr.cells comes back empty. */
+function cell(tr, text, cls) {
+  var td = document.createElement('td');
+
+  td.appendChild(document.createTextNode(String(text)));
+  if (cls) { td.className = cls; }
+  tr.appendChild(td);
+  return td;
+}
+
+function row(expr, want, got, ok) {
+  var tr = document.createElement('tr');
+
+  cell(tr, expr, 'v');
+  cell(tr, want, 'v');
+  cell(tr, got, 'v ' + (ok ? 'ok' : 'bad'));
+  t.appendChild(tr);
+}
+
+for (var i = 0; i < cases.length; i++) {
+  var got;
+  try { got = eval(cases[i][0]); } catch (e) { got = 'threw: ' + e; }
+  row(cases[i][0], cases[i][1], got, got === cases[i][1]);
+}
+
+/* Mutating state must round-trip. */
+v.currentTime = 12.5;
+row('v.currentTime after = 12.5', 12.5, v.currentTime, v.currentTime === 12.5);
+v.muted = true;
+row('v.muted after = true', true, v.muted, v.muted === true);
+try {
+  v.volume = 2;
+  row('v.volume = 2', 'IndexSizeError', 'no throw', false);
+} catch (e) {
+  row('v.volume = 2', 'IndexSizeError', e.name, e.name === 'IndexSizeError');
+}
+try {
+  v.buffered.start(0);
+  row('v.buffered.start(0)', 'IndexSizeError', 'no throw', false);
+} catch (e) {
+  row('v.buffered.start(0)', 'IndexSizeError', e.name,
+      e.name === 'IndexSizeError');
+}
+
+/* play() must return a promise, and it must reject. */
+var p = v.play();
+row('v.play() is a Promise', true, p && typeof p.then === 'function',
+    !!(p && typeof p.then === 'function'));
+if (p && p.catch) {
+  p.catch(function (e) {
+    row('play() rejection .name', 'NotSupportedError', e && e.name,
+        !!(e && e.name === 'NotSupportedError'));
+    row('v.error.code after play()', 4, v.error && v.error.code,
+        !!(v.error && v.error.code === 4));
+  });
+}
+
+/* load() queues an error event rather than firing it inline. */
+v.addEventListener('error', function () {
+  row('error event from load()', 'fired', 'fired', true);
+});
+v.load();
+</script>

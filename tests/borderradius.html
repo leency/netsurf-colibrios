@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>border-radius: fill, frame and overflow clip</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { font: 13px sans-serif; background: #fff; color: #222; margin: 16px; }
+h2 { font-size: 14px; margin: 20px 0 8px; }
+.row { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
+.cell { width: 150px; }
+.cap { font-size: 11px; color: #666; margin-top: 4px; }
+
+.plain   { height: 60px; background: #2f6fd0; border-radius: 14px; }
+.pill    { height: 34px; background: #2e9457; border-radius: 999px; }
+.circle  { width: 60px; height: 60px; background: #d1791f; border-radius: 50%; }
+.corners { height: 60px; background: #8a4fc4;
+           border-radius: 0 24px 4px 40px; }
+
+.thin  { height: 60px; border: 1px solid #888; border-radius: 14px;
+         background: #eef; }
+.thick { height: 60px; border: 8px solid #c33; border-radius: 20px;
+         background: #fee; }
+.multi { height: 60px; border-radius: 20px; background: #f7f7f7;
+         border-top: 6px solid #2f6fd0; border-right: 6px solid #2e9457;
+         border-bottom: 6px solid #d1791f; border-left: 6px solid #8a4fc4; }
+.dash  { height: 60px; border: 3px dashed #444; border-radius: 20px; }
+.under { height: 40px; border-bottom: 3px solid #2f6fd0;
+         border-radius: 0 0 18px 18px; }
+.nobg  { height: 60px; border: 2px solid #2f6fd0; border-radius: 50%; }
+
+/* overflow clip: the child deliberately fills the whole box, so with no
+ * rounded clip its square corners stand outside the card's shape. */
+.card  { height: 80px; border-radius: 18px; overflow: hidden; }
+.card > div { width: 100%; height: 100%; background: #2f6fd0; }
+.cardb { height: 80px; border-radius: 18px; overflow: hidden;
+         border: 4px solid #333; }
+.cardb > div { width: 200%; height: 200%; background: #2e9457; }
+
+.onflat { background: #dfe6ef; padding: 12px; }
+.ongrad { padding: 12px;
+          background: linear-gradient(180deg, #2f6fd0, #8a4fc4); }
+.onimg  { padding: 12px; background-image: url(data:image/gif;base64,R0lGODlhCAAIAIAAAOZzHf///yH5BAAAAAAALAAAAAAIAAgAAAIMhI8Bwe2unnRvzgUFADs=); }
+
+.avatar { width: 72px; height: 72px; border-radius: 50%; }
+
+.bigcircle { width: 120px; height: 120px; background: #2f6fd0;
+             border-radius: 50%; }
+.bigr    { height: 100px; background: #2e9457; border-radius: 36px; }
+.bigring { height: 100px; border: 6px solid #8a4fc4; border-radius: 36px;
+           background: #f4effa; }
+.gradr   { height: 100px; border-radius: 36px;
+           background: linear-gradient(135deg, #d1791f, #c33); }
+</style>
+
+<h2>1. Fill and gradient (worked before this change)</h2>
+<div class="row">
+  <div class="cell"><div class="plain"></div><div class="cap">14px radius</div></div>
+  <div class="cell"><div class="pill"></div><div class="cap">pill</div></div>
+  <div class="cell"><div class="circle"></div><div class="cap">50%</div></div>
+  <div class="cell"><div class="corners"></div><div class="cap">four different</div></div>
+</div>
+
+<h2>2. Frame follows the arc</h2>
+<div class="row">
+  <div class="cell"><div class="thin"></div><div class="cap">1px solid</div></div>
+  <div class="cell"><div class="thick"></div><div class="cap">8px solid</div></div>
+  <div class="cell"><div class="multi"></div><div class="cap">four colours &mdash; falls
+      back to bands, so these arcs stay stepped</div></div>
+  <div class="cell"><div class="nobg"></div><div class="cap">ring, no fill</div></div>
+  <div class="cell"><div class="under"></div><div class="cap">bottom edge only</div></div>
+  <div class="cell"><div class="dash"></div><div class="cap">dashed &mdash; falls back
+      to the square painter, corners stay square</div></div>
+</div>
+
+<h2>3. overflow: hidden clips the children to the arc</h2>
+<div class="row">
+  <div class="cell onflat"><div class="card"><div></div></div>
+    <div class="cap">child fills the card, flat backdrop</div></div>
+  <div class="cell onflat"><div class="cardb"><div></div></div>
+    <div class="cap">same, with a 4px frame the child must not cover</div></div>
+  <div class="cell ongrad"><div class="card"><div></div></div>
+    <div class="cap">gradient backdrop &mdash; corners cut in its average colour</div></div>
+  <div class="cell onimg"><div class="card"><div></div></div>
+    <div class="cap">image backdrop &mdash; corners deliberately left square</div></div>
+</div>
+
+<h2>4. Smoothing: the arcs go through the vector rasteriser</h2>
+<div class="row">
+  <div class="cell"><div class="bigcircle"></div><div class="cap">a big circle, where
+      a staircase would be unmissable</div></div>
+  <div class="cell"><div class="bigr"></div><div class="cap">36px radius</div></div>
+  <div class="cell"><div class="bigring"></div><div class="cap">6px frame, both edges
+      smoothed</div></div>
+  <div class="cell"><div class="gradr"></div><div class="cap">gradient fill &mdash; no
+      paint server for the corners, so these stay stepped</div></div>
+</div>
+
+<h2>5. Replaced content</h2>
+<div class="row">
+  <div class="cell onflat">
+    <img class="avatar" alt="avatar"
+         src="data:image/gif;base64,R0lGODlhAQABAIABADJvsP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw==">
+    <div class="cap">&lt;img&gt; with border-radius: 50%</div></div>
+</div>

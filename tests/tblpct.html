@@ -1,0 +1,54 @@
+<!doctype html><meta charset=utf-8><title>table column width = max of its cells</title>
+<meta name="ns-sweep" content="measure">
+<style>
+ body{font:13px Arial;margin:12px}
+ .wrap{width:600px;outline:1px solid #ccc;margin:6px 0}
+ table{border-collapse:separate;border-spacing:0}
+ th,td{padding:0 4px;white-space:nowrap;outline:1px solid #eee}
+ h2{font:bold 13px Arial;margin:14px 0 2px}
+ #out{font:12px monospace;white-space:pre;margin-top:10px}
+</style>
+<h2>a: th 20% + td 100% &mdash; the column takes the MAX of its cells.<br>Chrome: table=600, cells 479,66,55. This is investing.com's quote table.</h2>
+<div class=wrap><table id=a>
+<thead><tr><th style="width:20%">Name</th><th>Last</th><th>Chg.</th></tr></thead>
+<tbody><tr><td style="width:100%">Dow Jones</td><td>54,036.93</td><td>+151.83</td></tr></tbody></table></div>
+<h2>b: th 20% only &mdash; Chrome: table=362, cells 72,157,132</h2>
+<div class=wrap><table id=b>
+<thead><tr><th style="width:20%">Name</th><th>Last</th><th>Chg.</th></tr></thead>
+<tbody><tr><td>Dow Jones</td><td>54,036.93</td><td>+151.83</td></tr></tbody></table></div>
+<h2>c: td 100% only &mdash; Chrome: table=600, cells 479,66,55</h2>
+<div class=wrap><table id=c>
+<thead><tr><th>Name</th><th>Last</th><th>Chg.</th></tr></thead>
+<tbody><tr><td style="width:100%">Dow Jones</td><td>54,036.93</td><td>+151.83</td></tr></tbody></table></div>
+<h2>d: fixed px vs a later 100% &mdash; Chrome takes the percentage (600).<br>NetSurf keeps its long-standing "a fixed width outranks a percentage" rule<br>and gives 241 here. Known difference, left alone: no real page does this.</h2>
+<div class=wrap><table id=d>
+<thead><tr><th style="width:120px">Name</th><th>Last</th><th>Chg.</th></tr></thead>
+<tbody><tr><td style="width:100%">Dow Jones</td><td>54,036.93</td><td>+151.83</td></tr></tbody></table></div>
+<h2>e: two fixed widths in one column &mdash; the larger wins.<br>Chrome: table=274, cells 208,66</h2>
+<div class=wrap><table id=e>
+<thead><tr><th style="width:60px">Name</th><th>Last</th></tr></thead>
+<tbody><tr><td style="width:200px">Dow Jones</td><td>54,036.93</td></tr></tbody></table></div>
+<div id=out></div>
+<script>
+/* Measured TWICE on purpose. The first pass runs from this trailing inline
+ * script, i.e. under the tokeniser and before any layout: NetSurf answers 0
+ * there (a table's auto width cannot be derived from the cascade alone, and
+ * laying out from under the parser is what html_kos_provisional_layout
+ * refuses), while Chrome lays out on demand. Only the `load` row is a
+ * statement about column widths; the `parse` row is a record of what a page
+ * measuring too early sees. */
+function tblpctRow(tag) {
+  let s = tag + ': ';
+  for (const id of ['a','b','c','d','e']) {
+    const t = document.getElementById(id);
+    s += id + ' table=' + t.getBoundingClientRect().width.toFixed(0) +
+      ' cells=' + [...t.rows[0].cells].map(
+        c => c.getBoundingClientRect().width.toFixed(0)).join(',') + '  ';
+  }
+  return s + '\n';
+}
+out.textContent = tblpctRow('parse [before first layout]');
+window.addEventListener('load', function () {
+  out.textContent += tblpctRow('load ');
+});
+</script>

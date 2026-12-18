@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>XPath: document.evaluate() and XPathResult</title>
+<!--
+  There was no XPath in this port at all. google maps writes
+  `XPathResult.FIRST_ORDERED_NODE_TYPE` straight into an evaluate() call, so
+  the missing INTERFACE OBJECT was a ReferenceError before any method was
+  reached, and it took out the timer that builds the map canvas
+  (2026-09-04 sweep: `TIMERFAIL handle=3 err=ReferenceError: XPathResult is
+  not defined`).
+
+  What is here is a whole XPath 1.0 engine in polyfill.js -- lexer, parser,
+  evaluator -- so this fixture is about the grammar and the axes as much as
+  about the entry points. Open it in Chrome first; everything should be green
+  there, and any red is a bug in the fixture, not in the port.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 64em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 34em; font-family: ui-monospace, monospace; }
+#fixtures { position: absolute; left: -9999px; top: 0; }
+</style>
+
+<h1>XPath</h1>
+<p class=lede><code>document.evaluate()</code>, the axes, the function
+library, and the ten result types.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>expression<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=fixtures>
+	<div id="root" lang="en-GB">
+		<h1 id="hh">  Title   here </h1>
+		<div id="main" class="box">
+			<p>first</p>
+			<!-- skip me -->
+			<p class="last">second</p>
+			<a href="https://foo.example/x">link</a>
+		</div>
+		<ul id="list">
+			<li class="a">one</li>
+			<li>two</li>
+			<li class="a">three</li>
+		</ul>
+		<svg id="pic" width="10" height="10"><circle r="4"/><clipPath id="cp"/></svg>
+		<span id="xl" xml:lang="de-AT">de</span>
+	</div>
+</div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+	var SVG_NS = 'http://www.w3.org/2000/svg';
+	var root = document.getElementById('root');
+	var list = document.getElementById('list');
+
+	function show(v) {
+		if (typeof v === 'string') return JSON.stringify(v);
+		if (v === undefined) return 'undefined';
+		if (v === null) return 'null';
+		if (typeof v === 'object') {
+			try {
+				if (v.nodeName) return '<' +
+					v.nodeName.toLowerCase() + '>';
+				return Object.prototype.toString.call(v);
+			} catch (e) { return '[object?]'; }
+		}
+		return String(v);
+	}
+
+	function check(name, want, fn) {
+		var got, ok, cls;
+		try {
+			var r = fn();
+			got = r[0];
+			ok = r[1];
+		} catch (e) {
+			got = 'threw: ' + e;
+			ok = false;
+		}
+		if (ok) { pass++; cls = 'ok'; }
+		else { fail++; cls = 'bad'; }
+
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = show(got);
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	/* `is` compares a rendering of the result against a literal, which is
+	 * what makes a failure readable: the row shows both. */
+	function is(expr, want, render) {
+		check(expr, want, function () {
+			var got = render(expr);
+			return [got, got === want];
+		});
+	}
+
+	function nodes(expr, ctx, resolver) {
+		var r = document.evaluate(expr, ctx || root, resolver || null,
+					  XPathResult.ANY_TYPE, null);
+		var out = [], n;
+
+		while ((n = r.iterateNext()) !== null) out.push(n);
+		return out;
+	}
+	function names(expr, ctx, res) {
+		return nodes(expr, ctx, res).map(function (n) {
+			return n.nodeName;
+		}).join(',');
+	}
+	function texts(expr, ctx, res) {
+		return nodes(expr, ctx, res).map(function (n) {
+			return n.nodeType === 2 ? n.value :
+				(n.textContent !== undefined &&
+				 n.textContent !== null ? n.textContent :
+				 n.nodeValue);
+		}).join('|');
+	}
+	/* Sorted, because ANY_TYPE is the UNORDERED iterator: Chrome hands
+	 * these back in axis order and this engine in document order, and the
+	 * spec allows both. Document order is checked separately, through a
+	 * snapshot, which is the type that does promise it. */
+	function sorted(expr, ctx, res) {
+		return texts(expr, ctx, res).split('|').sort().join('|');
+	}
+	function sortedNames(expr, ctx, res) {
+		return names(expr, ctx, res).split(',').sort().join(',');
+	}
+	function num(expr, res) {
+		return document.evaluate(expr, root, res || null,
+					 XPathResult.NUMBER_TYPE,
+					 null).numberValue;
+	}
+	function str(expr, res) {
+		return document.evaluate(expr, root, res || null,
+					 XPathResult.STRING_TYPE,
+					 null).stringValue;
+	}
+	function bool(expr, res) {
+		return document.evaluate(expr, root, res || null,
+					 XPathResult.BOOLEAN_TYPE,
+					 null).booleanValue;
+	}
+	function svgres(prefix) {
+		return prefix === 's' ? SVG_NS : null;
+	}
+
+	/* ---- the entry points exist -------------------------------------- */
+	group('the interface is there at all');
+
+	check('typeof XPathResult', 'function', function () {
+		var t = typeof XPathResult;
+		return [t, t === 'function'];
+	});
+	check('XPathResult.FIRST_ORDERED_NODE_TYPE (the maps.google idiom)',
+	      '9', function () {
+		var v = XPathResult.FIRST_ORDERED_NODE_TYPE;
+		return [v, v === 9];
+	});
+	check('the constants are on the prototype too', '1', function () {
+		var v = XPathResult.prototype.NUMBER_TYPE;
+		return [v, v === 1];
+	});
+	['evaluate', 'createExpression', 'createNSResolver']
+		.forEach(function (m) {
+		check('typeof document.' + m, 'function', function () {
+			var t = typeof document[m];
+			return [t, t === 'function'];
+		});
+	});
+	check('typeof XPathEvaluator', 'function', function () {
+		var t = typeof XPathEvaluator;
+		return [t, t === 'function'];
+	});
+
+	/* ---- paths -------------------------------------------------------- */
+	group('paths and axes');
+
+	is('.//p', 'first|second', texts);
+	is('/html/body//ul', 'UL', names);
+	is('.//li', 'one|two|three', texts);
+	is('ul/*', 'LI,LI,LI', names);
+	is('.//a/..', 'DIV', names);
+	is('.//ul/.', 'UL', names);
+	is('.//div//p | .//p', 'first|second', texts);
+
+	check('.//li from the list itself', 'one|two|three', function () {
+		var got = texts('li', list);
+		return [got, got === 'one|two|three'];
+	});
+	check('ancestor::*[1] is the parent, not the root', 'DIV',
+	      function () {
+		var got = names('ancestor::*[1]', list);
+		return [got, got === 'DIV'];
+	});
+	check('following-sibling::li', 'two|three', function () {
+		var got = texts('following-sibling::li',
+				list.getElementsByTagName('li')[0]);
+		return [got, got === 'two|three'];
+	});
+	check('preceding-sibling::li', 'one|two (in some order)', function () {
+		var kids = list.getElementsByTagName('li');
+		var got = sorted('preceding-sibling::li', kids[kids.length - 1]);
+		return [got, got === 'one|two'];
+	});
+	check('following:: skips the context subtree', 'LI,LI,LI',
+	      function () {
+		var got = names('following::li',
+				document.getElementById('main'));
+		return [got, got === 'LI,LI,LI'];
+	});
+	check('preceding:: excludes ancestors', '', function () {
+		var got = names('preceding::*[@id="root"]', list);
+		return [got, got === ''];
+	});
+
+	is('.//comment()', '1', function (e) { return String(nodes(e).length); });
+	is('.//a/text()', 'link', texts);
+	is('.//div[@id="main"]/node()', '9', function (e) {
+		return String(nodes(e).length);
+	});
+
+	/* ---- predicates --------------------------------------------------- */
+	group('predicates');
+
+	is('.//li[2]', 'two', texts);
+	is('.//li[last()]', 'three', texts);
+	is('.//li[position()=1]', 'one', texts);
+	is('.//li[@class="a"]', 'one|three', texts);
+	is('.//li[@class="a"][2]', 'three', texts);
+	is('.//a/@href', 'https://foo.example/x', texts);
+	is('.//div[@class]', 'DIV', names);
+	is('.//li[not(@class)]', 'two', texts);
+
+	/* ---- the function library ------------------------------------------ */
+	group('functions');
+
+	is('count(.//li)', '3', function (e) { return String(num(e)); });
+	is('string-length(.//a)', '4', function (e) { return String(num(e)); });
+	is('normalize-space(.//h1)', 'Title here', str);
+	is('substring("12345",0,3)', '12', str);
+	is('substring("12345",2)', '2345', str);
+	is('translate("bar","abc","ABC")', 'BAr', str);
+	is('concat("a","b","c")', 'abc', str);
+	is('substring-before("a/b","/")', 'a', str);
+	is('substring-after("a/b","/")', 'b', str);
+	is('round(-1.5)', '-1', function (e) { return String(num(e)); });
+	is('round(2.5)', '3', function (e) { return String(num(e)); });
+	is('sum(.//s:circle/@r)', '4',
+	   function (e) { return String(num(e, svgres)); });
+	is('local-name(.//ul)', 'ul', str);
+	is('name(.//ul)', 'ul', str);
+	is('id("main")', 'DIV', names);
+	is('contains(.//a/@href,"foo.example")', 'true',
+	   function (e) { return String(bool(e)); });
+	is('starts-with(.//a/@href,"https:")', 'true',
+	   function (e) { return String(bool(e)); });
+	/* lang() reads xml:lang in the XML NAMESPACE. HTML's own `lang` is not
+	 * it, and neither is an `xml:lang` spelled into HTML source -- the
+	 * parser gives that the literal name and no namespace. Chrome answers
+	 * false to both of the rows below; the function is only ever true in a
+	 * document parsed as XML. */
+	is('lang("en")', 'false', function (e) { return String(bool(e)); });
+	is('lang("de") under an HTML xml:lang', 'false', function () {
+		return String(document.evaluate('lang("de")',
+			document.getElementById('xl'), null,
+			XPathResult.BOOLEAN_TYPE, null).booleanValue);
+	});
+
+	/* ---- the operators the lexer has to disambiguate -------------------- */
+	group('operators');
+
+	is('6 div 2', '3', function (e) { return String(num(e)); });
+	is('7 mod 3', '1', function (e) { return String(num(e)); });
+	is('3 * 4', '12', function (e) { return String(num(e)); });
+	is('-3 + 1', '-2', function (e) { return String(num(e)); });
+	is('1=1 and 2=2', 'true', function (e) { return String(bool(e)); });
+	is('1=2 or 2=2', 'true', function (e) { return String(bool(e)); });
+	is('.//li = "two"', 'true', function (e) { return String(bool(e)); });
+	is('.//li != "two"', 'true', function (e) { return String(bool(e)); });
+	is('.//s:circle/@r > 3', 'true',
+	   function (e) { return String(bool(e, svgres)); });
+	is('.//ul | .//h1', 'H1,UL', sortedNames);
+
+	/* ---- names and namespaces ------------------------------------------- */
+	group('names and namespaces');
+
+	/* An unprefixed name test is HTML-only, and case-insensitive inside
+	 * HTML: `.//DIV` finds the div, and `.//circle` does not reach into
+	 * the inline <svg>. Both checked against Chrome. */
+	is('.//DIV', 'DIV', names);
+	is('.//circle', '', names);
+	is('.//clipPath', '', names);
+	check('a prefixed test filters by namespace', 'circle', function () {
+		var got = names('.//s:circle', root, svgres);
+		return [got, got === 'circle'];
+	});
+	check('an SVG name keeps its case', 'clipPath', function () {
+		var got = names('.//s:clipPath', root, svgres);
+		return [got, got === 'clipPath'];
+	});
+	check('...so the lower-cased spelling misses it', '', function () {
+		var got = names('.//s:clippath', root, svgres);
+		return [got, got === ''];
+	});
+	check('the wrong namespace matches nothing', '', function () {
+		var got = names('.//s:circle', root, function () {
+			return 'http://www.w3.org/1999/xhtml';
+		});
+		return [got, got === ''];
+	});
+	check('an unresolvable prefix throws', 'threw', function () {
+		try {
+			names('.//s:circle');
+			return ['no throw', false];
+		} catch (e) { return ['threw', true]; }
+	});
+
+	/* ---- result types ---------------------------------------------------- */
+	group('result types');
+
+	check('a snapshot reports its length', '3', function () {
+		var r = document.evaluate('.//li', root, null,
+			XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+		return [r.snapshotLength, r.snapshotLength === 3];
+	});
+	check('a snapshot IS in document order', 'H1,UL', function () {
+		var r = document.evaluate('.//ul | .//h1', root, null,
+			XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+		var out = [], i;
+
+		for (i = 0; i < r.snapshotLength; i++) {
+			out.push(r.snapshotItem(i).nodeName);
+		}
+		out = out.join(',');
+		return [out, out === 'H1,UL'];
+	});
+	check('...and indexes', 'two', function () {
+		var r = document.evaluate('.//li', root, null,
+			XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+		var t = r.snapshotItem(1).textContent;
+		return [t, t === 'two'];
+	});
+	check('...and answers null past the end', 'null', function () {
+		var r = document.evaluate('.//li', root, null,
+			XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+		return [r.snapshotItem(9), r.snapshotItem(9) === null];
+	});
+	check('FIRST_ORDERED_NODE_TYPE takes the first in document order',
+	      'one', function () {
+		var r = document.evaluate('.//li', root, null,
+			XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+		var t = r.singleNodeValue.textContent;
+		return [t, t === 'one'];
+	});
+	check('...and null when nothing matched', 'null', function () {
+		var r = document.evaluate('.//nope', root, null,
+			XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+		return [r.singleNodeValue, r.singleNodeValue === null];
+	});
+	check('ANY_TYPE picks the type from the value', '1,2,4', function () {
+		var a = document.evaluate('1+1', root, null, 0, null)
+			.resultType;
+		var b = document.evaluate('"s"', root, null, 0, null)
+			.resultType;
+		var c = document.evaluate('.//li', root, null, 0, null)
+			.resultType;
+		var got = [a, b, c].join(',');
+		return [got, got === '1,2,4'];
+	});
+	check('asking a string expression for a node-set throws', 'threw',
+	      function () {
+		try {
+			document.evaluate('"x"', root, null, 7, null);
+			return ['no throw', false];
+		} catch (e) { return ['threw', true]; }
+	});
+
+	/* ---- compiled expressions --------------------------------------------- */
+	group('createExpression');
+
+	check('a malformed expression throws at compile time', 'threw',
+	      function () {
+		try {
+			document.createExpression('.//[', null);
+			return ['no throw', false];
+		} catch (e) { return ['threw', true]; }
+	});
+	check('a compiled expression evaluates', '3', function () {
+		var v = document.createExpression('count(.//li)', null)
+			.evaluate(root, XPathResult.NUMBER_TYPE).numberValue;
+		return [v, v === 3];
+	});
+	check('new XPathEvaluator().evaluate()', '2', function () {
+		var v = new XPathEvaluator().evaluate('count(.//p)', root,
+			null, XPathResult.NUMBER_TYPE, null).numberValue;
+		return [v, v === 2];
+	});
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass +
+			'</b> pass</span> · <span class="' +
+			(fail ? 'bad' : 'ok') + '"><b>' + fail +
+			'</b> fail</span>';
+	}
+
+	summarise();
+	try {
+		console.log('XPATH pass=' + pass + ' fail=' + fail);
+	} catch (e) { }
+}());
+</script>

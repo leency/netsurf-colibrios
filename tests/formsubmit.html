@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ordinary form submission</title>
+<meta name="ns-sweep" content="manual">
+<style>body { font: 14px sans-serif; margin: 12px; }</style>
+</head>
+<body>
+
+<h3>ordinary form submission</h3>
+
+<!--
+  The companion to formclone.html: that one checks who OWNS a control, this
+  one checks that an ordinary parser-built form still submits. Click in the
+  field, type something, press Return. The address bar must land on
+  /echo?q=<what you typed>.
+
+  Worth keeping because the owner fix changed what
+  html_forms_get_form_for_control() gets back from libdom (NULL now, resolved
+  from the tree) for every control that was not parser-built, and the submit
+  path reads the owner to find the form.
+-->
+
+<form action="/echo" method="get">
+  <input name="q" size="30" value="">
+  <button type="submit">submit</button>
+</form>
+
+<p>Expected after Return: <code>/echo?q=&lt;text&gt;</code></p>
+
+<script>
+console.log('VERDICT formsubmit ready');
+</script>
+</body>
+</html>

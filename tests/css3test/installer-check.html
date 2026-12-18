@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>polyfill.js style-property installer</title>
+<pre id="out">running...</pre>
+<script>
+/* Exercise the CSSStyleDeclaration accessor installer from polyfill.js
+ * against a stand-in for the C binding, so its behaviour can be checked
+ * without building or booting anything.
+ *
+ * What is under test is the contract css3test relies on:
+ *   - `camelCase(prop) in style` is true for every property the engine has
+ *   - assigning a value the parser rejects leaves `length` at zero
+ *   - assigning one it accepts makes `length` non-zero and reads back
+ * The installer below is a copy of the one in polyfill.js; if they drift,
+ * this file is testing nothing, so the two are checked against each other by
+ * tools/checkinstaller.mjs.
+ */
+var log = [];
+var failures = 0;
+
+function check(name, got, want) {
+  var ok = got === want;
+  if (!ok) failures++;
+  log.push((ok ? 'ok    ' : 'FAIL  ') + name +
+           (ok ? '' : '  got ' + JSON.stringify(got) +
+                      ' wanted ' + JSON.stringify(want)));
+}
+
+/* ---- stand-in for the binding ---------------------------------------- */
+
+/* The properties the parser accepts, and which values it takes for them.
+ * A real run asks libcss; here a couple of hand-written grammars stand for
+ * it, which is enough to tell whether the installer wires get/set/length
+ * together correctly. */
+var GRAMMAR = {
+  'display': ['block', 'flex', 'grid', 'inline'],
+  'background-color': ['red', 'transparent'],
+  'width': ['10px', 'auto'],
+  'float': ['left', 'right', 'none'],
+  '-webkit-mask-image': ['none'],
+  'grid-template-columns': ['1fr 1fr']
+};
+
+function MockStyle() { this.decls = []; }
+
+MockStyle.prototype.getPropertyValue = function (name) {
+  for (var i = 0; i < this.decls.length; i++) {
+    if (this.decls[i].name === name) return this.decls[i].value;
+  }
+  return '';
+};
+
+MockStyle.prototype.setProperty = function (name, value) {
+  var i;
+  for (i = 0; i < this.decls.length; i++) {
+    if (this.decls[i].name === name) { this.decls.splice(i, 1); break; }
+  }
+  if (value === '') return;                      /* removal */
+  if (!GRAMMAR[name]) return;                    /* unknown property */
+  if (GRAMMAR[name].indexOf(value) < 0) return;  /* value outside grammar */
+  this.decls.push({ name: name, value: value });
+};
+
+Object.defineProperty(MockStyle.prototype, 'length', {
+  get: function () { return this.decls.length; }
+});
+
+/* What CSSStyleDeclaration.bnd publishes: the parser's property list. */
+MockStyle.prototype.__propertyNames = Object.keys(GRAMMAR);
+
+/* ---- the installer, as it appears in polyfill.js --------------------- */
+
+(function installStyleProperties() {
+  var proto = MockStyle.prototype;
+  var names = proto ? proto.__propertyNames : null;
+  var i;
+
+  if (!names || !names.length) return;
+
+function camel(name) {
+    return name.replace(/-([a-z])/g, function (m, c) {
+      return c.toUpperCase();
+    });
+  }
+
+  function install(name, cssName) {
+    /* Something already here is either the generated cssFloat/cssText or
+     * a property the IDL names outright; the generated ones are not
+     * configurable and redefining would throw. */
+    if (Object.getOwnPropertyDescriptor(proto, name)) {
+      return;
+    }
+
+    try {
+      Object.defineProperty(proto, name, {
+        get: function () {
+          return this.getPropertyValue(cssName);
+        },
+        set: function (value) {
+          /* CSSOM: assigning null is assigning the empty string, which
+           * removes the declaration. setProperty() drops anything the
+           * parser will not take, so no check is needed here. */
+          this.setProperty(cssName, value === null ? '' : String(value));
+        },
+        enumerable: true,
+        configurable: true
+      });
+    } catch (e) {
+      /* One property failing to install must not cost the rest. */
+    }
+  }
+
+  for (i = 0; i < names.length; i++) {
+    var cssName = names[i];
+    var jsName = camel(cssName);
+
+    /* The CSS spelling is a valid property name too: CSSOM defines it
+     * for dashed attributes, and `style['background-color']` is common
+     * in code that builds property names at runtime. */
+    install(cssName, cssName);
+    if (jsName !== cssName) {
+      install(jsName, cssName);
+    }
+  }
+
+  /* `float` is a reserved word in the languages CSSOM was written for, so
+   * the IDL attribute is `cssFloat`. The binding defines it; this is the
+   * assertion that it did, since the generic loop cannot produce it. */
+  if (!Object.getOwnPropertyDescriptor(proto, 'cssFloat')) {
+    install('cssFloat', 'float');
+  }
+
+  try {
+    delete proto.__propertyNames;
+  } catch (e) { }
+  }());
+
+/* ---- the contract css3test reads ------------------------------------- */
+
+var style = new MockStyle();
+
+/* Supports.property(): the camelCase spelling must be visible to `in`. */
+check("'display' in style", 'display' in style, true);
+check("'backgroundColor' in style", 'backgroundColor' in style, true);
+check("'background-color' in style", 'background-color' in style, true);
+check("'gridTemplateColumns' in style", 'gridTemplateColumns' in style, true);
+check("'nonesuch' in style", 'nonesuch' in style, false);
+
+/* A vendor property keeps the capitalised leading segment CSSOM gives it. */
+check("'WebkitMaskImage' in style", 'WebkitMaskImage' in style, true);
+
+/* cssFloat is the JS spelling of `float`. */
+check("'cssFloat' in style", 'cssFloat' in style, true);
+
+/* Supports.value(): assign, then count. */
+style.cssText = '';
+style.decls = [];
+style.display = 'flex';
+check('accepted value -> length', style.length, 1);
+check('accepted value reads back', style.display, 'flex');
+
+style.decls = [];
+style.display = 'notakeyword';
+check('rejected value -> length stays 0', style.length, 0);
+check('rejected value reads back empty', style.display, '');
+
+style.decls = [];
+style.backgroundColor = 'red';
+check('dashed and camel are one declaration',
+      style['background-color'], 'red');
+
+style.backgroundColor = '';
+check('empty value removes', style.length, 0);
+
+style.decls = [];
+style.cssFloat = 'left';
+check('cssFloat writes float', style.getPropertyValue('float'), 'left');
+
+/* The list must not survive into script-visible territory. */
+check('__propertyNames removed',
+      '__propertyNames' in MockStyle.prototype, false);
+
+log.push('');
+log.push(failures === 0 ? 'ALL PASS' : failures + ' FAILURES');
+document.getElementById('out').textContent = log.join('\n');
+</script>

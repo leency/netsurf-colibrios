@@ -192,6 +192,7 @@ bool print_draw_next_page(const struct printer *printer,
 	clip.x1 = page_content_width * settings->scale;
 	clip.y1 = page_content_height  * settings->scale;
 
+	memset(&data, 0, sizeof(data));
 	data.x = 0;
 	data.y = -done_height;
 	data.width = 0;

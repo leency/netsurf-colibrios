@@ -1,0 +1,72 @@
+/* TimeRanges binding using duktape and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Copyright 2026 KolibriOS NetSurf port
+ */
+
+/*
+ * A normalised list of time ranges. Nothing here ever buffers, plays or seeks
+ * anything, so every list this engine produces is empty -- which is a
+ * perfectly ordinary state for a real media element too, and code that walks
+ * one already has to cope with `length === 0`.
+ *
+ * start() and end() therefore always throw IndexSizeError, exactly as the
+ * spec requires for an index that is not less than length. That is the point
+ * of implementing it at all: `for (i = 0; i < b.length; i++)` runs zero times
+ * and the page moves on, where an undefined `buffered` would have thrown a
+ * TypeError and taken the rest of the script with it.
+ */
+
+/* One range at most: [start, end), empty unless end is past start. */
+class TimeRanges {
+	private double start;
+	private double end;
+};
+
+init TimeRanges(double start, double end)
+%{
+	priv->start = start;
+	priv->end = end;
+%}
+
+getter TimeRanges::length()
+%{
+	return JS_NewUint32(ctx, priv->end > priv->start ? 1 : 0);
+%}
+
+prologue TimeRanges()
+%{
+#include "javascript/quickjs/nsk_media.h"
+%}
+
+method TimeRanges::start()
+%{
+	int32_t i;
+
+	if (JS_ToInt32(ctx, &i, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (i != 0 || !(priv->end > priv->start)) {
+		return nsk_media_throw_index_size(ctx,
+				"TimeRanges index out of range");
+	}
+	return JS_NewFloat64(ctx, priv->start);
+%}
+
+method TimeRanges::end()
+%{
+	int32_t i;
+
+	if (JS_ToInt32(ctx, &i, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (i != 0 || !(priv->end > priv->start)) {
+		return nsk_media_throw_index_size(ctx,
+				"TimeRanges index out of range");
+	}
+	return JS_NewFloat64(ctx, priv->end);
+%}

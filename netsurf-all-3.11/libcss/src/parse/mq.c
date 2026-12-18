@@ -335,8 +335,9 @@ static css_error mq_parse_range(lwc_string **strings,
 
 	if (value_or_name->type == CSS_TOKEN_NUMBER &&
 			tokenIsChar(parserutils_vector_peek(vector, *ctx), '/')) {
-		/* ratio */
-		error = mq_parse_ratio(vector, ctx, token, &ratio);
+		/* ratio -- the numerator is the value token we just read, not
+		 * the operator token that preceded it. */
+		error = mq_parse_ratio(vector, ctx, value_or_name, &ratio);
 		if (error != CSS_OK) {
 			return error;
 		}
@@ -380,10 +381,10 @@ static css_error mq_parse_range(lwc_string **strings,
 
 		consumeWhitespace(vector, ctx);
 
-		if (value_or_name->type == CSS_TOKEN_NUMBER &&
+		if (value2->type == CSS_TOKEN_NUMBER &&
 				tokenIsChar(parserutils_vector_peek(vector, *ctx), '/')) {
-			/* ratio */
-			error = mq_parse_ratio(vector, ctx, token, &ratio2);
+			/* ratio -- of the second value, from its own token */
+			error = mq_parse_ratio(vector, ctx, value2, &ratio2);
 			if (error != CSS_OK) {
 				return error;
 			}
@@ -399,15 +400,20 @@ static css_error mq_parse_range(lwc_string **strings,
 		return error;
 	}
 	if (name_first) {
-		/* Invert operator */
+		/* Both the stored value and the matcher (select/mq.h) use the
+		 * `<value> op <feature>` orientation, so a `<name> op <value>`
+		 * range must be mirrored: `width >= 960px` == `960px <= width`.
+		 * Mirroring swaps the direction only -- it must NOT change the
+		 * strictness (GTE -> LTE, not LT), or every boundary viewport
+		 * matches the wrong side. */
 		if (op == CSS_MQ_FEATURE_OP_LT) {
-			op = CSS_MQ_FEATURE_OP_GTE;
-		} else if (op == CSS_MQ_FEATURE_OP_LTE) {
 			op = CSS_MQ_FEATURE_OP_GT;
+		} else if (op == CSS_MQ_FEATURE_OP_LTE) {
+			op = CSS_MQ_FEATURE_OP_GTE;
 		} else if (op == CSS_MQ_FEATURE_OP_GT) {
-			op = CSS_MQ_FEATURE_OP_LTE;
-		} else if (op == CSS_MQ_FEATURE_OP_GTE) {
 			op = CSS_MQ_FEATURE_OP_LT;
+		} else if (op == CSS_MQ_FEATURE_OP_GTE) {
+			op = CSS_MQ_FEATURE_OP_LTE;
 		}
 	}
 	result->op = op;
@@ -415,8 +421,13 @@ static css_error mq_parse_range(lwc_string **strings,
 		result->value.type = CSS_MQ_VALUE_TYPE_RATIO;
 		result->value.data.num_or_ratio = ratio;
 	} else {
-		/* num/dim/ident */
-		error = mq_populate_value(&result->value, name_or_value);
+		/* num/dim/ident -- in the `<name> op <value>` form the value is
+		 * the SECOND token; using name_or_value there stored the
+		 * feature name as the value, so the feature could never match
+		 * (mq_match_feature_range_length_op1 requires a dimension) and
+		 * every `@media (width >= Npx)` rule was silently dead. */
+		error = mq_populate_value(&result->value,
+				name_first ? value_or_name : name_or_value);
 		if (error != CSS_OK) {
 			css__mq_feature_destroy(result);
 			return error;
@@ -426,7 +437,7 @@ static css_error mq_parse_range(lwc_string **strings,
 		result->op2 = op2;
 		if (value2_is_ratio) {
 			result->value2.type = CSS_MQ_VALUE_TYPE_RATIO;
-			result->value2.data.num_or_ratio = ratio;
+			result->value2.data.num_or_ratio = ratio2;
 		} else {
 			/* num/dim/ident */
 			error = mq_populate_value(&result->value2, value2);
@@ -749,7 +760,51 @@ static css_error mq_parse_media_in_parens(lwc_string **strings,
 		return error;
 	}
 
-	*cond_or_feature = NULL;
+	/* <general-enclosed>: syntactically fine, semantically unknown (MQ4
+	 * 3.1: evaluates to "unknown", so the query containing it never
+	 * matches, even under `not`).
+	 *
+	 * This used to hand back a NULL part, which both callers stored in
+	 * parts[] and counted -- and every consumer walks parts[i]->type
+	 * without a NULL test. On the host that is a clean segfault; on
+	 * ColibriOS address 0 is the application image, so the read came back
+	 * as code bytes and the walk carried on into a page fault one
+	 * dereference later (mspaintmeme.com: `@media (not(hover))` -- the
+	 * inner `not(hover)` has no space, so it is a FUNCTION token, not a
+	 * <media-not>, and lands here).
+	 *
+	 * Represent it as what the spec says it is: a feature nobody can
+	 * evaluate. mq_condition_known() already answers false for any name
+	 * it does not recognise, so the existing "unknown feature never
+	 * matches" path does the right thing with no consumer changes. The
+	 * name is interned once per sheet parse; "-unknown-" cannot collide
+	 * with a real feature because none starts with a hyphen. */
+	{
+		css_mq_feature *feature;
+		lwc_string *name;
+
+		if (lwc_intern_string("-unknown-", 9, &name) != lwc_error_ok)
+			return CSS_NOMEM;
+
+		feature = calloc(1, sizeof(*feature));
+		if (feature == NULL) {
+			lwc_string_unref(name);
+			return CSS_NOMEM;
+		}
+		feature->name = name;
+		feature->op = CSS_MQ_FEATURE_OP_BOOL;
+		feature->op2 = CSS_MQ_FEATURE_OP_UNUSED;
+
+		result = calloc(1, sizeof(*result));
+		if (result == NULL) {
+			css__mq_feature_destroy(feature);
+			return CSS_NOMEM;
+		}
+		result->type = CSS_MQ_FEATURE;
+		result->data.feat = feature;
+	}
+
+	*cond_or_feature = result;
 	return CSS_OK;
 }
 
@@ -1046,7 +1101,15 @@ static css_error mq_parse_media_query(lwc_string **strings,
 
 	consumeWhitespace(vector, ctx);
 
-	token = parserutils_vector_iterate(vector, ctx);
+	/* A comma ends this member and belongs to the LIST parser: eating
+	 * it here turned every `@media all, (whatever)` first member into
+	 * `not all` and the whole list stopped matching. */
+	token = parserutils_vector_peek(vector, *ctx);
+	if (token != NULL && tokenIsChar(token, ',')) {
+		token = NULL;
+	} else {
+		token = parserutils_vector_iterate(vector, ctx);
+	}
 	if (token != NULL) {
 		if (token->type != CSS_TOKEN_IDENT ||
 				lwc_string_caseless_isequal(token->idata,

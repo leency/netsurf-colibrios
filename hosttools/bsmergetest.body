@@ -1,0 +1,136 @@
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+static struct bs_job *mk(const char *path, uint64_t off, uint32_t size,
+			 int elem, int create, uint8_t fill)
+{
+	struct bs_job *j = calloc(1, sizeof(*j));
+	uint8_t *d = malloc(size ? size : 1);
+
+	memset(d, fill, size);
+	strcpy(j->path, path);
+	j->offset = off; j->size = size; j->elem_idx = elem;
+	j->create = create; j->data = d;
+	return j;
+}
+static struct bs_job *chain(struct bs_job **v, int n)
+{
+	int i;
+	for (i = 0; i < n; i++) v[i]->next = (i + 1 < n) ? v[i + 1] : NULL;
+	return v[0];
+}
+static struct bs_job *find(struct bs_job *l, uint64_t off, const char *p)
+{
+	for (; l; l = l->next)
+		if (l->offset == off && strcmp(l->path, p) == 0) return l;
+	return NULL;
+}
+static int count(struct bs_job *l) { int n = 0; for (; l; l = l->next) n++; return n; }
+
+int main(void)
+{
+	const size_t SLOT = 1u << BLOCK_DATA_SIZE;	/* 8192 */
+
+	/* 1. three consecutive blocks of one file fuse into one run */
+	{
+		struct bs_job *v[3], *l, *h;
+		v[0] = mk("dblk/A", 0 * SLOT, 100, 0, 0, 0xA1);
+		v[1] = mk("dblk/A", 1 * SLOT, 200, 0, 0, 0xB2);
+		v[2] = mk("dblk/A", 2 * SLOT, 300, 0, 0, 0xC3);
+		l = bs_merge_runs(chain(v, 3));
+		CHECK(count(l) == 3);
+		h = find(l, 0, "dblk/A");
+		CHECK(h->staging != NULL);
+		CHECK(h->runs == 3);
+		CHECK(h->in_run == 0);
+		/* exact size: two whole slots plus the last member's bytes */
+		CHECK(h->run_size == 2 * SLOT + 300);
+		CHECK(find(l, 1 * SLOT, "dblk/A")->in_run == 1);
+		CHECK(find(l, 2 * SLOT, "dblk/A")->in_run == 1);
+		/* every member's bytes land at its own slot, gaps zeroed */
+		CHECK(h->staging[0] == 0xA1 && h->staging[99] == 0xA1);
+		CHECK(h->staging[100] == 0x00 && h->staging[SLOT - 1] == 0x00);
+		CHECK(h->staging[SLOT] == 0xB2 && h->staging[SLOT + 199] == 0xB2);
+		CHECK(h->staging[SLOT + 200] == 0x00);
+		CHECK(h->staging[2 * SLOT] == 0xC3);
+		CHECK(h->staging[h->run_size - 1] == 0xC3);
+	}
+	/* 2. a gap in the block sequence breaks the run */
+	{
+		struct bs_job *v[3], *l;
+		v[0] = mk("dblk/A", 0 * SLOT, 10, 0, 0, 1);
+		v[1] = mk("dblk/A", 1 * SLOT, 10, 0, 0, 2);
+		v[2] = mk("dblk/A", 5 * SLOT, 10, 0, 0, 3);
+		l = bs_merge_runs(chain(v, 3));
+		CHECK(find(l, 0, "dblk/A")->runs == 2);
+		CHECK(find(l, 5 * SLOT, "dblk/A")->staging == NULL);
+		CHECK(find(l, 5 * SLOT, "dblk/A")->in_run == 0);
+	}
+	/* 3. different files never fuse, even at matching offsets */
+	{
+		struct bs_job *v[2], *l;
+		v[0] = mk("dblk/A", 0 * SLOT, 10, 0, 0, 1);
+		v[1] = mk("mblk/A", 1 * SLOT, 10, 1, 0, 2);
+		l = bs_merge_runs(chain(v, 2));
+		CHECK(find(l, 0, "dblk/A")->staging == NULL);
+		CHECK(find(l, 1 * SLOT, "mblk/A")->staging == NULL);
+	}
+	/* 4. own-file jobs are never merged */
+	{
+		struct bs_job *v[2], *l;
+		v[0] = mk("d/AB/XYZ", 0, 4096, 0, 1, 1);
+		v[1] = mk("d/AB/XYZ", SLOT, 4096, 0, 1, 2);
+		l = bs_merge_runs(chain(v, 2));
+		for (; l; l = l->next) { CHECK(l->staging == NULL); CHECK(l->in_run == 0); }
+	}
+	/* 5. a run stops at BS_JOB_CHUNK */
+	{
+		struct bs_job *v[16], *l, *h;
+		int i, runs = 0;
+		for (i = 0; i < 16; i++)
+			v[i] = mk("dblk/A", (uint64_t) i * SLOT, 4096, 0, 0, (uint8_t) i);
+		l = bs_merge_runs(chain(v, 16));
+		CHECK(count(l) == 16);
+		for (h = l; h; h = h->next) {
+			if (h->staging != NULL) {
+				CHECK(h->run_size <= BS_JOB_CHUNK);
+				runs++;
+			}
+		}
+		CHECK(runs >= 2);	/* 16 * 8 KB cannot be one 64 KB run */
+		/* every job is written exactly once: a head or a member */
+		for (h = l; h; h = h->next)
+			CHECK((h->staging != NULL) || (h->in_run == 1) ||
+			      (h->staging == NULL && h->in_run == 0));
+	}
+	/* 6. an oversized element is never merged (the guard) */
+	{
+		struct bs_job *v[2], *l;
+		v[0] = mk("dblk/A", 0 * SLOT, SLOT + 1, 0, 0, 1);	/* bogus */
+		v[1] = mk("dblk/A", 1 * SLOT, 10, 0, 0, 2);
+		l = bs_merge_runs(chain(v, 2));
+		CHECK(find(l, 0, "dblk/A")->staging == NULL);
+		CHECK(find(l, 1 * SLOT, "dblk/A")->in_run == 0);
+	}
+	/* 7. the list keeps every job, ordered, with a single head per run */
+	{
+		struct bs_job *v[5], *l, *h;
+		int seen = 0;
+		v[0] = mk("dblk/A", 3 * SLOT, 10, 0, 0, 1);
+		v[1] = mk("dblk/A", 1 * SLOT, 10, 0, 0, 2);
+		v[2] = mk("dblk/A", 2 * SLOT, 10, 0, 0, 3);
+		v[3] = mk("dblk/A", 0 * SLOT, 10, 0, 0, 4);
+		v[4] = mk("dblk/A", 4 * SLOT, 10, 0, 0, 5);
+		l = bs_merge_runs(chain(v, 5));
+		CHECK(count(l) == 5);
+		for (h = l; h; h = h->next) {
+			if (h->next) CHECK(h->offset < h->next->offset);
+			if (h->staging) seen++;
+		}
+		CHECK(seen == 1);	/* all five are consecutive: one run */
+		CHECK(l->runs == 5);
+		CHECK(l->run_size == 4 * SLOT + 10);
+	}
+	printf(fails ? "%d CHECK(s) failed\n" : "all merge checks passed\n", fails);
+	return fails != 0;
+}

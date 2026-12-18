@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>scroll / resize events</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  .tall { height: 4000px; background: linear-gradient(#eee, #ccc); }
+  #out { position: fixed; top: 0; left: 0; padding: 8px; background: #fff;
+         border: 1px solid #333; white-space: pre; }
+</style>
+</head>
+<body>
+<div id="out">running...</div>
+<div class="tall"></div>
+
+<script>
+/* What this checks
+ *
+ * 1. window.scrollTo() must produce a `scroll` event. It reaches the front end
+ *    through browser_window_set_scroll_offset(), which is a different path
+ *    from the user dragging the scrollbar.
+ * 2. The event must arrive at BOTH document listeners (it bubbles) and window
+ *    listeners (Window is not a DOM node in this port, so it is delivered
+ *    separately).
+ * 3. It must be asynchronous: firing it from inside scrollTo() would re-enter
+ *    the engine underneath the frame that called it.
+ * 4. Repeated scrolling must keep producing events, not just the first one.
+ *
+ * `resize` is only observable when something resizes the window, so this
+ * merely registers for it and reports whether one ever arrived.
+ */
+var doc = 0, win = 0, resized = 0, sync = false, inCall = false;
+
+document.addEventListener('scroll', function () { doc++; if (inCall) sync = true; });
+window.addEventListener('scroll', function () { win++; if (inCall) sync = true; });
+window.addEventListener('resize', function () { resized++; });
+
+function say(msg) {
+  document.getElementById('out').textContent = msg;
+  console.log('SCROLLEVT ' + msg);
+}
+
+window.onload = function () {
+  say('listeners registered, scrollY=' + window.scrollY);
+
+  setTimeout(function () {
+    inCall = true;
+    window.scrollTo(0, 800);
+    inCall = false;
+
+    setTimeout(function () {
+      var first = 'after scrollTo(0,800): scrollY=' + window.scrollY +
+                  ' doc=' + doc + ' win=' + win + ' sync=' + sync;
+      console.log('SCROLLEVT ' + first);
+
+      /* A second scroll must be reported too -- a one-shot would look like
+       * a pass here and still leave a lazy loader dead after the first
+       * screen. */
+      var wasDoc = doc, wasWin = win;
+      window.scrollTo(0, 1600);
+
+      setTimeout(function () {
+        say(first + '\nafter second scrollTo: scrollY=' + window.scrollY +
+            ' doc+' + (doc - wasDoc) + ' win+' + (win - wasWin) +
+            '\nresize events: ' + resized +
+            '\n' + ((doc > 0 && win > 0 && !sync &&
+                     doc > wasDoc && win > wasWin) ? 'PASS' : 'FAIL'));
+      }, 300);
+    }, 300);
+  }, 300);
+};
+</script>
+</body>
+</html>

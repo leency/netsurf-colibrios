@@ -26,6 +26,7 @@
 #define NETSURF_BROWSER_WINDOW_H_
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #include "utils/errors.h"
@@ -33,6 +34,7 @@
 #include "netsurf/console.h"
 
 struct browser_window;
+struct content;
 struct hlcache_handle;
 struct gui_window;
 struct history;
@@ -144,7 +146,17 @@ enum browser_window_nav_flags {
 	BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE = (1 << 3),
 
 	/** Internal navigation (set only by core features using such) */
-	BW_NAVIGATE_INTERNAL            = (1 << 4)
+	BW_NAVIGATE_INTERNAL            = (1 << 4),
+
+	/** The target came from a fragment-only href ("#", "#foo" or "").
+	 *
+	 * Such a navigation is same-document and must never refetch. The
+	 * URL alone cannot express this for the empty-fragment forms: nsurl
+	 * drops a trailing '#', so <a href="#"> joins to exactly the current
+	 * document URL with no fragment component, which is indistinguishable
+	 * from a link back to the same page (which does reload).
+	 */
+	BW_NAVIGATE_FRAGMENT            = (1 << 5)
 };
 
 /**
@@ -235,6 +247,69 @@ nserror browser_window_navigate_up(struct browser_window *bw, bool new_window);
 struct nsurl* browser_window_access_url(const struct browser_window *bw);
 
 /**
+ * Access the address the loaded document currently claims.
+ *
+ * The same as browser_window_access_url() except after history.pushState(),
+ * which moves a document's address without refetching it. Anything reporting
+ * the address to the page -- location, document.URL, the URL bar -- wants
+ * this; anything about the fetch itself wants browser_window_access_url().
+ *
+ * \param bw browser window
+ * \return pointer to nsurl. Doesn't create a ref for caller.
+ *
+ * \note guaranteed to return a valid nsurl ptr, never returns NULL.
+ */
+struct nsurl* browser_window_access_document_url(const struct browser_window *bw);
+
+/**
+ * Should a script-initiated navigation to \a url be refused?
+ *
+ * The request blocker only sees subresource fetches, which is the whole
+ * story for an ad or a beacon but not for an anti-adblock loader: block its
+ * script and the page's inline stub answers by driving the TOP window to the
+ * vendor's report host. notebookcheck.com does exactly that, and the target
+ * does not even resolve, so the reader is left on an error page. This is the
+ * gate for that -- the same blocklist, applied to a navigation the user did
+ * not ask for.
+ *
+ * Only ever consulted for navigations JS started. A typed address or a
+ * clicked link is the user asking by name and is never refused, whatever the
+ * lists say.
+ *
+ * \param bw   window the script is navigating
+ * \param url  where it wants to go
+ * \return true if the caller should silently do nothing
+ */
+bool browser_window_nav_blocked(struct browser_window *bw, struct nsurl *url);
+
+/**
+ * Whether the window's address and history speak for this content.
+ *
+ * True for the content on display, and also for one that is still parsing once
+ * it has opened its own history entry -- which is what lets a script running
+ * during the parse read its own document's address rather than the address of
+ * the page it is replacing.
+ *
+ * \param bw browser window
+ * \param c  content to test
+ * \return true if browser_window_access_document_url() describes `c`.
+ */
+bool browser_window_is_current_document(const struct browser_window *bw,
+					struct content *c);
+
+/**
+ * Access the URL that referred the browser window to its current page.
+ *
+ * This is the referrer of the committed navigation, which is what
+ * document.referrer must report.
+ *
+ * \param bw browser window
+ * \return pointer to nsurl, or NULL if the page was not reached from another.
+ *         Doesn't create a ref for caller.
+ */
+struct nsurl* browser_window_access_referrer(const struct browser_window *bw);
+
+/**
  * Access a browser window's URL.
  *
  * \param[in]  bw        browser window
@@ -289,6 +364,156 @@ bool browser_window_has_content(struct browser_window *bw);
  */
 struct hlcache_handle *browser_window_get_content(struct browser_window *bw);
 
+/**
+ * ColibriOS: the content a browser window is still loading, or NULL.
+ *
+ * A freshly appended <iframe>'s about:blank sits here, fetched and parsed,
+ * until the scheduled box conversion makes it READY -- which never happens
+ * from inside the script that appended it. The frame getters use this to
+ * finish that conversion by hand.
+ */
+struct hlcache_handle *browser_window_get_loading_content(
+		struct browser_window *bw);
+
+/**
+ * ColibriOS: the content a redraw of this window paints -- the loading
+ * content once it has a layout (see browser_window_redraw), else the
+ * current one. NULL when the window shows nothing.
+ */
+struct hlcache_handle *browser_window_kos_paint_content(struct browser_window *bw);
+
+/**
+ * ColibriOS: the content the window is loading, or the current one when
+ * no load is in flight. The handle to ask for a mid-load layout on.
+ */
+struct hlcache_handle *browser_window_kos_load_content(struct browser_window *bw);
+
+/**
+ * ColibriOS: the content THIS window is fetching for itself, or NULL when
+ * it is not navigating -- even if a child frame under it is. The throbber
+ * cannot tell the two apart: it starts on the root for any frame in the
+ * tree, and a recaptcha or ad iframe that appears after the page said
+ * Done restarted the load timing and left the status bar (and the
+ * autotest's .sts) describing that iframe's 0.4 s instead of the page's
+ * 34 s. Only the root's own navigation opens a measurement.
+ */
+struct hlcache_handle *browser_window_kos_navigating(struct browser_window *bw);
+
+/**
+ * ColibriOS: record that a redraw of this window reached the SCREEN.
+ *
+ * Called by the front end after its own browser_window_redraw(), and not
+ * by the screenshot path -- rendering into a buffer nobody looked at is
+ * not the page being up. Feeds browser_window_kos_longrun_wanted().
+ */
+void browser_window_kos_note_painted(struct browser_window *bw);
+
+/**
+ * ColibriOS: is the next redraw the FIRST to show a newly loading document?
+ *
+ * True from the moment the loading content gains a layout until a redraw
+ * reaches the screen with it. The front end resets its scroll offsets at
+ * that point, so the new page never appears at the old page's position.
+ */
+bool browser_window_kos_first_paint_pending(struct browser_window *bw);
+
+/**
+ * ColibriOS: may a long-running script's interrupt lay this window out and
+ * paint it?
+ *
+ * True while the window is not yet showing the document that is running --
+ * a load in flight, or a content that became current without ever being
+ * redrawn. False once the page is on screen: painting from inside one JS
+ * callback would show the DOM's transient states.
+ */
+bool browser_window_kos_longrun_wanted(struct browser_window *bw);
+
+/**
+ * Is the document shown in this window (or the top-level window above it)
+ * the OUTGOING one of a navigation in flight?
+ *
+ * True from the moment the top-level window starts fetching a replacement
+ * until that replacement becomes current (or the fetch is stopped). The
+ * content on display -- and every iframe under it -- is doomed for that
+ * whole span; a content that has not been opened yet (the replacement
+ * itself) has no window and never answers true.
+ *
+ * \param bw  browser window, top-level or iframe; NULL answers false
+ */
+bool browser_window_is_replacing(struct browser_window *bw);
+
+
+/**
+ * Get the dimensions of the area a browser window occupies.
+ *
+ * Also declared in desktop/browser_private.h, which the content handlers
+ * cannot include; layout needs it to tell whether an iframe's box actually
+ * changed size before paying for a reformat.
+ *
+ * \param  bw      The browser window to get dimensions of
+ * \param  width   Updated to the browser window viewport width
+ * \param  height  Updated to the browser window viewport height
+ * \return NSERROR_OK and width and height updated otherwise error code
+ */
+nserror browser_window_get_dimensions(struct browser_window *bw,
+		int *width, int *height);
+
+/**
+ * Get the browser window an iframe or frame is embedded in.
+ *
+ * A nested document's viewport is decided by its parent's layout, so anything
+ * that has to be up to date before the child can be measured -- a pending
+ * re-box, a scripted resize -- lives up here.
+ *
+ * \param bw  browser window
+ * \return the parent window, or NULL for a top-level one
+ */
+struct browser_window *browser_window_get_parent(struct browser_window *bw);
+
+/**
+ * Get the number of child browsing contexts (iframes) a window has.
+ *
+ * \param bw browser window
+ * \return the child count, 0 if there are none
+ */
+int browser_window_get_child_count(struct browser_window *bw);
+
+/**
+ * Get one of a window's child browsing contexts.
+ *
+ * \param bw    browser window
+ * \param index child index, in document order
+ * \return the child window, or NULL if \a index is out of range
+ */
+struct browser_window *browser_window_get_child(struct browser_window *bw,
+						int index);
+
+/**
+ * Get a window's stable handle, assigning one if it has none yet.
+ *
+ * The handle identifies the window for as long as it exists and is never
+ * reused afterwards, so it can be held by things that outlive the window --
+ * notably JS objects, which must never be given a raw browser_window pointer.
+ *
+ * \param bw browser window
+ * \return the handle, or 0 if \a bw is NULL or none could be assigned
+ */
+uint32_t browser_window_get_id(struct browser_window *bw);
+
+/**
+ * Resolve a handle from browser_window_get_id() back to a window.
+ *
+ * \param id a handle
+ * \return the window, or NULL if it has been destroyed
+ */
+struct browser_window *browser_window_from_id(uint32_t id);
+
+/**
+ * Whether \a bw is a window that exists right now: initialised and not yet
+ * destroyed. For code holding a raw pointer that may have outlived it.
+ */
+bool browser_window_is_live(const struct browser_window *bw);
+
 
 /**
  * Set the dimensions of the area a browser window occupies
@@ -299,6 +524,41 @@ struct hlcache_handle *browser_window_get_content(struct browser_window *bw);
  */
 void browser_window_set_dimensions(struct browser_window *bw,
 		int width, int height);
+
+
+/**
+ * Get the scroll offset of a browser window's viewport.
+ *
+ * The offset lives in the front end (or in the core scrollbars for a
+ * core-managed window), which is why it is not readable from the content.
+ * Needed to turn the document coordinates the box tree works in into the
+ * viewport coordinates CSSOM-view APIs report.
+ *
+ * \param  bw  The browser window to get the scroll offset of
+ * \param  sx  Updated to the horizontal scroll offset in pixels
+ * \param  sy  Updated to the vertical scroll offset in pixels
+ * \return NSERROR_OK, or NSERROR_NOT_IMPLEMENTED with sx and sy zeroed
+ *         if the front end does not report scroll offsets
+ */
+nserror browser_window_get_scroll(struct browser_window *bw,
+		int *sx, int *sy);
+
+
+/**
+ * Scroll a browser window's viewport to an absolute offset.
+ *
+ * The counterpart of browser_window_get_scroll(), for the scripted scrolling
+ * APIs: window.scrollTo(), documentElement.scrollTop and scrollIntoView() all
+ * come down to "put the viewport here". Negative offsets are clamped to zero;
+ * offsets past the end of the document are clamped by the front end.
+ *
+ * \param  bw  The browser window to scroll
+ * \param  sx  Horizontal scroll offset in pixels
+ * \param  sy  Vertical scroll offset in pixels
+ * \return NSERROR_OK on success or appropriate error code.
+ */
+nserror browser_window_set_scroll_offset(struct browser_window *bw,
+		int sx, int sy);
 
 
 /**
@@ -443,6 +703,14 @@ nserror browser_window_refresh_url_bar(struct browser_window *bw);
  */
 void browser_window_mouse_click(struct browser_window *bw,
 		browser_mouse_state mouse, int x, int y);
+
+/**
+ * Right-button press/release for the page's own context menu.
+ *
+ * \return true if the page cancelled contextmenu (skip the native menu)
+ */
+bool browser_window_contextmenu(struct browser_window *bw,
+		bool press, int x, int y);
 
 
 /**
@@ -707,6 +975,17 @@ nserror browser_window_debug(struct browser_window *bw, enum content_debug op);
  * \return NSERROR_OK
  */
 nserror browser_window_get_name(struct browser_window *bw, const char **name);
+
+/**
+ * Push the current content's title to the front end again.
+ *
+ * The window and tab label are set when a content becomes current; a title
+ * that changes afterwards (`document.title = ...` from script) has to be
+ * announced by hand. A frame or a window without a front end is a no-op.
+ *
+ * \param bw  browser window whose content's title changed
+ */
+void browser_window_refresh_title(struct browser_window *bw);
 
 /**
  * Set a browsing contexts name.

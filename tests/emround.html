@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>em length rounding</title>
+<style>
+  /* 20px font, so every value below is a whole number of pixels:
+   * 0.2em = 4, 0.4em = 8, 1.2em = 24, 0.05em = 1. A negative one that comes
+   * back one pixel further out than its positive twin is a floor() where a
+   * round() belongs -- 0.2 is not representable in libcss's 22.10 fixed
+   * point, so -0.2em arrives as -4.0039 and floors to -5.
+   *
+   * acid3's <body> is `margin: -0.2em 0 0 -0.2em` at 20px, which is how one
+   * pixel of its red marker square stayed visible. */
+  html, body { margin: 0; padding: 0; font: 20px/1 sans-serif; }
+  .rail { position: relative; width: 400px; height: 22px;
+          background: #eee; margin-bottom: 2px; }
+  .rail div { position: absolute; top: 0; width: 10px; height: 20px;
+              background: red; left: 100px; }
+  #mn02 { margin-left: -0.2em; }
+  #mp02 { margin-left:  0.2em; }
+  #mn04 { margin-left: -0.4em; }
+  #mp04 { margin-left:  0.4em; }
+  #mn12 { margin-left: -1.2em; }
+  #mp12 { margin-left:  1.2em; }
+  #tn02 { margin-top:  -0.2em; }
+  #base  { }
+  /* the same value as a width, where the sign cannot be tested but the
+   * magnitude can */
+  #w02 { width: 0.2em; }
+  #w12 { width: 1.2em; }
+</style>
+</head>
+<body>
+<div class="rail"><div id="base"></div></div>
+<div class="rail"><div id="mn02"></div></div>
+<div class="rail"><div id="mp02"></div></div>
+<div class="rail"><div id="mn04"></div></div>
+<div class="rail"><div id="mp04"></div></div>
+<div class="rail"><div id="mn12"></div></div>
+<div class="rail"><div id="mp12"></div></div>
+<div class="rail"><div id="tn02"></div></div>
+<div class="rail"><div id="w02"></div></div>
+<div class="rail"><div id="w12"></div></div>
+<pre id="out">running</pre>
+<script>
+window.addEventListener('load', function () {
+  setTimeout(function () {
+    var want = {
+      base: [0, 0, 10], mn02: [-4, 0, 10], mp02: [4, 0, 10],
+      mn04: [-8, 0, 10], mp04: [8, 0, 10],
+      mn12: [-24, 0, 10], mp12: [24, 0, 10],
+      tn02: [0, -4, 10], w02: [0, 0, 4], w12: [0, 0, 24]
+    };
+    var b = document.getElementById('base').getBoundingClientRect();
+    var ids = Object.keys(want), i, bad = 0;
+    /* Into the page as well as the console: an unattended sweep reads
+     * the DOM text, and a console-only fixture looks blank to it. */
+    var lines = [];
+    for (i = 0; i < ids.length; i++) {
+      var id = ids[i];
+      var r = document.getElementById(id).getBoundingClientRect();
+      var rail = document.getElementById(id).parentNode
+                     .getBoundingClientRect();
+      var dx = Math.round(r.left - b.left);
+      var dy = Math.round(r.top - (rail.top + (b.top - b.top)));
+      var w = Math.round(r.width);
+      var ok = dx === want[id][0] && dy === want[id][1] &&
+               w === want[id][2];
+      if (!ok) bad++;
+      var line = 'EMR ' + id + ' dx=' + dx + ' dy=' + dy + ' w=' + w +
+                 ' want ' + want[id].join(',') + ' ' +
+                 (ok ? 'PASS' : 'FAIL');
+      console.log(line);
+      lines.push(line);
+    }
+    console.log('EMR bad=' + bad);
+    lines.push(bad ? 'FAIL ' + bad + ' of ' + ids.length +
+                     ' em lengths rounded the wrong way'
+                   : 'PASS all ' + ids.length + ' em lengths');
+    document.getElementById('out').textContent = lines.join('\n');
+    document.title = bad ? 'em rounding: ' + bad + ' FAIL'
+                         : 'em rounding: all pass';
+  }, 600);
+});
+</script>
+</body>
+</html>

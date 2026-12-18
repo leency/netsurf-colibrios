@@ -1,0 +1,115 @@
+/* Binding for the Web Cryptography API's Crypto interface.
+ *
+ * See WebIDL/webcrypto.idl for why getRandomValues(), randomUUID() and a
+ * digest-only SubtleCrypto are all that is here.
+ *
+ * The randomness is the platform CSPRNG (kolibrios/kolibri_random.h), the
+ * same generator TLS handshakes use. Nothing here ever falls back to a weaker
+ * source: a page that asks for random values and silently gets predictable
+ * ones is worse off than a page that sees the call throw, because the failure
+ * would surface as a security bug in whatever the page built on top.
+ */
+
+class Crypto {
+	private JSValue subtle;
+};
+
+prologue Crypto()
+%{
+#include <string.h>
+
+#include "kolibrios/kolibri_random.h"
+
+/* getRandomValues() takes an integer-typed array and nothing else: float
+ * arrays are rejected because a random bit pattern is not a meaningful float
+ * (some are NaN), and a bare ArrayBuffer or DataView because the spec takes a
+ * view with an element type. The element type is intrinsic to the array, so
+ * a subclass (`class Buffer extends Uint8Array`, the Buffer shim every
+ * Next.js bundle carries) is accepted like its base. */
+static bool nsk_is_integer_typed_array(JSValueConst v)
+{
+	switch (JS_GetTypedArrayType(v)) {
+	case JS_TYPED_ARRAY_UINT8C:
+	case JS_TYPED_ARRAY_INT8:
+	case JS_TYPED_ARRAY_UINT8:
+	case JS_TYPED_ARRAY_INT16:
+	case JS_TYPED_ARRAY_UINT16:
+	case JS_TYPED_ARRAY_INT32:
+	case JS_TYPED_ARRAY_UINT32:
+	case JS_TYPED_ARRAY_BIG_INT64:
+	case JS_TYPED_ARRAY_BIG_UINT64:
+		return true;
+	default:
+		return false;
+	}
+}
+%}
+
+method Crypto::getRandomValues()
+%{
+	uint8_t *data;
+	size_t size = 0;
+
+	(void) priv;
+	if (!nsk_is_integer_typed_array(argv[0])) {
+		return nsq_throw_dom_named(ctx, "TypeMismatchError",
+			"getRandomValues expects an integer typed array");
+	}
+	data = nsq_bytes(ctx, argv[0], &size);
+	if (data == NULL && size != 0) {
+		return nsq_throw_dom_named(ctx, "TypeMismatchError",
+			"getRandomValues array is detached");
+	}
+	/* The spec's hard limit, so that a page cannot drain the generator. */
+	if (size > 65536) {
+		return nsq_throw_dom_named(ctx, "QuotaExceededError",
+			"getRandomValues supports at most 65536 bytes");
+	}
+	if (size > 0 && nsk_random_bytes(data, size) != 0) {
+		return nsq_throw_dom_named(ctx, "OperationError",
+			"no random source available");
+	}
+	/* Filled in place; the return value is the very same object, which is
+	 * what lets scripts write `const b = crypto.getRandomValues(new
+	 * Uint8Array(16))`. */
+	return JS_DupValue(ctx, argv[0]);
+%}
+
+/* Memoised the same way Window::crypto memoises this object: `crypto.subtle
+ * === crypto.subtle` has to hold, and scripts do cache the reference. */
+getter Crypto::subtle()
+%{
+	if (JS_IsUndefined(priv->subtle)) {
+		JSValue s = nsq_subtle_crypto___new(ctx);
+
+		if (JS_IsException(s)) {
+			return s;
+		}
+		priv->subtle = s;
+	}
+	return JS_DupValue(ctx, priv->subtle);
+%}
+
+method Crypto::randomUUID()
+%{
+	unsigned char b[16];
+	char uuid[37];
+
+	if (nsk_random_bytes(b, sizeof(b)) != 0) {
+		return nsq_throw_dom_named(ctx, "OperationError",
+			"no random source available");
+	}
+
+	/* RFC 9562 version 4, variant 1: the version nibble and the two
+	 * variant bits are fixed, the other 122 bits are random. */
+	b[6] = (unsigned char)((b[6] & 0x0f) | 0x40);
+	b[8] = (unsigned char)((b[8] & 0x3f) | 0x80);
+
+	snprintf(uuid, sizeof(uuid),
+		 "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+		 "%02x%02x%02x%02x%02x%02x",
+		 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+		 b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+
+	return JS_NewString(ctx, uuid);
+%}

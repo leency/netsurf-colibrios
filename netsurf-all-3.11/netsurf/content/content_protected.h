@@ -77,6 +77,7 @@ struct content_handler {
 	nserror (*mouse_action)(struct content *c, struct browser_window *bw,
 			browser_mouse_state mouse, int x, int y);
 	bool (*keypress)(struct content *c, uint32_t key);
+	bool (*keyup)(struct content *c, uint32_t key);
 	bool (*redraw)(struct content *c, struct content_redraw_data *data,
 			const struct rect *clip,
 			const struct redraw_context *ctx);
@@ -100,6 +101,20 @@ struct content_handler {
 	void (*add_user)(struct content *c);
 	void (*remove_user)(struct content *c);
 	bool (*exec)(struct content *c, const char *src, size_t srclen);
+
+	/**
+	 * fire a window-targetted event in the content's script environment
+	 *
+	 * \param c The content
+	 * \param type Event type, e.g. "popstate"
+	 * \param state_json Optional JSON-encoded value exposed as the
+	 *                   event's .state property, or NULL for none
+	 * \return true unless the content has a script environment and
+	 *         delivery failed within it
+	 */
+	bool (*fire_window_event)(struct content *c, const char *type,
+			const char *state_json);
+
 	bool (*saw_insecure_objects)(struct content *c);
 
 	/**
@@ -157,6 +172,20 @@ struct content_handler {
 	 * There must be one content per user for this type.
 	 */
 	bool no_share;
+
+	/**
+	 * The URL fragment selects WHAT this content is, not just where to
+	 * scroll to, so two requests may share a content only when their
+	 * fragments match exactly.
+	 *
+	 * Set by image/svg.c: the low-level cache defragments before it keys
+	 * an object, so one sprite file backs every `sprite.svg#icon;fill=...`
+	 * that points into it, and the fragment is all that distinguishes the
+	 * symbol (and colour) actually drawn. Contents of a type that sets
+	 * this may be shared despite \a no_share, but only under that rule --
+	 * a fragmentless request keeps a content of its own.
+	 */
+	bool fragment_scoped;
 };
 
 /**
@@ -189,6 +218,16 @@ struct content {
 	lwc_string *mime_type;
 
 	/**
+	 * Fragment of the URL this content was requested by, or NULL.
+	 *
+	 * Not derivable from the content's own URL: the low-level cache keys
+	 * one object per file, fragment stripped, so several contents can
+	 * share the source and differ only in the part of it they want. Set
+	 * by the high-level cache when the content is created.
+	 */
+	lwc_string *fragment;
+
+	/**
 	 * Handler for content
 	 */
 	const struct content_handler *handler;
@@ -206,6 +245,25 @@ struct content {
 	 * Height dimension, if applicable.
 	 */
 	int height;
+	/**
+	 * True when width/height above are only an aspect ratio, because the
+	 * content carries no intrinsic size (an SVG with a viewBox and no
+	 * width/height attributes). CSS sizes such an image against its box.
+	 */
+	bool no_intrinsic_dims;
+	/**
+	 * True when the content has no intrinsic RATIO either -- an <svg>
+	 * with neither width/height attributes nor a viewBox, whose reported
+	 * width/height are just the viewport it was last parsed into. CSS
+	 * sizes such an object from the default object size (300x150).
+	 */
+	bool no_intrinsic_ratio;
+	/**
+	 * Which axis the missing size was on, when there is no ratio to fill
+	 * the other one in: an <svg width="60"> with no height is 60px wide
+	 * and takes its height from the box it is drawn into.
+	 */
+	bool no_intrinsic_w, no_intrinsic_h;
 	/**
 	 * Viewport width.
 	 */
@@ -325,6 +383,18 @@ nserror content__init(struct content *c, const struct content_handler *handler,
 nserror content__clone(const struct content *c, struct content *nc);
 
 /**
+ * Re-run conversion on a freshly cloned content.
+ *
+ * A clone of a READY/DONE content inherits its source's unlocked state, and
+ * the handler's convert ends in content_set_ready(), which asserts the lock
+ * content_convert() would have taken. Go through the same lock/unlock here.
+ *
+ * \param nc  The clone, after content__clone() and the handler's own set-up
+ * \return true on success, false if the handler's data_complete failed
+ */
+bool content__clone_convert(struct content *nc);
+
+/**
  * Put a content in status CONTENT_STATUS_READY and unlock the content.
  */
 void content_set_ready(struct content *c);
@@ -420,6 +490,19 @@ lwc_string *content__get_mime_type(struct content *c);
 bool content__set_title(struct content *c, const char *title);
 
 /**
+ * Record the fragment of the URL a content was requested by.
+ *
+ * \param c         Content to set the fragment of
+ * \param fragment  Fragment, or NULL. A reference is taken.
+ */
+void content__set_fragment(struct content *c, lwc_string *fragment);
+
+/**
+ * Fragment of the URL a content was requested by, or NULL.
+ */
+lwc_string *content__get_fragment(struct content *c);
+
+/**
  * Retrieve title associated with content
  *
  * \param c Content to retrieve title from
@@ -450,6 +533,32 @@ int content__get_width(struct content *c);
  * \return Content height
  */
 int content__get_height(struct content *c);
+
+/**
+ * Does this content lack an intrinsic size (width/height are a ratio only)?
+ *
+ * \param c Content to query
+ * \return true if the content has no intrinsic dimensions
+ */
+bool content__get_no_intrinsic_dims(struct content *c);
+
+/**
+ * Does this content lack an intrinsic ratio as well as an intrinsic size?
+ *
+ * \param c Content to query
+ * 
+eturn true if the content has no intrinsic ratio
+ */
+bool content__get_no_intrinsic_ratio(struct content *c);
+
+/**
+ * Per-axis version of content__get_no_intrinsic_dims().
+ *
+ * \param c  content to query
+ * \param w  receives true if the content has no intrinsic width
+ * \param h  receives true if the content has no intrinsic height
+ */
+void content__get_no_intrinsic_axes(struct content *c, bool *w, bool *h);
 
 /**
  * Retrieve available width of content
@@ -590,6 +699,14 @@ bool content_matches_quirks(struct content *c, bool quirks);
  * \return True if content is shareable, false otherwise
  */
 bool content_is_shareable(struct content *c);
+
+/**
+ * Determine whether a content may only be shared with an identical fragment
+ *
+ * \param c  Content to consider
+ * \return True if the fragment picks out what the content is
+ */
+bool content_is_fragment_scoped(struct content *c);
 
 /**
  * Retrieve the low-level cache handle for a content

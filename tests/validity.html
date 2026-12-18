@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<title>Constraint validation</title>
+<style>
+body { font: 14px sans-serif; }
+.pass { color: #060; } .fail { color: #b00; font-weight: bold; }
+li { font-family: monospace; }
+</style>
+
+<h1>Constraint validation</h1>
+
+<p>html5test's <code>input type=url</code> probe reads
+<code>element.validity.valid</code> after checking <code>'validity' in
+element</code>. The IDL declared the member, nothing implemented it, so the
+read threw and took the whole run down.</p>
+
+<form id="f">
+	<input id="req" required>
+	<input id="mail" type="email">
+	<input id="num" type="number">
+	<select id="sel" required><option value="">--</option><option value="a">a</option></select>
+	<textarea id="ta" required></textarea>
+	<button id="btn" type="button">b</button>
+</form>
+
+<ul id="out"></ul>
+
+<script>
+function check(name, ok, detail) {
+	var li = document.createElement('li');
+	li.className = ok ? 'pass' : 'fail';
+	li.textContent = (ok ? 'PASS ' : 'FAIL ') + name +
+			 (detail === undefined ? '' : ' -- ' + detail);
+	document.getElementById('out').appendChild(li);
+}
+function $(id) { return document.getElementById(id); }
+
+window.onload = function () {
+	/* Exactly html5test's url and email probes. */
+	var url = document.createElement('input');
+	url.type = 'url';
+	check('input.type=url sticks', url.type === 'url', url.type);
+	check('validity is an object', typeof url.validity === 'object' &&
+	      url.validity !== null, typeof url.validity);
+	url.value = 'foo';
+	check('url "foo" is invalid', url.validity.valid === false,
+	      'typeMismatch=' + url.validity.typeMismatch);
+	url.value = 'http://foo.org';
+	check('url "http://foo.org" is valid', url.validity.valid === true);
+
+	var mail = $('mail');
+	mail.value = 'foo';
+	check('email "foo" is invalid', mail.validity.valid === false);
+	mail.value = 'foo@bar.org';
+	check('email "foo@bar.org" is valid', mail.validity.valid === true);
+
+	/* number: reflection of min/max, and value sanitisation. */
+	var num = $('num');
+	num.value = 'foobar';
+	check('number sanitises a non-number', num.value !== 'foobar',
+	      JSON.stringify(num.value));
+	num.min = 40;
+	num.max = 50;
+	check('min reflects to the attribute', num.getAttribute('min') === '40',
+	      String(num.getAttribute('min')));
+	num.value = 100;
+	check('100 overflows max=50', num.validity.valid === false &&
+	      num.validity.rangeOverflow === true);
+	num.value = 42;
+	check('42 is in range', num.validity.valid === true,
+	      JSON.stringify({u: num.validity.rangeUnderflow,
+			      o: num.validity.rangeOverflow,
+			      s: num.validity.stepMismatch}));
+
+	/* required, on three different controls. */
+	check('empty required input is missing',
+	      $('req').validity.valueMissing === true);
+	$('req').value = 'x';
+	check('filled required input is valid', $('req').validity.valid === true);
+	check('required select with empty option is missing',
+	      $('sel').validity.valueMissing === true);
+	check('empty required textarea is missing',
+	      $('ta').validity.valueMissing === true);
+	$('ta').value = 'x';
+	check('filled required textarea is valid',
+	      $('ta').validity.valid === true);
+
+	/* pattern goes through the engine's own RegExp. */
+	var pat = document.createElement('input');
+	pat.pattern = '[0-9]{3}';
+	pat.value = 'ab';
+	check('pattern rejects "ab"', pat.validity.patternMismatch === true);
+	pat.value = '123';
+	check('pattern accepts "123"', pat.validity.patternMismatch === false);
+
+	/* barred from validation */
+	check('button type=button never validates',
+	      $('btn').willValidate === false);
+	var hidden = document.createElement('input');
+	hidden.type = 'hidden';
+	hidden.required = true;
+	check('hidden input never validates', hidden.willValidate === false &&
+	      hidden.validity.valid === true);
+	var dis = document.createElement('input');
+	dis.required = true;
+	dis.disabled = true;
+	check('disabled input never validates', dis.willValidate === false);
+	check('required reflects to the attribute',
+	      dis.getAttribute('required') !== null);
+
+	/* setCustomValidity */
+	var cust = document.createElement('input');
+	cust.setCustomValidity('nope');
+	check('custom error invalidates', cust.validity.customError === true &&
+	      cust.validity.valid === false);
+	check('validationMessage is the custom one',
+	      cust.validationMessage === 'nope', cust.validationMessage);
+	cust.setCustomValidity('');
+	check('empty custom message clears it',
+	      cust.validity.customError === false && cust.validity.valid === true);
+
+	/* checkValidity fires invalid, and the form walks its controls. */
+	var fired = 0;
+	var bad = $('mail');
+	bad.value = 'nope';
+	bad.addEventListener('invalid', function () { fired++; });
+	check('checkValidity() is false on a bad control',
+	      bad.checkValidity() === false);
+	check('checkValidity() fired invalid', fired === 1, String(fired));
+	check('form.checkValidity() sees it',
+	      $('f').checkValidity() === false);
+	check('form.noValidate reflects',
+	      $('f').noValidate === false);
+	$('f').noValidate = true;
+	check('form.noValidate round-trips', $('f').noValidate === true &&
+	      $('f').getAttribute('novalidate') !== null);
+	bad.value = 'a@b.org';
+	$('sel').selectedIndex = 1;	/* the last still-missing control */
+	check('form.checkValidity() true once fixed',
+	      $('f').checkValidity() === true);
+};
+</script>

@@ -105,8 +105,8 @@ Javascript provision is split into four parts:
 
 ## Library
 
-JavaScript is provided by integrating the duktape library. There are
-[instructions](docs/updating-duktape.md) on how to update the library.
+JavaScript is provided by the QuickJS-ng library (built by
+build-quickjs.sh in the port's root).
 
 ## Interface binding
 

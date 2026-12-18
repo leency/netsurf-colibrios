@@ -106,10 +106,16 @@ output_generated_attribute_getter(struct opctx *outc,
                         "\t\treturn 0;\n"
                         "\t}\n"
                         "\n"
+                        /* byte_length, not length: duk_push_lstring counts
+                         * bytes while dom_string_length counts characters, so
+                         * the character count truncates every non-ASCII string
+                         * mid-sequence. Visible as a two-letter caption ending
+                         * in a replacement glyph where a Cyrillic alt text
+                         * belongs. */
                         "\tif (str != NULL) {\n"
                         "\t\tduk_push_lstring(ctx,\n"
                         "\t\t\tdom_string_data(str),\n"
-                        "\t\t\tdom_string_length(str));\n"
+                        "\t\t\tdom_string_byte_length(str));\n"
                         "\t\tdom_string_unref(str);\n"
                         "\t} else {\n");
                 if (atributee->typev[0].nullable) {

@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 
 #include "netsurf/inttypes.h"
 #include "netsurf/plot_style.h"
@@ -72,6 +73,8 @@ static struct nsoption_s defaults[] = {
 #include "beos/options.h"
 #elif defined(nsamiga)
 #include "amiga/options.h"
+#elif defined(nskolibrios)
+#include "kolibrios/options.h"
 #elif defined(nsframebuffer)
 #include "framebuffer/options.h"
 #elif defined(nsatari)
@@ -798,6 +801,222 @@ nsoption_write(const char *path,
 
 	return ret;
 }
+
+/**
+ * Format an option's value the way an options file spells it.
+ */
+static void
+nsoption_value_str(const struct nsoption_s *option, char *buf, size_t buflen)
+{
+	colour rgbcolour;
+
+	switch (option->type) {
+	case OPTION_BOOL:
+		snprintf(buf, buflen, "%c", option->value.b ? '1' : '0');
+		break;
+
+	case OPTION_INTEGER:
+		snprintf(buf, buflen, "%i", option->value.i);
+		break;
+
+	case OPTION_UINT:
+		snprintf(buf, buflen, "%u", option->value.u);
+		break;
+
+	case OPTION_COLOUR:
+		rgbcolour = (((0x000000FF & option->value.c) << 16) |
+			     ((0x0000FF00 & option->value.c) << 0) |
+			     ((0x00FF0000 & option->value.c) >> 16));
+		snprintf(buf, buflen, "%06"PRIx32, rgbcolour);
+		break;
+
+	case OPTION_STRING:
+		snprintf(buf, buflen, "%s",
+			 ((option->value.s == NULL) ||
+			  (*option->value.s == 0)) ? "" : option->value.s);
+		break;
+	}
+}
+
+
+/**
+ * Find the option a `key:value` line names.
+ *
+ * \param line  start of the key, hash already skipped by the caller
+ * \param opts  the table to search
+ * \return the option index, or -1 if the line is not a key line or names
+ *         nothing the build knows about.
+ */
+static int nsoption_line_option(const char *line, struct nsoption_s *opts)
+{
+	size_t klen = 0;
+	unsigned int idx;
+
+	while ((line[klen] != 0) && (line[klen] != ':')) {
+		if ((isalnum((unsigned char)line[klen]) == 0) &&
+		    (line[klen] != '_')) {
+			return -1;
+		}
+		klen++;
+	}
+
+	if ((klen == 0) || (line[klen] != ':')) {
+		return -1;
+	}
+
+	for (idx = 0; idx < NSOPTION_LISTEND; idx++) {
+		if ((opts[idx].key != NULL) &&
+		    (strlen(opts[idx].key) == klen) &&
+		    (strncmp(opts[idx].key, line, klen) == 0)) {
+			return (int)idx;
+		}
+	}
+
+	return -1;
+}
+
+
+/* exported interface documented in utils/nsoption.h */
+nserror
+nsoption_update(const char *path,
+		struct nsoption_s *opts,
+		struct nsoption_s *defs,
+		const char *only)
+{
+	FILE *fp;
+	char line[NSOPTION_MAX_LINE_LEN];
+	char *out = NULL;
+	size_t outlen = 0;
+	size_t outalloc = 0;
+	nserror ret = NSERROR_OK;
+
+	if (path == NULL) {
+		return NSERROR_BAD_PARAMETER;
+	}
+	if (opts == NULL) {
+		opts = nsoptions;
+	}
+	if (defs == NULL) {
+		defs = nsoptions_default;
+	}
+	if ((opts == NULL) || (defs == NULL)) {
+		return NSERROR_BAD_PARAMETER;
+	}
+
+	fp = fopen(path, "r");
+	if (fp == NULL) {
+		NSLOG(netsurf, INFO, "no options file at '%s' to update", path);
+		return NSERROR_NOT_FOUND;
+	}
+
+	/* Build the whole replacement in memory before touching the file:
+	 * this rewrites the file the user reads, and a half-written one would
+	 * take the comments explaining every setting with it. */
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		const char *keyline = line;
+		bool commented = false;
+		char value[NSOPTION_MAX_LINE_LEN];
+		char rebuilt[NSOPTION_MAX_LINE_LEN];
+		const char *emit = line;
+		const char *eol;
+		int idx;
+		size_t len;
+
+		if (*keyline == '#') {
+			commented = true;
+			keyline++;
+		}
+
+		idx = nsoption_line_option(keyline, opts);
+		if ((idx >= 0) && (only != NULL) &&
+		    (strcmp(opts[idx].key, only) != 0)) {
+			idx = -1; /* not the key this call is saving */
+		}
+		if (idx >= 0) {
+			/* A commented-out key is documentation for a setting
+			 * left at its default; only a value that has actually
+			 * moved away from the default is worth activating. */
+			if ((commented == false) ||
+			    nsoption_is_set(opts, defs, (enum nsoption_e)idx)) {
+				/* keep whatever line ending came in, so a
+				 * CRLF file does not come back mixed */
+				eol = line + strlen(line);
+				while ((eol > line) &&
+				       ((eol[-1] == '\n') || (eol[-1] == '\r'))) {
+					eol--;
+				}
+
+				nsoption_value_str(&opts[idx], value,
+						   sizeof(value));
+				snprintf(rebuilt, sizeof(rebuilt), "%s:%s%s",
+					 opts[idx].key, value, eol);
+				emit = rebuilt;
+			}
+		}
+
+		len = strlen(emit);
+		if (outlen + len + 1 > outalloc) {
+			char *grown;
+			outalloc = (outlen + len + 1) * 2;
+			grown = realloc(out, outalloc);
+			if (grown == NULL) {
+				free(out);
+				fclose(fp);
+				return NSERROR_NOMEM;
+			}
+			out = grown;
+		}
+		memcpy(out + outlen, emit, len);
+		outlen += len;
+	}
+
+	fclose(fp);
+
+	fp = fopen(path, "wb");
+	if (fp == NULL) {
+		NSLOG(netsurf, INFO, "cannot write options file '%s'", path);
+		free(out);
+		return NSERROR_SAVE_FAILED;
+	}
+
+	if ((outlen > 0) && (fwrite(out, 1, outlen, fp) != outlen)) {
+		ret = NSERROR_SAVE_FAILED;
+	}
+
+	if (fclose(fp) != 0) {
+		ret = NSERROR_SAVE_FAILED;
+	}
+
+	free(out);
+
+	return ret;
+}
+
+
+/* exported interface documented in utils/nsoption.h */
+nserror
+nsoption_set_str(struct nsoption_s *opts,
+		 enum nsoption_e option_idx,
+		 const char *value)
+{
+	if (option_idx >= NSOPTION_LISTEND) {
+		return NSERROR_BAD_PARAMETER;
+	}
+
+	if (opts == NULL) {
+		opts = nsoptions;
+	}
+	if ((opts == NULL) || (value == NULL)) {
+		return NSERROR_BAD_PARAMETER;
+	}
+
+	if (strtooption(value, &opts[option_idx]) == false) {
+		return NSERROR_BAD_PARAMETER;
+	}
+
+	return NSERROR_OK;
+}
+
 
 /* exported interface documented in utils/nsoption.h */
 nserror

@@ -8,6 +8,7 @@
 |  background-image: none
 |  background-position: left top
 |  background-repeat: repeat
+|  background-layers: none
 #reset
 
 #data
@@ -20,6 +21,7 @@
 |  background-image: none
 |  background-position: left top
 |  background-repeat: repeat
+|  background-layers: none
 #reset
 
 #data
@@ -32,6 +34,7 @@
 |  background-image: none
 |  background-position: left top
 |  background-repeat: repeat
+|  background-layers: none
 #reset
 
 #data
@@ -44,6 +47,7 @@
 |  background-image: url('chess.png')
 |  background-position: 40% center
 |  background-repeat: repeat
+|  background-layers: none
 #reset
 
 #data
@@ -56,6 +60,10 @@
 |  background-image: inherit
 |  background-position: inherit
 |  background-repeat: inherit
+|  background-size: inherit
+|  background-clip: inherit
+|  background-origin: inherit
+|  background-layers: inherit
 #reset
 
 #data
@@ -68,6 +76,7 @@
 |  background-image: url('bg.gif')
 |  background-position: left top
 |  background-repeat: no-repeat
+|  background-layers: none
 #reset
 
 #data
@@ -129,6 +138,7 @@
 |  background-image: none !important
 |  background-position: left top !important
 |  background-repeat: repeat !important
+|  background-layers: none !important
 #reset
 
 #data
@@ -141,6 +151,7 @@
 |  background-image: url('chess.png') !important
 |  background-position: 50% center !important
 |  background-repeat: repeat !important
+|  background-layers: none !important
 #reset
 
 #data
@@ -153,6 +164,10 @@
 |  background-image: inherit !important
 |  background-position: inherit !important
 |  background-repeat: inherit !important
+|  background-size: inherit !important
+|  background-clip: inherit !important
+|  background-origin: inherit !important
+|  background-layers: inherit !important
 #reset
 
 #data
@@ -165,6 +180,7 @@
 |  background-image: url('bg.gif') !important
 |  background-position: left top !important
 |  background-repeat: no-repeat !important
+|  background-layers: none !important
 #reset
 
 #data
@@ -203,6 +219,7 @@
 #expected
 | *
 |  background-image: inherit
+|  background-layers: inherit
 #reset
 
 #data

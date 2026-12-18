@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>cheap properties: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+#to { text-overflow: ellipsis; }
+#to2 { text-overflow: "~" clip; }
+#oo { outline: 1px solid red; outline-offset: -3px; }
+#cc { caret-color: rgb(0, 128, 0); }
+#ccp { caret-color: rgb(0, 0, 255); }
+#wc { will-change: transform, opacity; }
+#ct { contain: strict; }
+#ct2 { contain: layout paint; }
+#cv { content-visibility: hidden; }
+#ts { tab-size: 4; }
+#tsp { tab-size: 2em; }
+#io { image-orientation: 90deg flip; }
+#fs { font-style: oblique 15deg; }
+#cs { counter-set: item 5; }
+#bi { border-image-source: url(x.png); border-image-slice: 10 20% fill;
+      border-image-width: 2 auto; border-image-outset: 1px 2;
+      border-image-repeat: round space; }
+#bi2 { border-image: url(y.png) 30 / 4px / 2 stretch; }
+#tr { transition-property: opacity, width; transition-timing-function: ease-in, steps(3, start);
+      transition-delay: 100ms, 1s; transition-duration: 200ms; }
+#tr2 { transition: width 0.5s ease-in-out 1s; }
+#an { animation-name: a, b; animation-duration: 1s, 500ms; animation-delay: -1s;
+      animation-timing-function: cubic-bezier(0.1, 0.7, 1, 0.1); }
+#an2 { animation: 2s ease-in 3 spin; }
+#cur { cursor: grab; }
+#cur2 { cursor: url(a.png) 2 2, zoom-in; }
+#ww { word-wrap: break-word; }
+#pe { perspective: 600px; perspective-origin: 10% 20px; }
+</style>
+</head>
+<body>
+
+<h1>CSS UI 3/4, Text 3, Containment, Images 3, Backgrounds 3 longhands, timing longhands, Transforms 2</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div id="fixtures">
+<div id="to">text-overflow</div><div id="to2">x</div><div id="oo">outline</div>
+<div id="cc">caret<span id="ccc">child</span></div><div id="ccp">caret</div>
+<div id="wc">wc</div><div id="ct">ct</div><div id="ct2">ct2</div><div id="cv">cv</div>
+<div id="ts">tab<span id="tsc">child</span></div><div id="tsp">tab</div>
+<div id="io">io</div><div id="fs">fs</div><div id="cs">cs</div>
+<div id="bi">bi</div><div id="bi2">bi2</div><div id="tr">tr</div><div id="tr2">tr2</div>
+<div id="an">an</div><div id="an2">an2</div><div id="cur">cur</div><div id="cur2">cur2</div>
+<div id="ww">ww</div><div id="pe">pe</div>
+</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function supports(decl, want) {
+	check("CSS.supports(" + decl + ")", CSS.supports(decl),
+		want === undefined ? true : want);
+}
+
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+
+window.onload = function () {
+	supports("text-overflow: ellipsis");
+	supports("text-overflow: clip ellipsis");
+	supports("text-overflow: 'foo' fade(10px)");
+	supports("text-overflow: nonsense", false);
+	supports("outline-offset: -5px");
+	supports("outline-offset: 5", false);
+	supports("caret-color: auto");
+	supports("caret-color: green");
+	supports("will-change: scroll-position");
+	supports("will-change: top, left");
+	supports("will-change: auto, top", false);
+	supports("contain: size layout style paint");
+	supports("contain: inline-size");
+	supports("contain: size inline-size", false);
+	supports("content-visibility: auto");
+	supports("tab-size: 4");
+	supports("tab-size: 1em");
+	supports("tab-size: -1", false);
+	supports("image-orientation: from-image");
+	supports("image-orientation: 45deg flip");
+	supports("image-orientation: 1turn");
+	supports("font-style: oblique 15deg");
+	supports("font-style: oblique 100deg", false);
+	supports("counter-set: foo 1 bar 2");
+	supports("word-wrap: anywhere");
+	supports("border-image-slice: 10 30% fill");
+	supports("border-image-slice: fill 2 4 8% 16%");
+	supports("border-image-width: 5% 10px 20 auto");
+	supports("border-image-outset: 1 2px 3px 4");
+	supports("border-image-repeat: round space");
+	supports("border-image-source: url(foo.png)");
+	supports("border-image-source: linear-gradient(red, blue)");
+	supports("transition-property: width, height");
+	supports("transition-property: none");
+	supports("transition-property: none, width", false);
+	supports("transition-timing-function: cubic-bezier(.5, 1.5, .5, -2.5)");
+	supports("transition-timing-function: cubic-bezier(1.5, 0, 0, 0)", false);
+	supports("transition-timing-function: steps(2, jump-none)");
+	supports("transition-timing-function: steps(1, jump-none)", false);
+	supports("transition-delay: -1s");
+	supports("animation-duration: 100ms");
+	supports("animation-duration: -1s", false);
+	supports("animation-delay: -1s");
+	supports("animation-timing-function: step-end");
+	supports("cursor: grab");
+	supports("cursor: zoom-out");
+	supports("cursor: url(foo.png) 2 2, auto");
+	supports("cursor: image-set(url('foo.png') 1x, url('foo-2x.png') 2x) 2 2, auto");
+	supports("translate: 50% 50% 10px");
+	supports("translate: none");
+	supports("translate: 1px 2px 3%", false);
+	supports("scale: 2 2 2");
+	supports("scale: 150%");
+	supports("rotate: x 45deg");
+	supports("rotate: -1 0 2 45deg");
+	supports("rotate: 45deg z");
+	supports("perspective: 600px");
+	supports("perspective: -1px", false);
+	supports("perspective-origin: left top");
+
+	/* computed values */
+	check("text-overflow ellipsis", cs("to").textOverflow, "ellipsis");
+	check("text-overflow two values", cs("to2").textOverflow, '"~" clip');
+	check("text-overflow initial", cs("oo").textOverflow, "clip");
+	check("outline-offset", cs("oo").outlineOffset, "-3px");
+	check("caret-color", cs("cc").caretColor, "rgb(0, 128, 0)");
+	check("caret-color inherits", cs("ccc").caretColor, "rgb(0, 128, 0)");
+	check("caret-color initial", cs("wc").caretColor, "auto");
+	check("will-change", cs("wc").willChange, "transform, opacity");
+	check("will-change initial", cs("ct").willChange, "auto");
+	check("contain: strict expands", cs("ct").contain, "size layout style paint");
+	check("contain: layout paint", cs("ct2").contain, "layout paint");
+	check("contain initial", cs("wc").contain, "none");
+	check("content-visibility", cs("cv").contentVisibility, "hidden");
+	check("content-visibility initial", cs("wc").contentVisibility, "visible");
+	check("tab-size number", cs("ts").tabSize, "4");
+	check("tab-size inherits", cs("tsc").tabSize, "4");
+	/* lengths report in the unit the sheet used, as this port does for every
+	 * computed length (Chrome would say 28px) */
+	check("tab-size length", cs("tsp").tabSize, "2em");
+	check("tab-size initial", cs("wc").tabSize, "8");
+	check("image-orientation", cs("io").imageOrientation, "90deg flip");
+	check("image-orientation initial", cs("wc").imageOrientation, "from-image");
+	check("font-style oblique angle", cs("fs").fontStyle, "oblique 15deg");
+	check("counter-set", cs("cs").counterSet, "item 5");
+	check("border-image-source", cs("bi").borderImageSource.indexOf('url("') === 0, true);
+	check("border-image-slice", cs("bi").borderImageSlice, "10 20% 10 20% fill");
+	check("border-image-width", cs("bi").borderImageWidth, "2 auto 2 auto");
+	check("border-image-outset", cs("bi").borderImageOutset, "1px 2 1px 2");
+	check("border-image-repeat", cs("bi").borderImageRepeat, "round space");
+	check("border-image shorthand -> slice", cs("bi2").borderImageSlice, "30 30 30 30");
+	check("border-image shorthand -> width", cs("bi2").borderImageWidth, "4px 4px 4px 4px");
+	check("border-image shorthand -> outset", cs("bi2").borderImageOutset, "2 2 2 2");
+	check("border-image shorthand -> repeat", cs("bi2").borderImageRepeat, "stretch");
+	check("border-image initial slice", cs("wc").borderImageSlice, "100% 100% 100% 100%");
+	check("transition-property", cs("tr").transitionProperty, "opacity, width");
+	check("transition-timing-function", cs("tr").transitionTimingFunction,
+		"ease-in, steps(3, start)");
+	check("transition-delay", cs("tr").transitionDelay, "0.1s, 1s");
+	check("transition shorthand -> property", cs("tr2").transitionProperty, "width");
+	check("transition shorthand -> timing", cs("tr2").transitionTimingFunction, "ease-in-out");
+	check("transition shorthand -> delay", cs("tr2").transitionDelay, "1s");
+	check("transition initial property", cs("wc").transitionProperty, "all");
+	check("transition initial timing", cs("wc").transitionTimingFunction, "ease");
+	check("animation-duration list", cs("an").animationDuration, "1s, 0.5s");
+	check("animation-delay repeats", cs("an").animationDelay, "-1s, -1s");
+	check("animation-timing-function", cs("an").animationTimingFunction,
+		"cubic-bezier(0.1, 0.7, 1, 0.1), cubic-bezier(0.1, 0.7, 1, 0.1)");
+	check("animation shorthand -> duration", cs("an2").animationDuration, "2s");
+	check("animation shorthand -> timing", cs("an2").animationTimingFunction, "ease-in");
+	check("animation shorthand -> count", cs("an2").animationIterationCount, "3");
+	check("cursor grab", cs("cur").cursor, "grab");
+	check("cursor url then zoom-in", cs("cur2").cursor.indexOf("zoom-in") >= 0, true);
+	check("word-wrap alias -> overflow-wrap", cs("ww").overflowWrap, "break-word");
+	check("perspective", cs("pe").perspective, "600px");
+	check("perspective-origin", cs("pe").perspectiveOrigin.indexOf("20px") > 0, true);
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "cheap properties: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

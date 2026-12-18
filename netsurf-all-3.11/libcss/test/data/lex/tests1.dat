@@ -403,8 +403,7 @@ EOF
 #data
 --x
 #expected
-CHAR:-
-IDENT:-x
+IDENT:--x
 S
 EOF
 #reset

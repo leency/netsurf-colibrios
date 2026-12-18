@@ -17,6 +17,9 @@
 #include "xmlparser.h"
 #include "utils.h"
 
+/* _dom_document_set_id_name(); the hubbub binding reaches for it the same way */
+#include "core/document.h"
+
 #include <expat.h>
 
 /**
@@ -521,6 +524,31 @@ dom_xml_parser_create(const char *enc, const char *int_enc,
 	}
 
 	parser->doc = (dom_document *) dom_node_ref(*document);
+
+	/* Set the document's ID attribute name before the parse, so searches
+	 * by id succeed -- exactly as the hubbub binding does for HTML.
+	 *
+	 * Nothing set it for XML, so _dom_element_get_id() had no attribute
+	 * name to look up and dom_document_get_element_by_id() returned NULL
+	 * for every id in the document. That is invisible until something
+	 * depends on it: in libsvgtiny every `fill="url(#gradient)"` resolves
+	 * its reference this way, found no gradient, and degraded the fill to
+	 * transparent -- so a gradient-filled SVG parsed, sized and plotted
+	 * correctly while drawing nothing at all (webkit.org's masthead logo,
+	 * and its compass/template art with it).
+	 */
+	{
+		dom_string *idname;
+
+		if (dom_string_create_interned((const uint8_t *) "id",
+				SLEN("id"), &idname) == DOM_NO_ERR) {
+			_dom_document_set_id_name(parser->doc, idname);
+			dom_string_unref(idname);
+		} else {
+			msg(DOM_MSG_ERROR, mctx,
+			    "Can't set DOM document id name");
+		}
+	}
 
 	XML_SetUserData(parser->parser, parser);
 

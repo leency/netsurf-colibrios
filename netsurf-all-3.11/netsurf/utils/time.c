@@ -897,10 +897,39 @@ static nserror time__ctx_to_time_t(
 
 	int mins = (int)ctx->mins + (int)ctx->timezone_offset_mins;
 
-	*time = (((((time_t)(total_days)) * 24) +
+	/* Accumulated in 64 bits and saturated, because time_t is 32 bits
+	 * wide on ColibriOS and the dates in this string are chosen by the
+	 * server. imgur sets its feature-flag cookie with
+	 *
+	 *   Set-Cookie: postpagebeta=1; Expires=Mon, 4 Sep 2090 20:00:00 GMT
+	 *
+	 * which is 3808324800 seconds: done in time_t the multiply wrapped to
+	 * -486642496, every reader compared `expires < now` and threw the
+	 * cookie away as long expired. Without postpagebeta the site's router
+	 * falls back to the legacy /3/gallery/t/<tag>/... endpoint, whose
+	 * pages are numbered from 0; its own middleware turns "page 1 came
+	 * back empty" into a synthetic 404 and redirects to the front page --
+	 * so /t/kolibri bounced home with an error toast while Chrome, which
+	 * keeps the cookie, stayed put.
+	 *
+	 * Saturating is what the caller already assumes: urldb.c forces an
+	 * unparseable Expires to 0x7fffffff for exactly this reason. */
+	int64_t secs = (((((int64_t)(total_days)) * 24) +
 			ctx->hours) * 60 +
 			mins) * 60 +
 			ctx->secs;
+
+	if (sizeof(time_t) < sizeof(int64_t)) {
+		const int64_t max = ((int64_t)1 << (8 * sizeof(time_t) - 1)) - 1;
+
+		if (secs > max) {
+			secs = max;
+		} else if (secs < -max - 1) {
+			secs = -max - 1;
+		}
+	}
+
+	*time = (time_t)secs;
 	return NSERROR_OK;
 }
 

@@ -42,7 +42,6 @@ css_error css__parse_flex(css_language *c,
 	css_style *grow_style;
 	css_style *shrink_style;
 	css_style *basis_style;
-	bool short_auto = false;
 	bool short_none = false;
 	enum flag_value flag_value;
 	bool match;
@@ -99,15 +98,11 @@ css_error css__parse_flex(css_language *c,
 		short_none = true;
 		parserutils_vector_iterate(vector, ctx);
 
-	} else if ((token->type == CSS_TOKEN_IDENT) &&
-		(lwc_string_caseless_isequal(
-			token->idata, c->strings[AUTO],
-			&match) == lwc_error_ok && match)) {
-		/* Handle shorthand auto, equivalent of flex: 1 1 auto; */
-		short_auto = true;
-		parserutils_vector_iterate(vector, ctx);
-
 	} else do {
+		/* `auto` is read by the basis parser like any other basis
+		 * keyword, so `flex: auto` is `1 1 auto` through the defaults
+		 * below and `flex: auto 1 0` (basis first, css-flexbox-1
+		 * section 7.1) reads on to its grow and shrink. */
 		/* Attempt to parse the various longhand properties */
 		prev_ctx = *ctx;
 		error = CSS_OK;
@@ -119,18 +114,28 @@ css_error css__parse_flex(css_language *c,
 			goto css__parse_flex_cleanup;
 		}
 
-		if ((grow) && 
+		/* Shrink MUST be attempted before basis: in
+		 * `<grow> <shrink> <basis>` the second component is a plain
+		 * number, and flex-basis accepts a unitless 0 as a length, so
+		 * trying basis first ate the shrink of `flex: 1 0 auto` as
+		 * `flex-basis: 0`. The trailing `auto` then failed to parse as
+		 * shrink, and the half-built declaration was dropped -- which
+		 * is why Gitea's `.ui.input>input{flex:1 0 auto}` never
+		 * applied and the sidebar search field would not grow to fill
+		 * its wrapper. A real basis is a length/percentage/keyword and
+		 * still falls through to the basis branch. */
+		if ((grow) &&
 			   (error = css__parse_flex_grow(c, vector,
 				ctx, grow_style)) == CSS_OK) {
 			grow = false;
-		} else if ((basis) && 
-			   (error = css__parse_flex_basis(c, vector, 
-				ctx, basis_style)) == CSS_OK) {
-			basis = false;
-		} else if ((shrink) && 
-			   (error = css__parse_flex_shrink(c, vector, 
+		} else if ((shrink) &&
+			   (error = css__parse_flex_shrink(c, vector,
 				ctx, shrink_style)) == CSS_OK) {
 			shrink = false;
+		} else if ((basis) &&
+			   (error = css__parse_flex_basis(c, vector,
+				ctx, basis_style)) == CSS_OK) {
+			basis = false;
 		}
 
 		if (error == CSS_OK) {
@@ -142,6 +147,27 @@ css_error css__parse_flex(css_language *c,
 		}
 	} while (*ctx != prev_ctx && token != NULL);
 
+	/* A component that matched none of the three longhands makes the whole
+	 * shorthand invalid. Without this the loop's failure was discarded and
+	 * the defaults below were merged anyway, so a malformed (or, before
+	 * the ordering fix above, a merely mis-ordered) value silently applied
+	 * a half-built flex.
+	 *
+	 * Except when what stopped the loop is `!important`: that is the end
+	 * of the value, not junk inside it. None of the three longhand
+	 * parsers takes a `!`, so the strict reading threw the whole
+	 * declaration away and `flex: 1 !important` -- which every utility
+	 * stylesheet writes -- did nothing at all. The flag itself is the
+	 * caller's to read (css__parse_important() in language.c), and the
+	 * caller is stricter than this test: a `!` that is not followed by
+	 * `important` still fails the declaration there. */
+	if (error != CSS_OK) {
+		token = parserutils_vector_peek(vector, *ctx);
+		if (token == NULL || tokenIsChar(token, '!') == false)
+			goto css__parse_flex_cleanup;
+		error = CSS_OK;
+	}
+
 	/* defaults */
 	if (grow) {
 		error = css__stylesheet_style_appendOPV(grow_style, 
@@ -149,7 +175,11 @@ css_error css__parse_flex(css_language *c,
 		if (error != CSS_OK)
 			goto css__parse_flex_cleanup;
 
-		css_fixed grow_num = short_auto ? INTTOFIX(1) : 0;
+		/* CSS Flexbox 1 section 7.1.1: a component omitted from the
+		 * shorthand takes 1, not its longhand initial of 0 -- so a
+		 * lone `flex: 300px` is `1 1 300px`. Only `flex: none` means
+		 * a zero grow. */
+		css_fixed grow_num = short_none ? 0 : INTTOFIX(1);
 		error = css__stylesheet_style_append(grow_style, grow_num);
 		if (error != CSS_OK)
 			goto css__parse_flex_cleanup;

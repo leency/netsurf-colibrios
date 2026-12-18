@@ -145,9 +145,32 @@ dom_exception _dom_html_select_element_copy_internal(
 		return err;
 	}
 
-	/* TODO: We don't seem to keep a ref to form element, so just
-	 *       copy the pointer for now. */
-	new->form = old->form;
+	/* A CLONE HAS NO FORM OWNER. The spec resets it: "form owner" is
+	 * recomputed from the clone's own position once it is inserted (or
+	 * from its `form` content attribute), and a node that has not been
+	 * inserted anywhere has none at all.
+	 *
+	 * Copying the pointer instead was invisible until a component library
+	 * turned up. Lit parses each template literal ONCE into a detached
+	 * `<template>` -- so the HTML parser gives every control in it a form
+	 * owner, the template's own `<form>` -- and then CLONES that content
+	 * for every instance it stamps. Every cloned control therefore
+	 * pointed at the prototype form inside the template, not at the form
+	 * beside it in the shadow root.
+	 *
+	 * archive.org's Wayback box is that shape. Pressing Return in it
+	 * submitted `FORM/TEMPLATE/` -- a form parented to a detached
+	 * template, with no listeners on it -- so the `submit` event went
+	 * nowhere, the component's handleSubmit() never called
+	 * preventDefault(), and the browser fell through to the default
+	 * action: POST to the page, because the real form deliberately has
+	 * `method="post"` and no action. archive.org answered 405.
+	 *
+	 * NULL is not a loss of information: forms.c asks libdom first and
+	 * falls back to nsk_owner_form(), which walks the ancestors exactly
+	 * as the spec defines the owner -- the same path a control built by
+	 * document.createElement() already took. */
+	new->form = NULL;
 
 	new->selected = old->selected;
 
@@ -267,28 +290,45 @@ dom_exception dom_html_select_element_set_selected_index(
 	dom_exception err;
 	dom_node *option;
 	dom_html_options_collection *col;
+	uint32_t idx, len;
 
 	err = _dom_html_select_element_make_collection(ele, &col);
 	if (err != DOM_NO_ERR) {
 		return err;
 	}
 
-	err = dom_html_options_collection_item(col,
-			index, &option);
+	err = dom_html_options_collection_get_length(col, &len);
 	if (err != DOM_NO_ERR) {
 		dom_html_options_collection_unref(col);
 		return err;
 	}
 
-	err = dom_html_option_element_set_selected(
-			(dom_html_option_element *) option, true);
+	/* Assigning an index selects that option and deselects every other
+	 * one -- including in a multiple select, where it is the only thing
+	 * that leaves exactly one option selected.  Leaving the others alone
+	 * meant selectedIndex read back the earlier option, since the getter
+	 * answers with the first selected one.
+	 */
+	for (idx = 0; idx < len; idx++) {
+		err = dom_html_options_collection_item(col, idx, &option);
+		if (err != DOM_NO_ERR) {
+			dom_html_options_collection_unref(col);
+			return err;
+		}
 
-	dom_node_unref(option);
+		err = dom_html_option_element_set_selected(
+				(dom_html_option_element *) option,
+				(index >= 0) && ((uint32_t) index == idx));
+
+		dom_node_unref(option);
+
+		if (err != DOM_NO_ERR) {
+			dom_html_options_collection_unref(col);
+			return err;
+		}
+	}
 
 	dom_html_options_collection_unref(col);
-	if (err != DOM_NO_ERR) {
-		return err;
-	}
 
 	return DOM_NO_ERR;
 }
@@ -379,7 +419,14 @@ dom_exception dom_html_select_element_set_value(
 		return err;
 	}
 
+	/* Assigning to value picks the first option carrying that value, and
+	 * selects nothing at all when none does.  It used to overwrite the
+	 * selected option's own value instead, which silently rewrote the
+	 * markup of every page doing the ordinary `select.value = "..."`.
+	 */
 	for (idx = 0; idx < len; idx++) {
+		dom_string *opt_value = NULL;
+
 		err = dom_html_options_collection_item(col,
 				idx, &option);
 		if (err != DOM_NO_ERR) {
@@ -387,30 +434,32 @@ dom_exception dom_html_select_element_set_value(
 			return err;
 		}
 
-		err = dom_html_option_element_get_selected(
-				(dom_html_option_element *) option, &selected);
+		err = dom_html_option_element_get_value(
+				(dom_html_option_element *) option,
+				&opt_value);
+		dom_node_unref(option);
 		if (err != DOM_NO_ERR) {
 			dom_html_options_collection_unref(col);
-			dom_node_unref(option);
 			return err;
 		}
 
+		selected = (opt_value == value) ||
+			((opt_value != NULL) && (value != NULL) &&
+			 dom_string_isequal(opt_value, value));
+
+		if (opt_value != NULL)
+			dom_string_unref(opt_value);
+
 		if (selected) {
-			err = dom_html_option_element_set_value(
-					(dom_html_option_element *) option,
-					value);
-
 			dom_html_options_collection_unref(col);
-			dom_node_unref(option);
-
-			return err;
+			return dom_html_select_element_set_selected_index(ele,
+					(int32_t) idx);
 		}
 	}
 
 	dom_html_options_collection_unref(col);
 
-	return DOM_NO_ERR;
-
+	return dom_html_select_element_set_selected_index(ele, -1);
 }
 
 /**

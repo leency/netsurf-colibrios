@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>CSS Animations — resting keyframe</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; max-width: 900px; }
+h1 { font-size: 18px; }
+p.note { color: #555; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.box {
+	width: 150px; padding: 10px; box-sizing: border-box;
+	border: 1px solid #bbb; border-radius: 4px; background: #eee;
+	font-size: 12px;
+}
+.box b { display: block; font-size: 11px; color: #333; margin-bottom: 4px; }
+.want { color: #060; }
+
+@keyframes fadeIn   { from { opacity: 0 } to { opacity: 1 } }
+@keyframes slide    { from { margin-left: 0 } to { margin-left: 40px } }
+@keyframes tint     { from { background: #eee } to { background: #cfe8cf } }
+@keyframes spin     { from { opacity: 1 } to { opacity: 0.2 } }
+@-webkit-keyframes prefixed { to { background: #d8d8f0 } }
+@keyframes both3    { 0%, 100% { border-color: #c00 } 50% { border-color: #00c } }
+
+/* The case the feature exists for: content authored invisible and faded in
+ * by an animation. Anything without an animator shows an empty page. */
+.f1 { opacity: 0; animation: fadeIn 1s forwards; }
+/* No fill: the end value does not survive, so this one stays invisible --
+ * which is what a real browser shows too. */
+.f2 { opacity: 0; animation: fadeIn 1s; }
+/* both == forwards for the resting state. */
+.f3 { opacity: 0; animation: fadeIn .6s ease-in-out both; }
+/* Reverse ends where it began. */
+.f4 { animation: slide 1s reverse forwards; }
+.f5 { animation: slide 1s forwards; }
+/* alternate: even iteration counts land back at `from`. */
+.f6 { animation: slide 1s alternate forwards 2; }
+.f7 { animation: slide 1s alternate forwards 3; }
+/* Infinite never reaches an end: it rests at the start. */
+.f8 { animation: spin 1s infinite; }
+/* Paused has not advanced. */
+.f9 { animation: tint 1s forwards paused; }
+/* Longhands, cascading separately from any shorthand. */
+.f10 { animation-name: tint; animation-fill-mode: forwards; }
+/* An animation beats a normal declaration and loses to !important. */
+.f11 { animation: tint 1s forwards; background: #f0d0d0; }
+.f12 { animation: tint 1s forwards; background: #f0d0d0 !important; }
+/* The prefixed at-rule spelling. */
+.f13 { animation: prefixed 1s forwards; }
+/* 0%,100% in one block. */
+.f14 { animation: both3 1s forwards; }
+/* Two animations at once, with one fill-mode for both. */
+.f15 { animation: tint 1s, slide 1s; animation-fill-mode: forwards; }
+</style>
+
+<h1>CSS Animations: which keyframe an element comes to rest on</h1>
+<p class="note">There is no animator in this engine. What it does implement is
+the state an element is left in once the page has settled — the
+<code>animation-fill-mode</code> / <code>-direction</code> /
+<code>-iteration-count</code> / <code>-play-state</code> question. Each box
+says what it should look like.</p>
+
+<div class="row">
+<div class="box f1"><b>fadeIn forwards</b><span class="want">visible</span></div>
+<div class="box f2"><b>fadeIn, no fill</b><span class="want">invisible</span></div>
+<div class="box f3"><b>fadeIn both</b><span class="want">visible</span></div>
+<div class="box f4"><b>slide reverse fwd</b><span class="want">not indented</span></div>
+<div class="box f5"><b>slide forwards</b><span class="want">indented 40px</span></div>
+<div class="box f6"><b>alternate x2</b><span class="want">not indented</span></div>
+<div class="box f7"><b>alternate x3</b><span class="want">indented 40px</span></div>
+<div class="box f8"><b>spin infinite</b><span class="want">fully opaque</span></div>
+<div class="box f9"><b>tint paused</b><span class="want">grey, not green</span></div>
+<div class="box f10"><b>longhands only</b><span class="want">green tint</span></div>
+<div class="box f11"><b>beats normal</b><span class="want">green tint</span></div>
+<div class="box f12"><b>loses to !important</b><span class="want">pink</span></div>
+<div class="box f13"><b>@-webkit-keyframes</b><span class="want">blue tint</span></div>
+<div class="box f14"><b>0%,100% block</b><span class="want">red border</span></div>
+<div class="box f15"><b>two animations</b><span class="want">green + indented</span></div>
+</div>

@@ -1,0 +1,76 @@
+/* Binding to implement the CSSRuleList interface.
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * The list is LIVE: it holds the <style> element, not a snapshot, and counts
+ * the rules in its text on every read of `length`. DOM 2 Style says so in as
+ * many words ("All CSS objects in the DOM are live"), and the difference is
+ * observable -- a script that takes the list, inserts a rule and then reads
+ * the length it captured earlier must see the rule.
+ */
+
+class CSSRuleList {
+	/* The <style> element whose text the rules are counted from. */
+	private struct dom_node *node;
+	/* Rule objects handed out, by index, so `rules[0] === rules[0]`.
+	 * Dropped by the owning sheet whenever indices shift. */
+	private JSValue cache;
+};
+
+prologue CSSRuleList()
+%{
+#include "utils/corestrings.h"
+#include "javascript/quickjs/nsk_cssrules.h"
+%}
+
+init CSSRuleList(struct dom_node *node)
+%{
+	priv->node = node;
+	if (node != NULL)
+		dom_node_ref(node);
+%}
+
+fini CSSRuleList()
+%{
+	if (priv->node != NULL)
+		dom_node_unref(priv->node);
+%}
+
+getter CSSRuleList::length()
+%{
+	return JS_NewUint32(ctx, kos_css_rule_count(priv->node));
+%}
+
+method CSSRuleList::item()
+%{
+	uint32_t idx;
+	JSValue r;
+
+	if (JS_ToUint32(ctx, &idx, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (priv->node == NULL || idx >= kos_css_rule_count(priv->node)) {
+		return JS_NULL;
+	}
+	if (!JS_IsObject(priv->cache)) {
+		priv->cache = JS_NewArray(ctx);
+		if (JS_IsException(priv->cache)) {
+			priv->cache = JS_UNDEFINED;
+			return kos_css_rule_object(ctx, priv->node, idx);
+		}
+	}
+	r = JS_GetPropertyUint32(ctx, priv->cache, idx);
+	if (JS_IsObject(r) && kos_css_rule_object_fits(r, priv->node, idx)) {
+		return r;
+	}
+	JS_FreeValue(ctx, r);
+	r = kos_css_rule_object(ctx, priv->node, idx);
+	if (JS_IsObject(r)) {
+		JS_SetPropertyUint32(ctx, priv->cache, idx,
+				     JS_DupValue(ctx, r));
+	}
+	return r;
+%}

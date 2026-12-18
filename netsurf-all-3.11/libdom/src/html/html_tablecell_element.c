@@ -263,11 +263,59 @@ dom_exception dom_html_table_cell_element_get_cell_index(
  * \param no_wrap		The returned status
  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
  */
+/* The reflected span attributes (HTML "clamped to the range"): a missing or
+ * unparseable attribute is the default, never the -1 the generic ulong getter
+ * reports for "not set" -- as an unsigned long that is 4294967295, and
+ * MediaWiki's jquery.tablesorter runs `for (k = 0; k < th.colSpan; k++)
+ * columns.push(...)`, so en.wikipedia hung in that loop growing a 62MB
+ * array. Decimal only: strtoul's base 0 read `colspan="010"` as 8. */
+static dom_exception table_cell_get_span(dom_html_table_cell_element *cell,
+		const char *name, size_t len, dom_ulong lo, dom_ulong hi,
+		dom_ulong *span)
+{
+	dom_string *str = NULL, *val = NULL;
+	dom_exception err;
+
+	*span = 1;
+
+	err = dom_string_create((const uint8_t *) name, len, &str);
+	if (err != DOM_NO_ERR)
+		return err;
+	err = dom_element_get_attribute(cell, str, &val);
+	dom_string_unref(str);
+	if (err != DOM_NO_ERR)
+		return err;
+
+	if (val != NULL) {
+		const char *s = dom_string_data(val);
+		size_t n = dom_string_byte_length(val), i = 0;
+		unsigned long v = 0;
+		bool digits = false;
+
+		while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' ||
+				s[i] == '\f' || s[i] == '\r'))
+			i++;
+		if (i < n && s[i] == '+')
+			i++;
+		while (i < n && s[i] >= '0' && s[i] <= '9') {
+			if (v < 100000)
+				v = v * 10 + (s[i] - '0');
+			digits = true;
+			i++;
+		}
+		if (digits)
+			*span = v < lo ? lo : v > hi ? hi : v;
+		dom_string_unref(val);
+	}
+
+	return DOM_NO_ERR;
+}
+
 dom_exception dom_html_table_cell_element_get_col_span(
 		dom_html_table_cell_element *table_cell, dom_ulong *col_span)
 {
-	return dom_html_element_get_dom_ulong_property(&table_cell->base,
-			"colspan", SLEN("colspan"), col_span);
+	return table_cell_get_span(table_cell, "colspan", SLEN("colspan"),
+			1, 1000, col_span);
 }
 
 /**
@@ -294,8 +342,8 @@ dom_exception dom_html_table_cell_element_set_col_span(
 dom_exception dom_html_table_cell_element_get_row_span(
 		dom_html_table_cell_element *table_cell, dom_ulong *row_span)
 {
-	return dom_html_element_get_dom_ulong_property(&table_cell->base,
-			"rowspan", SLEN("rowspan"), row_span);
+	return table_cell_get_span(table_cell, "rowspan", SLEN("rowspan"),
+			0, 65534, row_span);
 }
 
 /**

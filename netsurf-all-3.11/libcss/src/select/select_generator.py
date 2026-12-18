@@ -326,7 +326,8 @@ class CSSProperty:
             vt, vn = shift_star(v.type, v.name)
             vn = star + vn + v.suffix
             if pointer:
-                if v.name == 'counter_arr' or v.name == 'content_item':
+                if v.name == 'counter_arr' or v.name == 'content_item' \
+                        or v.name == 'grid_track_arr':
                     vt = 'const ' + vt
             vals.append((vt, vn))
             if v.bits is not None:
@@ -490,6 +491,13 @@ class CSSGroup:
         t.append(self.make_value_declaration(for_commented=True))
         t.append()
 
+        t.append('/* Custom properties (--name) in scope on the element: '
+                 'cascaded onto')
+        t.append(' * the ones it inherits. Interned, so identical '
+                 'environments share one')
+        t.append(' * allocation and compare by pointer. */')
+        t.append('struct css_custom_props *custom;')
+        t.append()
         t.append('struct css_computed_style *next;')
         t.append('uint32_t count;')
         t.append('uint32_t bin;')
@@ -560,6 +568,23 @@ class CSSGroup:
                     t.append('if ({} != NULL)'.format(old_n))
                     t.indent(1)
                     t.append('lwc_string_unref({});'.format(old_n))
+                    t.indent(-1)
+
+                elif v.name == 'grid_track_arr':
+                    # Plain value array: no interned strings inside, so
+                    # setting is a pointer swap plus freeing the old array.
+                    t.append('{} {} = style->{};'.format(
+                        old_t, old_n_shift,
+                        p.name + v.suffix))
+                    t.append()
+                    t.append('style->{} = {};'.format(
+                        p.name + v.suffix, v.name + v.suffix))
+                    t.append()
+                    t.append('/* Free existing array */')
+                    t.append('if ({} != NULL && {} != {})'.format(
+                        old_n, old_n, v.name + v.suffix))
+                    t.indent(1)
+                    t.append('free({});'.format(old_n))
                     t.indent(-1)
 
                 elif v.name == 'string_arr' or v.name == 'counter_arr':

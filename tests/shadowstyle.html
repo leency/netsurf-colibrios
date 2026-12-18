@@ -1,0 +1,192 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shadowstyle</title>
+<style>body{font:13px monospace;margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- Case D: a DECLARATIVE shadow root, written by the parser rather than by
+     script. Its <style> goes through a different path than attachShadow's. -->
+<x-decl id="d">
+  <template shadowrootmode="open">
+    <style>@charset "UTF-8";:root{--cds-grid-gutter:2rem}.q{color:#161616;display:block;font-size:1rem;line-height:1.5;margin:0 0 1rem}.w{color:#0f62fe}.e{background:#f4f4f4}.r{border:1px solid #e0e0e0}.t{padding:1rem 2rem}.y{max-width:40rem}.u{text-transform:uppercase}.i{letter-spacing:.16px}.o{font-weight:600}.p{opacity:.9}</style>
+    <slot></slot>
+  </template>
+  Declarative heading text
+</x-decl>
+
+<script>
+/* Where does a shadow root's <style> end up?
+ *
+ * ibm.com renders 547,597px of Carbon CSS source as visible text inside one
+ * <c4d-content-block-heading>: an INLINE_CONTAINER of 11,651 lines at 47px
+ * whose text is `Training for what's next` followed by `@charset "UTF-8";
+ * :root{--cds-grid-gutter:2rem;...`. The F8 dump has ZERO <STYLE> boxes, so
+ * the element itself is hidden and its TEXT is laid out anyway. An F4 probe
+ * ruled out the light DOM: the heading's own children are the text, the
+ * TEMPLATE, a comment and an <h2>.
+ *
+ * That leaves the shadow root, and Lit puts a <style> in every one of them
+ * because this port has no adoptedStyleSheets (html/css.c says so). This
+ * builds the four ways a <style> can get into a shadow root and asks, for
+ * each: does it compute display:none, and does its text add height to the
+ * host? A host a few lines tall is right; one thousands of pixels tall is the
+ * bug, and the CSS below is deliberately long enough that the difference
+ * cannot be missed.
+ *
+ * PASS/FAIL and the numbers go to the console as well as the page, so an
+ * autotest run answers this without anyone watching the screen. */
+
+var CSS = '@charset "UTF-8";:root{--cds-grid-gutter:2rem}' +
+  '.a{color:#161616;display:block;font-size:1rem;line-height:1.5;margin:0}' +
+  '.b{color:#0f62fe;text-decoration:none}.c{background:#f4f4f4}' +
+  '.d{border:1px solid #e0e0e0}.e{padding:1rem 2rem}.f{max-width:40rem}' +
+  '.g{text-transform:uppercase}.h{letter-spacing:.16px}.i{font-weight:600}' +
+  '.j{opacity:.9}.k{position:relative}.l{overflow:hidden}.m{display:flex}' +
+  '.n{align-items:center}.o{justify-content:space-between}.p{flex:1 1 auto}';
+
+var log = [];
+var ok = true;
+
+function say(pass, text) {
+  if (!pass) { ok = false; }
+  log.push((pass ? 'PASS ' : 'FAIL ') + text);
+}
+
+/* A host whose only light content is one short line of text. Anything much
+ * taller than a line means the CSS is being laid out. */
+function mk(tag, fill) {
+  var host = document.createElement(tag);
+
+  host.appendChild(document.createTextNode('Heading text'));
+  document.body.appendChild(host);
+  fill(host.attachShadow({ mode: 'open' }));
+  return host;
+}
+
+/* A: innerHTML on the shadow root -- what Lit does. */
+var a = mk('x-inner', function (root) {
+  root.innerHTML = '<style>' + CSS + '</style><slot></slot>';
+});
+
+/* B: createElement + appendChild, text set with textContent. */
+var b = mk('x-append', function (root) {
+  var st = document.createElement('style');
+
+  st.textContent = CSS;
+  root.appendChild(st);
+  root.appendChild(document.createElement('slot'));
+});
+
+/* C: the same, but the text is a child TEXT NODE rather than textContent. */
+var c = mk('x-textnode', function (root) {
+  var st = document.createElement('style');
+
+  st.appendChild(document.createTextNode(CSS));
+  root.appendChild(st);
+  root.appendChild(document.createElement('slot'));
+});
+
+function disp(el) {
+  try {
+    return window.getComputedStyle(el).display;
+  } catch (e) {
+    return 'THREW';
+  }
+}
+
+function firstStyle(host) {
+  var r = host.shadowRoot;
+
+  if (!r || typeof r.querySelector !== 'function') {
+    return null;
+  }
+  return r.querySelector('style');
+}
+
+/* One line of 13px text is ~15-20px; the CSS is ~700 chars, which at this
+ * width would be dozens of lines and hundreds of pixels. 100px is far above
+ * the honest answer and far below the broken one. */
+var LIMIT = 100;
+
+function check(name, host) {
+  var st = firstStyle(host);
+  var h = host.offsetHeight;
+
+  log.push(name + ': host h=' + h + ' style=' +
+           (st ? ('display=' + disp(st) + ' textlen=' +
+                  String(st.textContent || '').length) : '(no style found)'));
+  say(h > 0 && h < LIMIT, name + ' host is ' + h + 'px (want <' + LIMIT + ')');
+  if (st) {
+    say(disp(st) === 'none', name + ' style computes display=' + disp(st));
+  }
+}
+
+/* The four above are built during parse, so the FIRST box conversion sees
+ * them. ibm.com's masthead is not: Lit upgrades and renders long after the
+ * page has a box tree, so its <style> arrives through the INCREMENTAL re-box
+ * instead. That is a different walk, and it is the one still unaccounted for.
+ * E-G build the same shapes late. */
+var e = null, f = null, g = null;
+
+function late() {
+  /* E: whole host created, attached and filled after the first layout. */
+  e = mk('x-late', function (root) {
+    root.innerHTML = '<style>' + CSS + '</style><slot></slot>';
+  });
+
+  /* F: a host that already exists and already had a box re-renders its
+   * shadow root, which is what a Lit update does. */
+  f = a;
+  f.shadowRoot.innerHTML = '<style>' + CSS + CSS + '</style><slot></slot>';
+
+  /* G: shadow attached and filled BEFORE the host enters the document, so
+   * the element is spliced in already carrying its style. */
+  g = document.createElement('x-detached');
+  g.appendChild(document.createTextNode('Heading text'));
+  (function (root) {
+    var st = document.createElement('style');
+
+    st.textContent = CSS;
+    root.appendChild(st);
+    root.appendChild(document.createElement('slot'));
+  })(g.attachShadow({ mode: 'open' }));
+  document.body.appendChild(g);
+}
+
+function finish() {
+  var d = document.getElementById('d');
+
+  check('A innerHTML', a);
+  check('B appendChild', b);
+  check('C textnode', c);
+  check('D declarative', d);
+  check('E late host', e);
+  check('F late re-render', f);
+  check('G attached detached', g);
+
+  log.push('document height ' + document.documentElement.scrollHeight + 'px');
+  say(document.documentElement.scrollHeight < 1200,
+      'document is ' + document.documentElement.scrollHeight + 'px');
+
+  var verdict = ok ? 'ALL PASS' : 'FAIL';
+  var i;
+
+  document.getElementById('out').textContent = log.join('\n') + '\n' + verdict;
+  /* One console line per result: the guest log truncates a long one, and a
+   * truncated verdict is worse than no verdict -- it reads as if the cases
+   * past the cut were never run. */
+  for (i = 0; i < log.length; i++) {
+    console.log('shadowstyle| ' + log[i]);
+  }
+  console.log('shadowstyle= ' + verdict);
+}
+
+window.onload = function () {
+  /* One tick to let the first layout settle, then build the late shapes,
+   * then long enough for the re-box they ask for to have run. */
+  setTimeout(function () {
+    late();
+    setTimeout(finish, 900);
+  }, 200);
+};
+</script>

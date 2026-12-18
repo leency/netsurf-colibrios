@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DOM API: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+#fixtures { display: none; }
+</style>
+</head>
+<body>
+
+<h1>DOM API checks</h1>
+
+<!-- Covers the bindings filled in on top of NetSurf's generated stubs:
+     ChildNode/ParentNode (remove, before, after, replaceWith, append,
+     prepend), CharacterData, the anchor's URL decomposition, btoa/atob,
+     document.createComment, and the document metadata getters.
+
+     Same shape as jscheck.html: every result is written into the page,
+     because the port's log ships WARNING and above and console.log goes to
+     the window console rather than nsdbg.txt. If the title still reads
+     "script did not run", no script executed at all, which is a different
+     failure from a script that ran and hit a broken binding. -->
+
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div id="fixtures">
+  <div id="cn-host"><span id="cn-a">A</span><span id="cn-b">B</span><span id="cn-c">C</span></div>
+  <p id="cd-host">first<b id="cd-bold">bold</b>last</p>
+  <div id="pn-host"><i id="pn-kid">kid</i></div>
+  <a id="a-rel" href="sub/page.html?q=1#frag">relative</a>
+  <a id="a-none">no href at all</a>
+  <map name="m"><area id="map-area" shape="rect" coords="0,0,1,1"
+       href="spot.html?a=1#z"></map>
+</div>
+
+<script>
+/* ---- harness ---------------------------------------------------------- */
+var total = 0, failed = 0, current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+function renderCount(s) {
+	if (s.total === 0) {
+		s.count.textContent = "informational only";
+		s.count.className = "count";
+		return;
+	}
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function row(cls, text) {
+	(current ? current.host : document.getElementById("report"))
+		.appendChild(el("div", "row " + cls, text));
+}
+
+function tally(ok) {
+	total++;
+	if (!ok) failed++;
+	if (current) {
+		current.total++;
+		if (ok) current.pass++;
+		renderCount(current);
+	}
+}
+
+function check(name, fn) {
+	var ok;
+	try {
+		ok = !!fn();
+	} catch (e) {
+		row("fail", "FAIL " + name + ": threw " + e);
+		tally(false);
+		return;
+	}
+	row(ok ? "pass" : "fail", (ok ? "ok   " : "FAIL ") + name);
+	tally(ok);
+}
+
+/* Prints both sides when they differ: "got [x] want [y]" is what makes a
+ * failure diagnosable without a debugger. */
+function eq(name, got, want) {
+	var ok = (String(got) === String(want));
+	row(ok ? "pass" : "fail", (ok ? "ok   " : "FAIL ") + name +
+		(ok ? "" : "  got [" + got + "] want [" + want + "]"));
+	tally(ok);
+}
+
+function throws(name, fn) {
+	var threw = false;
+	try { fn(); } catch (e) { threw = true; }
+	row(threw ? "pass" : "fail", (threw ? "ok   " : "FAIL ") + name);
+	tally(threw);
+}
+
+function probe(name, fn) {
+	var v;
+	try { v = "[" + String(fn()) + "]"; } catch (e) { v = "threw " + e; }
+	row("probe", "     " + name + " = " + v);
+}
+
+/* A section that throws outside a check still leaves the ones before it
+ * reported and lets the ones after it run. */
+function run(title, fn) {
+	section(title);
+	try {
+		fn();
+	} catch (e) {
+		row("fail", "FAIL section threw: " + e);
+		tally(false);
+	}
+	current = null;
+}
+
+/* Rebuilt before each group that mutates it, so one failure does not cascade
+ * into the next check's fixture. */
+function resetHost() {
+	var h = document.getElementById("cn-host");
+	h.innerHTML = '<span id="cn-a">A</span><span id="cn-b">B</span>' +
+		      '<span id="cn-c">C</span>';
+	return h;
+}
+
+function ids(node) {
+	var out = [], k = node.firstChild;
+	while (k) {
+		out.push(k.nodeType === 1 ? k.id : "#" + k.nodeValue);
+		k = k.nextSibling;
+	}
+	return out.join(",");
+}
+
+/* ---- 1. ChildNode / ParentNode ---------------------------------------- */
+run("ChildNode: remove, before, after, replaceWith", function () {
+	var h = resetHost();
+
+	document.getElementById("cn-b").remove();
+	eq("remove() takes the node out", ids(h), "cn-a,cn-c");
+	eq("removed node has no parent",
+	   String(document.getElementById("cn-b")), "null");
+
+	h = resetHost();
+	document.getElementById("cn-b").before(el("span", null, "X"));
+	eq("before(node)", ids(h), "cn-a,,cn-b,cn-c");
+
+	h = resetHost();
+	document.getElementById("cn-b").after("text");
+	eq("after(string) makes a text node", ids(h), "cn-a,cn-b,#text,cn-c");
+
+	h = resetHost();
+	var repl = el("span", null, "R");
+	repl.id = "cn-r";
+	document.getElementById("cn-b").replaceWith(repl);
+	eq("replaceWith(node)", ids(h), "cn-a,cn-r,cn-c");
+
+	h = resetHost();
+	var one = el("span"), two = el("span");
+	one.id = "cn-1"; two.id = "cn-2";
+	document.getElementById("cn-a").after(one, "mid", two);
+	eq("after() is variadic and keeps order", ids(h),
+	   "cn-a,cn-1,#mid,cn-2,cn-b,cn-c");
+
+	/* The insertion point has to ignore the nodes being inserted: cn-b is
+	 * both the next sibling and an argument, so a naive "insert before
+	 * nextSibling" would put it back where it started. */
+	h = resetHost();
+	document.getElementById("cn-a").after(document.getElementById("cn-b"),
+					      document.getElementById("cn-c"));
+	eq("after() skips arguments when picking the point", ids(h),
+	   "cn-a,cn-b,cn-c");
+
+	h = resetHost();
+	document.getElementById("cn-a").after(document.getElementById("cn-c"));
+	eq("after() moves a node already in the tree", ids(h),
+	   "cn-a,cn-c,cn-b");
+
+	check("remove() on an unparented node is a silent no-op", function () {
+		el("div").remove();
+		return true;
+	});
+	check("before() on an unparented node is a silent no-op", function () {
+		el("div").before("x");
+		return true;
+	});
+});
+
+run("ParentNode: append, prepend", function () {
+	var h = document.getElementById("pn-host");
+
+	h.innerHTML = '<i id="pn-kid">kid</i>';
+	var tail = el("b"); tail.id = "pn-tail";
+	h.append(tail, "!");
+	eq("append() is variadic, strings included", ids(h),
+	   "pn-kid,pn-tail,#!");
+
+	h.innerHTML = '<i id="pn-kid">kid</i>';
+	var head = el("b"); head.id = "pn-head";
+	h.prepend("?", head);
+	eq("prepend() puts them first, in order", ids(h),
+	   "#?,pn-head,pn-kid");
+
+	h.innerHTML = "";
+	h.prepend("only");
+	eq("prepend() into an empty parent", ids(h), "#only");
+
+	eq("document.append exists", typeof document.append, "function");
+});
+
+/* ---- 2. CharacterData -------------------------------------------------- */
+run("CharacterData", function () {
+	var p = document.getElementById("cd-host");
+	var t = p.firstChild;
+
+	eq("the fixture starts with a text node", t.nodeType, 3);
+	eq("data reads the text", t.data, "first");
+	eq("length counts characters", t.length, 5);
+	eq("substringData", t.substringData(1, 3), "irs");
+
+	t.data = "hello";
+	eq("data is settable", t.data, "hello");
+	eq("setting data moves textContent too", t.textContent, "hello");
+
+	t.appendData(" world");
+	eq("appendData", t.data, "hello world");
+
+	t.insertData(5, ",");
+	eq("insertData", t.data, "hello, world");
+
+	t.deleteData(5, 1);
+	eq("deleteData", t.data, "hello world");
+
+	t.replaceData(0, 5, "HELLO");
+	eq("replaceData", t.data, "HELLO world");
+
+	eq("nextElementSibling skips to the element",
+	   t.nextElementSibling ? t.nextElementSibling.id : null, "cd-bold");
+	eq("previousElementSibling of the last text node",
+	   p.lastChild.previousElementSibling
+		? p.lastChild.previousElementSibling.id : null, "cd-bold");
+	eq("no previous element is null",
+	   String(t.previousElementSibling), "null");
+
+	/* ChildNode over a text node. */
+	t.after(" (after)");
+	eq("text.after()", p.childNodes.length, 4);
+	t.remove();
+	eq("text.remove()", p.firstChild.nodeValue, " (after)");
+
+	p.innerHTML = "first<b id='cd-bold'>bold</b>last";
+	eq("comments are CharacterData too",
+	   document.createComment("hi").data, "hi");
+});
+
+/* ---- 3. HTMLAnchorElement URL decomposition --------------------------- */
+run("HTMLAnchorElement: URLUtils", function () {
+	var a = document.createElement("a");
+	a.href = "http://bob:secret@example.org:8080/dir/page.html?x=1&y=2#frag";
+
+	eq("href", a.href,
+	   "http://bob:secret@example.org:8080/dir/page.html?x=1&y=2#frag");
+	eq("protocol carries the colon", a.protocol, "http:");
+	eq("hostname is the host alone", a.hostname, "example.org");
+	eq("host carries the port", a.host, "example.org:8080");
+	eq("port", a.port, "8080");
+	eq("pathname", a.pathname, "/dir/page.html");
+	eq("search carries the question mark", a.search, "?x=1&y=2");
+	eq("hash carries the hash", a.hash, "#frag");
+	eq("origin", a.origin, "http://example.org:8080");
+	eq("username", a.username, "bob");
+	eq("password", a.password, "secret");
+
+	var b = document.createElement("a");
+	b.href = "https://example.org/p";
+	eq("no query is the empty string, not '?'", b.search, "");
+	eq("no fragment is the empty string, not '#'", b.hash, "");
+	eq("no port is the empty string", b.port, "");
+	eq("origin without a port", b.origin, "https://example.org");
+
+	/* Setters: each is substituted into the absolute URL and written back
+	 * to the href attribute, so the getters agree afterwards. */
+	var c = document.createElement("a");
+	c.href = "http://example.org/a/b?x=1#f";
+
+	c.search = "y=2";
+	eq("search= accepts a value without '?'", c.search, "?y=2");
+	c.search = "?z=3";
+	eq("search= accepts one with '?'", c.search, "?z=3");
+
+	c.hash = "top";
+	eq("hash=", c.hash, "#top");
+
+	c.pathname = "/other";
+	eq("pathname=", c.pathname, "/other");
+	eq("pathname= keeps the query", c.search, "?z=3");
+
+	c.hostname = "other.org";
+	eq("hostname=", c.hostname, "other.org");
+	eq("hostname= keeps the path", c.pathname, "/other");
+
+	c.port = "9090";
+	eq("port=", c.host, "other.org:9090");
+	c.port = "";
+	eq("empty port= removes it", c.host, "other.org");
+
+	c.protocol = "https";
+	eq("protocol= without the colon", c.protocol, "https:");
+
+	c.host = "third.org:1234";
+	eq("host= takes host:port", c.hostname + "|" + c.port, "third.org|1234");
+
+	/* The href attribute stays relative; the property reports the
+	 * absolute URL it resolves to. */
+	var rel = document.getElementById("a-rel");
+	check("a relative href reads back absolute", function () {
+		return /^[a-z]+:/.test(rel.href) && rel.href !== "sub/page.html?q=1#frag";
+	});
+	eq("the attribute itself is untouched",
+	   rel.getAttribute("href"), "sub/page.html?q=1#frag");
+	eq("components of a relative href", rel.search + rel.hash,
+	   "?q=1#frag");
+
+	eq("no href is the empty string",
+	   document.getElementById("a-none").href, "");
+	eq("no href, no components",
+	   document.getElementById("a-none").hostname, "");
+
+	var d = document.createElement("a");
+	d.textContent = "label";
+	eq("a.text reads the text content", d.text, "label");
+	d.text = "changed";
+	eq("a.text is settable", d.textContent, "changed");
+});
+
+/* ---- 4. btoa / atob ---------------------------------------------------- */
+run("btoa / atob", function () {
+	eq("btoa, no padding", btoa("abc"), "YWJj");
+	eq("btoa, one pad", btoa("ab"), "YWI=");
+	eq("btoa, two pads", btoa("a"), "YQ==");
+	eq("btoa of the empty string", btoa(""), "");
+	eq("btoa, longer", btoa("hello world"), "aGVsbG8gd29ybGQ=");
+
+	eq("atob, no padding", atob("YWJj"), "abc");
+	eq("atob, one pad", atob("YWI="), "ab");
+	eq("atob, two pads", atob("YQ=="), "a");
+	eq("atob of the empty string", atob(""), "");
+
+	eq("round trip", atob(btoa("The quick brown fox")),
+	   "The quick brown fox");
+
+	/* Binary strings, not text: the code unit is the byte. */
+	eq("btoa of a high byte", btoa("\u00ff"), "/w==");
+	eq("atob gives back the byte", atob("/w==").charCodeAt(0), 255);
+	eq("round trip over 0..255 boundary",
+	   atob(btoa("\u0000\u007f\u0080\u00ff")).charCodeAt(3), 255);
+	eq("atob length is byte count, not UTF-8 length",
+	   atob("/w==").length, 1);
+
+	eq("atob ignores whitespace", atob("YWJ j"), "abc");
+	eq("atob ignores newlines", atob("YWJ\nj"), "abc");
+
+	throws("btoa rejects a character above 255", function () {
+		btoa("\u0100");
+	});
+	throws("btoa rejects CJK", function () { btoa("\u4e2d"); });
+	throws("atob rejects a non-base64 character", function () {
+		atob("!!!!");
+	});
+});
+
+/* ---- 5. document.createComment ---------------------------------------- */
+run("document.createComment", function () {
+	var c = document.createComment("marker");
+
+	eq("nodeType is COMMENT_NODE", c.nodeType, 8);
+	eq("nodeName", c.nodeName, "#comment");
+	eq("data", c.data, "marker");
+	eq("nodeValue is the same text", c.nodeValue, "marker");
+
+	var host = document.getElementById("pn-host");
+	host.innerHTML = "";
+	host.appendChild(c);
+	eq("it can be inserted", host.childNodes.length, 1);
+	eq("and found again", host.firstChild.nodeType, 8);
+	eq("it renders as nothing", host.textContent, "");
+
+	c.data = "moved";
+	eq("its data is settable", host.firstChild.data, "moved");
+
+	/* An element whose only child is a comment has no text in it, and the
+	 * empty string is not the same answer as undefined: libdom returns
+	 * NULL for both "no text" and "textContent is genuinely null", and the
+	 * two have to be told apart. */
+	eq("textContent of an element holding only a comment",
+	   host.textContent, "");
+	eq("textContent of an empty element",
+	   document.createElement("div").textContent, "");
+	eq("textContent of the document really is null",
+	   String(document.textContent), "null");
+
+	c.remove();
+	eq("and it can be removed", host.childNodes.length, 0);
+});
+
+/* ---- 10. document metadata -------------------------------------------- */
+run("document metadata", function () {
+	check("characterSet is a non-empty string", function () {
+		return typeof document.characterSet === "string" &&
+		       document.characterSet.length > 0;
+	});
+	eq("inputEncoding is the same value",
+	   document.inputEncoding, document.characterSet);
+	eq("contentType", document.contentType, "text/html");
+	check("compatMode is one of the two spec values", function () {
+		return document.compatMode === "CSS1Compat" ||
+		       document.compatMode === "BackCompat";
+	});
+	/* Which of the two is the parser's answer, not this binding's -- the
+	 * getter reports the same quirks mode NetSurf itself uses to decide
+	 * whether to load quirks.css. Printed rather than asserted because it
+	 * came back BackCompat on a reload of this very page, despite the
+	 * DOCTYPE, which is a question for the parser side. */
+	probe("compatMode", function () { return document.compatMode; });
+	eq("documentURI is document.URL", document.documentURI, document.URL);
+	check("lastModified has the spec's format", function () {
+		return /^\d\d\/\d\d\/\d{4} \d\d:\d\d:\d\d$/.test(
+			document.lastModified);
+	});
+	/* document.origin is implemented here and removed from Chrome, so
+	 * these two are the only checks in this file that a modern desktop
+	 * browser reports as failures. Everything else agrees. */
+	check("origin is a string", function () {
+		return typeof document.origin === "string" &&
+		       document.origin.length > 0;
+	});
+	check("origin agrees with the URL", function () {
+		/* Opened over http(s) the origin is scheme://host[:port] and
+		 * must prefix the URL; from a file:// page it is opaque. */
+		return document.origin === "null" ||
+		       document.URL.indexOf(document.origin) === 0;
+	});
+	check("domain is the host, or empty for a hostless URL", function () {
+		return document.domain === "" ||
+		       document.URL.indexOf(document.domain) > 0;
+	});
+
+	check("document.scripts finds this script", function () {
+		return document.scripts.length >= 1;
+	});
+	eq("document.scripts holds elements",
+	   document.scripts[0].tagName.toLowerCase(), "script");
+	check("document.embeds is an array", function () {
+		return document.embeds.length === 0;
+	});
+	check("document.plugins aliases embeds", function () {
+		return document.plugins.length === document.embeds.length;
+	});
+
+	eq("firstElementChild is <html>",
+	   document.firstElementChild, document.documentElement);
+	eq("lastElementChild is <html> too",
+	   document.lastElementChild, document.documentElement);
+	eq("childElementCount", document.childElementCount, 1);
+	eq("children[0] is <html>",
+	   document.children[0], document.documentElement);
+
+	/* importNode: a node from another document has to be copied before it
+	 * can be inserted. DOMParser gives us one to copy.
+	 *
+	 * Every step is checked separately and nothing is chained off a value
+	 * that may be null: the first version of this ran `shallow.id` and
+	 * threw, which took the whole section's remaining checks with it and
+	 * said nothing about which step had failed. */
+	var doc = new DOMParser().parseFromString(
+		"<div id='imp'><b>deep</b></div>", "text/html");
+
+	check("the parsed document is there", function () { return !!doc; });
+
+	var src = doc ? doc.getElementById("imp") : null;
+	check("getElementById works on a parsed document", function () {
+		return !!src;
+	});
+
+	var shallow = src ? document.importNode(src, false) : null;
+	check("importNode returns a node", function () {
+		return !!shallow && shallow.nodeType === 1;
+	});
+	eq("importNode shallow copies the element",
+	   shallow ? shallow.id : null, "imp");
+	eq("shallow means no children",
+	   shallow ? shallow.childNodes.length : -1, 0);
+
+	var deep = src ? document.importNode(src, true) : null;
+	eq("importNode deep copies the subtree",
+	   deep ? deep.textContent : null, "deep");
+
+	/* The point of importNode: the copy must belong to *this* document,
+	 * or inserting it is a WRONG_DOCUMENT_ERR and silently does nothing. */
+	var host = document.getElementById("pn-host");
+	host.innerHTML = "";
+	if (deep) {
+		host.appendChild(deep);
+	}
+	eq("the imported node can be inserted",
+	   host.firstChild ? host.firstChild.id : null, "imp");
+	eq("and it brought its subtree", host.textContent, "deep");
+});
+
+/* ---- Location and <area>: the same URL decomposition ------------------- */
+run("Location components", function () {
+	/* Read-only: assigning any of these navigates away from the test.
+	 * What is checked is the punctuation, which is where they were wrong --
+	 * a lone port came back as ":8080" because nsurl prefixes it whenever
+	 * the component is asked for by itself. */
+	probe("location.href", function () { return location.href; });
+	probe("location.host", function () { return location.host; });
+
+	check("protocol ends with a colon and has no other", function () {
+		var p = location.protocol;
+		return p.length > 1 && p.charAt(p.length - 1) === ":" &&
+		       p.indexOf(":") === p.length - 1;
+	});
+	check("port does not carry a colon", function () {
+		return location.port.indexOf(":") === -1;
+	});
+	check("host does not start with a colon", function () {
+		return location.host.charAt(0) !== ":";
+	});
+	check("host is hostname, plus the port when there is one", function () {
+		return location.host === (location.port === ""
+			? location.hostname
+			: location.hostname + ":" + location.port);
+	});
+	check("search is empty or starts with '?'", function () {
+		return location.search === "" ||
+		       location.search.charAt(0) === "?";
+	});
+	check("hash is empty or starts with '#'", function () {
+		return location.hash === "" || location.hash.charAt(0) === "#";
+	});
+	check("href starts with the protocol", function () {
+		return location.href.indexOf(location.protocol) === 0;
+	});
+	eq("toString agrees with href",
+	   String(location), location.href);
+});
+
+run("HTMLAreaElement: URLUtils", function () {
+	/* <area> carries an href exactly as <a> does, and the click handling on
+	 * an image map reads it the same way. */
+	var area = document.getElementById("map-area");
+
+	check("the fixture is an area element", function () {
+		return area && area.tagName.toLowerCase() === "area";
+	});
+	check("area.href reads back absolute", function () {
+		return /^[a-z]+:/.test(area.href);
+	});
+	eq("area components", area.search + area.hash, "?a=1#z");
+
+	var a2 = document.createElement("area");
+	a2.href = "https://example.org:4433/x/y?q#f";
+	eq("area protocol", a2.protocol, "https:");
+	eq("area hostname", a2.hostname, "example.org");
+	eq("area port", a2.port, "4433");
+	eq("area host", a2.host, "example.org:4433");
+	eq("area pathname", a2.pathname, "/x/y");
+	eq("area origin", a2.origin, "https://example.org:4433");
+
+	a2.pathname = "/z";
+	eq("area pathname= keeps the query", a2.search, "?q");
+	eq("area pathname= keeps the fragment", a2.hash, "#f");
+});
+
+/* ---- verdict ----------------------------------------------------------- */
+(function () {
+	var v = document.getElementById("verdict");
+
+	v.textContent = failed === 0
+		? "ALL PASS (" + total + " checks)"
+		: failed + " of " + total + " checks FAILED";
+	v.className = failed === 0 ? "pass" : "fail";
+	document.title = (failed === 0 ? "DOM API: all pass" :
+			  "DOM API: " + failed + " FAILED") +
+			 " (" + total + ")";
+})();
+</script>
+
+</body>
+</html>

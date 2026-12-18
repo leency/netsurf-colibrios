@@ -37,6 +37,19 @@ typedef unsigned long bitmap_flags_t;
 #define BITMAPF_NONE 0
 #define BITMAPF_REPEAT_X 1
 #define BITMAPF_REPEAT_Y 2
+/**
+ * Resample this bitmap smoothly if it has to be scaled.
+ *
+ * The image-smoothing option decides it for page images, where the cost is
+ * paid on megabytes of photograph and the difference is slight. A canvas is
+ * the other case: pages deliberately render a few dozen pixels and let the
+ * browser magnify them -- web.telegram.org draws its chat gradient into a
+ * 50x50 canvas and stretches it over the window -- and nearest neighbour
+ * turns that into twenty-pixel bands of flat colour. CSS says a canvas
+ * scales smoothly unless image-rendering asks otherwise, so the plot asks
+ * for it whatever the option says.
+ */
+#define BITMAPF_SMOOTH 4
 
 enum path_command {
 	PLOTTER_PATH_MOVE,

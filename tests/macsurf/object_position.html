@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>MacSurf — fixes191g (object-position keywords)</title>
+<style>
+  body {
+    font-family: Helvetica, sans-serif;
+    background: #f0f0f0;
+    color: #222;
+    margin: 16px;
+  }
+  h1 { color: #003366; font-size: 14pt; margin: 0 0 4px 0; }
+  .lede { color: #666; font-size: 8pt; margin: 0 0 12px 0; }
+  .card {
+    background: #fff;
+    border: 1px solid #ccc;
+    padding: 12px;
+    margin: 0 0 14px 0;
+  }
+  .card-title { color: #003366; font-size: 10pt; font-weight: bold; margin: 0 0 8px 0; }
+  .expect { color: #888; font-style: italic; font-size: 8pt; margin: 8px 0 0 0; }
+  .slot {
+    display: inline-block;
+    width: 96px;
+    height: 96px;
+    border: 1px dashed #88a;
+    background: #f8f8ff;
+    vertical-align: top;
+    margin-right: 12px;
+  }
+  .slot img { width: 96px; height: 96px; object-fit: contain; }
+
+  /* fixes191g — object-position now rewrites to
+   * -macsurf-object-position and steers the existing object-fit
+   * placement path for keyword values. V1 is keyword-only:
+   * left|center|right + top|center|bottom. */
+  .op1 img { object-position: center center; }
+  .op2 img { object-position: left top; }
+  .op3 img { object-position: right bottom; }
+</style>
+</head>
+<body>
+<h1>fixes191g — object-position keyword alignment</h1>
+<p class="lede">Keyword object-position values now align replaced content inside its object-fit slot. Percentages and lengths remain deferred.</p>
+
+<div class="card">
+  <div class="card-title">OP1 — object-position: center center</div>
+  <span class="slot op1"><img src="img/logo.png" alt="logo"></img></span>
+  <p class="expect">Wide logo centred in both axes inside the 96x96 slot.</p>
+</div>
+
+<div class="card">
+  <div class="card-title">OP2 — object-position: left top</div>
+  <span class="slot op2"><img src="img/logo.png" alt="logo"></img></span>
+  <p class="expect">Rendered image pinned to the slot's top-left corner.</p>
+</div>
+
+<div class="card">
+  <div class="card-title">OP3 — object-position: right bottom</div>
+  <span class="slot op3"><img src="img/logo.png" alt="logo"></img></span>
+  <p class="expect">Rendered image pinned to the slot's bottom-right corner.</p>
+</div>
+</body>
+</html>

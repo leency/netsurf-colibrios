@@ -13,6 +13,43 @@
 
 #include "utils/utils.h"
 
+
+/* Re-entrancy guard for the mutation events.
+ *
+ * These are dispatched synchronously from inside the tree operation that
+ * caused them, so a listener that mutates the tree lands straight back here,
+ * one C frame chain deeper. Real pages nest one or two levels; a page that
+ * nests without bound takes the whole 8 MiB stack with it, and what the user
+ * sees is not a misbehaving page but a wedged browser -- chatgpt.com's
+ * composer did exactly that on submit: tens of thousands of
+ * `Uncaught error in JS DOMAttrModified listener: RangeError: Maximum call
+ * stack size exceeded`, two JS frames apiece, because the depth was all in C.
+ *
+ * Past the cap the event is simply not dispatched. That is a loss -- a
+ * MutationObserver misses records it should have had -- but it is the same
+ * loss the spec's own batching would have imposed on a page looping this
+ * way, and it leaves a browser that still answers.
+ */
+#define DOM_MUTATION_MAX_DEPTH 64
+
+static unsigned dom_mutation_depth;
+
+static bool dom_mutation_enter(void)
+{
+	if (dom_mutation_depth >= DOM_MUTATION_MAX_DEPTH) {
+		return false;
+	}
+	dom_mutation_depth++;
+	return true;
+}
+
+static void dom_mutation_leave(void)
+{
+	if (dom_mutation_depth > 0) {
+		dom_mutation_depth--;
+	}
+}
+
 /**
  * Dispatch a DOMNodeInserted/DOMNodeRemoved event
  *
@@ -24,17 +61,40 @@
  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
  */
 dom_exception __dom_dispatch_node_change_event(dom_document *doc,
-		dom_event_target *et, dom_event_target *related, 
+		dom_event_target *et, dom_event_target *related,
 		dom_mutation_type change, bool *success)
 {
 	struct dom_mutation_event *evt;
 	dom_string *type = NULL;
 	dom_exception err;
 
+	/* Same guard as the document variant below (reddit, 2026-09-11):
+	 * the second crash came through here, at a fragment child that was
+	 * __idata_start. */
+	if (et != NULL && (((dom_node *) et)->vtable == NULL ||
+			   !DOM_REFCNT_SANE(((dom_node *) et)->refcnt))) {
+		if (dom_refcnt_bogus_report != NULL)
+			dom_refcnt_bogus_report(et,
+				__builtin_return_address(0),
+				"node_change_target");
+		return DOM_NO_ERR;
+	}
+
+	/* No target, nothing to dispatch at. A mutation event goes to the
+	 * changed node's parent, and a detached node has none: setting .data
+	 * on a text node that is not in the tree arrives here with et == NULL.
+	 * dom_event_target_dispatch_event() reads the vtable straight off the
+	 * target, and on ColibriOS the zero page is mapped -- so instead of
+	 * trapping cleanly it loads "MENU" out of the executable header and
+	 * calls through it. */
+	if (et == NULL) {
+		return DOM_NO_ERR;
+	}
+
 	err = _dom_mutation_event_create(&evt);
 	if (err != DOM_NO_ERR)
 		return err;
-	
+
 	if (change == DOM_MUTATION_ADDITION) {
 		type = dom_string_ref(doc->_memo_domnodeinserted);
 	} else if (change == DOM_MUTATION_REMOVAL) {
@@ -51,7 +111,19 @@ dom_exception __dom_dispatch_node_change_event(dom_document *doc,
 		goto cleanup;
 	}
 
+	if (dom_mutation_enter() == false) {
+		/* Capped: nothing was dispatched, so nothing cancelled the
+		 * default action. Saying so explicitly matters -- `success`
+		 * is the caller's answer, and it would otherwise keep
+		 * whatever was on the stack. */
+		if (success != NULL) {
+			*success = true;
+		}
+		err = DOM_NO_ERR;
+		goto cleanup;
+	}
 	err = dom_event_target_dispatch_event(et, evt, success);
+	dom_mutation_leave();
 	if (err != DOM_NO_ERR)
 		goto cleanup;
 	
@@ -77,6 +149,34 @@ dom_exception __dom_dispatch_node_change_document_event(dom_document *doc,
 	dom_string *type = NULL;
 	dom_exception err;
 
+	/* The same call through the header, one level down (reddit,
+	 * 2026-09-11): a target whose memory had been reused -- vtable 0,
+	 * first_child pointing into crt0's command-line buffer -- came in
+	 * from the subtree walk under an insertBefore. `call *8(vtable)`
+	 * then ran the MENUET02 header and faulted at 0x13, three frames
+	 * away from anything that names the node. Refuse it here and hand
+	 * the pointer to the refcount tripwire, which prints the heap
+	 * guard's allocation and free sites for the block. */
+	if (et != NULL && (((dom_node *) et)->vtable == NULL ||
+			   !DOM_REFCNT_SANE(((dom_node *) et)->refcnt))) {
+		if (dom_refcnt_bogus_report != NULL)
+			dom_refcnt_bogus_report(et,
+				__builtin_return_address(0),
+				"node_change_document_target");
+		return DOM_NO_ERR;
+	}
+
+	/* No target, nothing to dispatch at. A mutation event goes to the
+	 * changed node's parent, and a detached node has none: setting .data
+	 * on a text node that is not in the tree arrives here with et == NULL.
+	 * dom_event_target_dispatch_event() reads the vtable straight off the
+	 * target, and on ColibriOS the zero page is mapped -- so instead of
+	 * trapping cleanly it loads "MENU" out of the executable header and
+	 * calls through it. */
+	if (et == NULL) {
+		return DOM_NO_ERR;
+	}
+
 	err = _dom_mutation_event_create(&evt);
 	if (err != DOM_NO_ERR)
 		return err;
@@ -96,7 +196,19 @@ dom_exception __dom_dispatch_node_change_document_event(dom_document *doc,
 	if (err != DOM_NO_ERR)
 		goto cleanup;
 
+	if (dom_mutation_enter() == false) {
+		/* Capped: nothing was dispatched, so nothing cancelled the
+		 * default action. Saying so explicitly matters -- `success`
+		 * is the caller's answer, and it would otherwise keep
+		 * whatever was on the stack. */
+		if (success != NULL) {
+			*success = true;
+		}
+		err = DOM_NO_ERR;
+		goto cleanup;
+	}
 	err = dom_event_target_dispatch_event(et, evt, success);
+	dom_mutation_leave();
 	if (err != DOM_NO_ERR)
 		goto cleanup;
 	
@@ -128,6 +240,17 @@ dom_exception __dom_dispatch_attr_modified_event(dom_document *doc,
 	dom_string *type = NULL;
 	dom_exception err;
 
+	/* No target, nothing to dispatch at. A mutation event goes to the
+	 * changed node's parent, and a detached node has none: setting .data
+	 * on a text node that is not in the tree arrives here with et == NULL.
+	 * dom_event_target_dispatch_event() reads the vtable straight off the
+	 * target, and on ColibriOS the zero page is mapped -- so instead of
+	 * trapping cleanly it loads "MENU" out of the executable header and
+	 * calls through it. */
+	if (et == NULL) {
+		return DOM_NO_ERR;
+	}
+
 	err = _dom_mutation_event_create(&evt);
 	if (err != DOM_NO_ERR)
 		return err;
@@ -142,7 +265,19 @@ dom_exception __dom_dispatch_attr_modified_event(dom_document *doc,
 		goto cleanup;
 	}
 
+	if (dom_mutation_enter() == false) {
+		/* Capped: nothing was dispatched, so nothing cancelled the
+		 * default action. Saying so explicitly matters -- `success`
+		 * is the caller's answer, and it would otherwise keep
+		 * whatever was on the stack. */
+		if (success != NULL) {
+			*success = true;
+		}
+		err = DOM_NO_ERR;
+		goto cleanup;
+	}
 	err = dom_event_target_dispatch_event(et, evt, success);
+	dom_mutation_leave();
 
 cleanup:
 	dom_event_unref(evt);
@@ -172,6 +307,17 @@ dom_exception __dom_dispatch_characterdata_modified_event(
 	dom_string *type = NULL;
 	dom_exception err;
 
+	/* No target, nothing to dispatch at. A mutation event goes to the
+	 * changed node's parent, and a detached node has none: setting .data
+	 * on a text node that is not in the tree arrives here with et == NULL.
+	 * dom_event_target_dispatch_event() reads the vtable straight off the
+	 * target, and on ColibriOS the zero page is mapped -- so instead of
+	 * trapping cleanly it loads "MENU" out of the executable header and
+	 * calls through it. */
+	if (et == NULL) {
+		return DOM_NO_ERR;
+	}
+
 	err = _dom_mutation_event_create(&evt);
 	if (err != DOM_NO_ERR)
 		return err;
@@ -185,7 +331,19 @@ dom_exception __dom_dispatch_characterdata_modified_event(
 		goto cleanup;
 	}
 
+	if (dom_mutation_enter() == false) {
+		/* Capped: nothing was dispatched, so nothing cancelled the
+		 * default action. Saying so explicitly matters -- `success`
+		 * is the caller's answer, and it would otherwise keep
+		 * whatever was on the stack. */
+		if (success != NULL) {
+			*success = true;
+		}
+		err = DOM_NO_ERR;
+		goto cleanup;
+	}
 	err = dom_event_target_dispatch_event(et, evt, success);
+	dom_mutation_leave();
 
 cleanup:
 	dom_event_unref(evt);
@@ -208,6 +366,17 @@ dom_exception __dom_dispatch_subtree_modified_event(dom_document *doc,
 	dom_string *type = NULL;
 	dom_exception err;
 
+	/* No target, nothing to dispatch at. A mutation event goes to the
+	 * changed node's parent, and a detached node has none: setting .data
+	 * on a text node that is not in the tree arrives here with et == NULL.
+	 * dom_event_target_dispatch_event() reads the vtable straight off the
+	 * target, and on ColibriOS the zero page is mapped -- so instead of
+	 * trapping cleanly it loads "MENU" out of the executable header and
+	 * calls through it. */
+	if (et == NULL) {
+		return DOM_NO_ERR;
+	}
+
 	err = _dom_mutation_event_create(&evt);
 	if (err != DOM_NO_ERR)
 		return err;
@@ -221,7 +390,19 @@ dom_exception __dom_dispatch_subtree_modified_event(dom_document *doc,
 		goto cleanup;
 	}
 
+	if (dom_mutation_enter() == false) {
+		/* Capped: nothing was dispatched, so nothing cancelled the
+		 * default action. Saying so explicitly matters -- `success`
+		 * is the caller's answer, and it would otherwise keep
+		 * whatever was on the stack. */
+		if (success != NULL) {
+			*success = true;
+		}
+		err = DOM_NO_ERR;
+		goto cleanup;
+	}
 	err = dom_event_target_dispatch_event(et, evt, success);
+	dom_mutation_leave();
 
 cleanup:
 	dom_event_unref(evt);
@@ -248,6 +429,17 @@ dom_exception _dom_dispatch_generic_event(dom_document *doc,
 	struct dom_event *evt;
 	dom_exception err;
 
+	/* No target, nothing to dispatch at. A mutation event goes to the
+	 * changed node's parent, and a detached node has none: setting .data
+	 * on a text node that is not in the tree arrives here with et == NULL.
+	 * dom_event_target_dispatch_event() reads the vtable straight off the
+	 * target, and on ColibriOS the zero page is mapped -- so instead of
+	 * trapping cleanly it loads "MENU" out of the executable header and
+	 * calls through it. */
+	if (et == NULL) {
+		return DOM_NO_ERR;
+	}
+
 	UNUSED(doc);
 
 	err = _dom_event_create(&evt);
@@ -260,7 +452,19 @@ dom_exception _dom_dispatch_generic_event(dom_document *doc,
 		goto cleanup;
 	}
 
+	if (dom_mutation_enter() == false) {
+		/* Capped: nothing was dispatched, so nothing cancelled the
+		 * default action. Saying so explicitly matters -- `success`
+		 * is the caller's answer, and it would otherwise keep
+		 * whatever was on the stack. */
+		if (success != NULL) {
+			*success = true;
+		}
+		err = DOM_NO_ERR;
+		goto cleanup;
+	}
 	err = dom_event_target_dispatch_event(et, evt, success);
+	dom_mutation_leave();
 
 cleanup:
 	dom_event_unref(evt);

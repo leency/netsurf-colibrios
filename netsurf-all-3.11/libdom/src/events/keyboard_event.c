@@ -73,6 +73,13 @@ void _virtual_dom_keyboard_event_destroy(struct dom_event *evt)
 	_dom_keyboard_event_destroy((dom_keyboard_event *) evt);
 }
 
+/* Exported function, see include/dom/events/keyboard_event.h */
+bool _dom_event_is_keyboard_event(struct dom_event *evt)
+{
+	/* Class identity, not the type string: see the mouse event twin. */
+	return evt != NULL && evt->vtable == &_event_vtable;
+}
+
 /*----------------------------------------------------------------------*/
 /* The public API */
 
@@ -274,11 +281,14 @@ static void _dom_keyboard_event_init_helper(
 	if (ctrl_key) {
 		evt->modifier_state |= DOM_MOD_CTRL;
 	}
+	/* Each flag used to set the state of the modifier before it: Shift
+	 * reported itself as Ctrl and Alt as Shift, so `e.shiftKey` was true
+	 * for an Alt press and false for a Shift one. */
 	if (shift_key) {
-		evt->modifier_state |= DOM_MOD_CTRL;
+		evt->modifier_state |= DOM_MOD_SHIFT;
 	}
 	if (alt_key) {
-		evt->modifier_state |= DOM_MOD_SHIFT;
+		evt->modifier_state |= DOM_MOD_ALT;
 	}
 	if (meta_key) {
 		evt->modifier_state |= DOM_MOD_META;

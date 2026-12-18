@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>qsahas</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- querySelector(All), matches() and closest() run on their own matcher
+     (nsk_qsa_* in netsurf.bnd), not on libcss, and a pseudo-class it does not
+     know makes the whole compound match NOTHING -- a flat "no" rather than an
+     answer the caller can work with.
+
+     `:placeholder-shown` and `:has()` were both in that position -- the
+     cascade has had them for a while, this matcher had neither -- and both
+     are now answered here. `:has()` keeps one deliberate approximation, the
+     same one libcss makes: `:has(> a > b)` is matched as a descendant walk,
+     so the "and the top of the chain is a CHILD of this node" half of the
+     relation is not checked. -->
+
+<div id="t">
+  <div class="lc" id="l1"><span class="cp">1</span><span><textarea placeholder="hint"></textarea></span></div>
+  <div class="lc" id="l2"><span class="cp">2</span><span><textarea placeholder="hint">typed</textarea></span></div>
+  <div class="lc" id="l3"><span class="cp">3</span><span><input type="checkbox" checked></span></div>
+  <div class="lc" id="l4"><textarea placeholder="hint"></textarea></div>
+  <div class="lc" id="l5"><span class="marker">m</span></div>
+</div>
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('QH ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+function ids(sel) {
+  var r = [], n = document.querySelectorAll(sel), i;
+  for (i = 0; i < n.length; i++) { r.push(n[i].id || n[i].tagName); }
+  return r.join(',');
+}
+setTimeout(function () {
+  var l1 = document.getElementById('l1');
+  var l2 = document.getElementById('l2');
+  var ta = l1.querySelector('textarea');
+
+  say('--- :placeholder-shown ---');
+  chk('empty textarea matches', ta.matches(':placeholder-shown'), 'true');
+  chk('typed textarea does not',
+      l2.querySelector('textarea').matches(':placeholder-shown'), 'false');
+  chk('querySelectorAll picks the empty ones',
+      ids('.lc textarea:placeholder-shown').split(',').length, 2);
+
+  say('--- :has() through querySelectorAll ---');
+  chk(':has(textarea:placeholder-shown)',
+      ids('#t .lc:has(textarea:placeholder-shown)'), 'l1,l4');
+  chk(':has(textarea)', ids('#t .lc:has(textarea)'), 'l1,l2,l4');
+  chk(':has(:checked)', ids('#t .lc:has(:checked)'), 'l3');
+  chk(':has(.zzz) finds nothing', ids('#t .lc:has(.zzz)'), '');
+  chk(':has(> textarea) is children only',
+      ids('#t .lc:has(> textarea)'), 'l4');
+  chk(':has(> span > textarea)',
+      ids('#t .lc:has(> span > textarea)'), 'l1,l2');
+  chk(':has(.marker)', ids('#t .lc:has(.marker)'), 'l5');
+
+  say('--- :has() through matches() and closest() ---');
+  chk('matches(:has(textarea:placeholder-shown))',
+      l1.matches(':has(textarea:placeholder-shown)'), 'true');
+  chk('the typed one does not',
+      l2.matches(':has(textarea:placeholder-shown)'), 'false');
+  chk('closest() walks up to it',
+      ta.closest('.lc:has(textarea:placeholder-shown)') === l1, 'true');
+
+  say('--- and the shape Selectors 4 forbids, refused honestly ---');
+  chk(':has(:has(a)) matches nothing', ids('#t .lc:has(:has(a))'), '');
+
+  say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+  document.getElementById('out').textContent = lines.join('\n');
+}, 250);
+</script>

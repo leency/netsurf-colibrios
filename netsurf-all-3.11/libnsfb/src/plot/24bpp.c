@@ -345,6 +345,78 @@ glyph8(nsfb_t *nsfb,
         return true;
 }
 
+/**
+ * Plot a subpixel (LCD) glyph -- see nsfb_plotfn_glyph_lcd_t.
+ *
+ * Same arithmetic as the shared implementation in common.c; kept separate only
+ * because this plotter has its own single-argument pixel_to_colour().
+ */
+static bool
+glyph_lcd(nsfb_t *nsfb,
+	  nsfb_bbox_t *loc,
+	  const uint8_t *pixel,
+	  int pitch,
+	  nsfb_colour_t c)
+{
+        uint32_t *pvideo;
+        int xloop, yloop;
+        int xoff, yoff; /* x and y offset into image */
+        int x = loc->x0;        /* kept because clipping rewrites loc */
+        int y = loc->y0;
+        int width;
+        int height;
+        const unsigned int fg_r = c & 0xFF;
+        const unsigned int fg_g = (c >> 8) & 0xFF;
+        const unsigned int fg_b = (c >> 16) & 0xFF;
+
+        if (!nsfb_plot_clip_ctx(nsfb, loc))
+                return true;
+
+        height = loc->y1 - loc->y0;
+        width = loc->x1 - loc->x0;
+
+        xoff = loc->x0 - x;
+        yoff = loc->y0 - y;
+
+        pvideo = get_xy_loc(nsfb, loc->x0, loc->y0);
+
+        for (yloop = 0; yloop < height; yloop++) {
+                const uint8_t *row = pixel + (yoff + yloop) * pitch + xoff * 3;
+
+                for (xloop = 0; xloop < width; xloop++) {
+                        unsigned int ar = row[xloop * 3 + 0];
+                        unsigned int ag = row[xloop * 3 + 1];
+                        unsigned int ab = row[xloop * 3 + 2];
+                        nsfb_colour_t bg;
+                        unsigned int r, g, b;
+
+                        if ((ar | ag | ab) == 0)
+                                continue;       /* fully transparent pixel */
+
+                        bg = pixel_to_colour(*(pvideo + xloop));
+
+                        r = ((fg_r * ar) + ((bg & 0xFF) * (0x100 - ar))) >> 8;
+                        g = ((fg_g * ag) +
+                             (((bg >> 8) & 0xFF) * (0x100 - ag))) >> 8;
+                        b = ((fg_b * ab) +
+                             (((bg >> 16) & 0xFF) * (0x100 - ab))) >> 8;
+
+                        if (r > 0xFF)
+                                r = 0xFF;
+                        if (g > 0xFF)
+                                g = 0xFF;
+                        if (b > 0xFF)
+                                b = 0xFF;
+
+                        *(pvideo + xloop) = colour_to_pixel(
+                                        (b << 16) | (g << 8) | r);
+                }
+                pvideo += (nsfb->linelen >> 2);
+        }
+
+        return true;
+}
+
 static bool
 bitmap(nsfb_t *nsfb,
        const nsfb_bbox_t *loc,
@@ -457,6 +529,7 @@ const nsfb_plotter_fns_t _nsfb_24bpp_plotters = {
         .bitmap_tiles = bitmap_tiles,
         .glyph8 = glyph8,
         .glyph1 = glyph1,
+        .glyph_lcd = glyph_lcd,
         .readrect = readrect,
 };
 

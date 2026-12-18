@@ -19,10 +19,16 @@
 static svgtiny_code svgtiny_parse_linear_gradient(dom_element *linear,
 		struct svgtiny_parse_state_gradient *grad,
 		struct svgtiny_parse_state *state);
+static svgtiny_code svgtiny_parse_radial_gradient(dom_element *radial,
+		struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state);
+static void svgtiny_parse_gradient_stops(dom_element *gradient,
+		struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state);
 static float svgtiny_parse_gradient_offset(const char *s);
-static void svgtiny_path_bbox(float *p, unsigned int n,
-		float *x0, float *y0, float *x1, float *y1);
-static void svgtiny_invert_matrix(float *m, float *inv);
+static void svgtiny_gradient_colour_at(
+		const struct svgtiny_parse_state_gradient *grad,
+		float r, svgtiny_colour *colour, float *opacity);
 
 
 /**
@@ -34,7 +40,7 @@ void svgtiny_find_gradient(const char *id,
 		struct svgtiny_parse_state *state)
 {
 	dom_element *gradient;
-	dom_string *id_str, *name;
+	dom_string *name;
 	dom_exception exc;
 
 	#ifdef GRADIENT_DEBUG
@@ -54,6 +60,19 @@ void svgtiny_find_gradient(const char *id,
 	grad->gradient_y1 = dom_string_ref(state->interned_zero_percent);
 	grad->gradient_x2 = dom_string_ref(state->interned_hundred_percent);
 	grad->gradient_y2 = dom_string_ref(state->interned_zero_percent);
+	grad->gradient_radial = false;
+	if (grad->gradient_r != NULL)
+		dom_string_unref(grad->gradient_r);
+	grad->gradient_r = dom_string_ref(state->interned_fifty_percent);
+	if (grad->gradient_fx != NULL) {
+		dom_string_unref(grad->gradient_fx);
+		grad->gradient_fx = NULL;
+	}
+	if (grad->gradient_fy != NULL) {
+		dom_string_unref(grad->gradient_fy);
+		grad->gradient_fy = NULL;
+	}
+	grad->gradient_spread = SVGTINY_SPREAD_PAD;
 	grad->gradient_user_space_on_use = false;
 	grad->gradient_transform.a = 1;
 	grad->gradient_transform.b = 0;
@@ -62,30 +81,30 @@ void svgtiny_find_gradient(const char *id,
 	grad->gradient_transform.e = 0;
 	grad->gradient_transform.f = 0;
 	
-	exc = dom_string_create_interned((const uint8_t *) id,
-			strlen(id), &id_str);
-	if (exc != DOM_NO_ERR)
-		return;
-	
-	exc = dom_document_get_element_by_id(state->document, id_str,
-					     &gradient);
-	dom_string_unref(id_str);
-	if (exc != DOM_NO_ERR || gradient == NULL) {
+	gradient = svgtiny_lookup_id(id, strlen(id), state);
+	if (gradient == NULL) {
 		#ifdef GRADIENT_DEBUG
-		fprintf(stderr, "gradient \"%s\" not found\n", id);
+		fprintf(stderr, "gradient \"%s\" not found
+", id);
 		#endif
 		return;
 	}
-	
+
 	exc = dom_node_get_node_name(gradient, &name);
 	if (exc != DOM_NO_ERR) {
 		dom_node_unref(gradient);
 		return;
 	}
 	
-	if (dom_string_isequal(name, state->interned_linearGradient))
+	/* Caseless, because a document parsed as HTML rather than XML -- which
+	 * is every inline <svg> in a page -- reaches us with its element names
+	 * folded to lower case. */
+	if (dom_string_caseless_isequal(name, state->interned_linearGradient))
 		svgtiny_parse_linear_gradient(gradient, grad, state);
-	
+	else if (dom_string_caseless_isequal(name,
+			state->interned_radialGradient))
+		svgtiny_parse_radial_gradient(gradient, grad, state);
+
 	dom_node_unref(gradient);
 	dom_string_unref(name);
 
@@ -93,6 +112,99 @@ void svgtiny_find_gradient(const char *id,
 	fprintf(stderr, "linear_gradient_stop_count %i\n",
 			grad->linear_gradient_stop_count);
 	#endif
+}
+
+
+/**
+ * Follow a gradient's `href` to the gradient it inherits stops and geometry
+ * from.
+ *
+ * SVG 1.1 spells this `xlink:href` and SVG 2 renamed it to plain `href`;
+ * files in the wild use either, and Illustrator and Figma both still emit the
+ * namespaced form. Worse, an HTML parser puts the namespaced one in the xlink
+ * namespace under the local name "href", so neither literal spelling finds
+ * it -- hence the walk over the attribute map, taking anything called href or
+ * *:href. Only a same-document `#id` is followed: a reference into another
+ * file has no document to resolve against here.
+ */
+static void svgtiny_gradient_inherit(dom_element *el,
+		struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state)
+{
+	dom_namednodemap *attrs = NULL;
+	dom_string *value = NULL;
+	uint32_t count = 0, i;
+
+	UNUSED(state);
+
+	if (dom_node_get_attributes((dom_node *) el, &attrs) != DOM_NO_ERR ||
+			attrs == NULL)
+		return;
+
+	dom_namednodemap_get_length(attrs, &count);
+	for (i = 0; i < count && value == NULL; i++) {
+		dom_node *a = NULL;
+		dom_string *an = NULL;
+
+		if (dom_namednodemap_item(attrs, i, &a) != DOM_NO_ERR ||
+				a == NULL)
+			continue;
+		if (dom_node_get_node_name(a, &an) == DOM_NO_ERR &&
+				an != NULL) {
+			const char *nm = dom_string_data(an);
+			size_t nl = dom_string_byte_length(an);
+
+			if ((nl == 4 && strncasecmp(nm, "href", 4) == 0) ||
+					(nl > 5 && nm[nl - 5] == ':' &&
+					 strncasecmp(nm + nl - 4, "href",
+						 4) == 0))
+				dom_node_get_node_value(a, &value);
+			dom_string_unref(an);
+		}
+		dom_node_unref(a);
+	}
+	dom_namednodemap_unref(attrs);
+
+	if (value == NULL)
+		return;
+	if (dom_string_byte_length(value) > 1 &&
+			dom_string_data(value)[0] == (uint8_t) '#') {
+		char *t = strndup(dom_string_data(value) + 1,
+				dom_string_byte_length(value) - 1);
+
+		if (t != NULL) {
+			svgtiny_find_gradient(t, grad, state);
+			free(t);
+		}
+	}
+	dom_string_unref(value);
+}
+
+
+/**
+ * Parse `spreadMethod` off a gradient element. Unrecognised values fall back
+ * to `pad`, the initial value.
+ */
+static void svgtiny_parse_spread(dom_element *el,
+		struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state)
+{
+	dom_string *attr;
+	dom_exception exc;
+
+	exc = dom_element_get_attribute(el, state->interned_spreadMethod,
+			&attr);
+	if (exc != DOM_NO_ERR || attr == NULL)
+		return;
+	if (dom_string_byte_length(attr) == 7 &&
+			strncmp(dom_string_data(attr), "reflect", 7) == 0)
+		grad->gradient_spread = SVGTINY_SPREAD_REFLECT;
+	else if (dom_string_byte_length(attr) == 6 &&
+			strncmp(dom_string_data(attr), "repeat", 6) == 0)
+		grad->gradient_spread = SVGTINY_SPREAD_REPEAT;
+	else
+		grad->gradient_spread = SVGTINY_SPREAD_PAD;
+	dom_string_unref(attr);
 }
 
 
@@ -106,21 +218,12 @@ svgtiny_code svgtiny_parse_linear_gradient(dom_element *linear,
 		struct svgtiny_parse_state_gradient *grad,
 		struct svgtiny_parse_state *state)
 {
-	unsigned int i = 0;
 	dom_string *attr;
 	dom_exception exc;
-	dom_nodelist *stops;
-	
-	exc = dom_element_get_attribute(linear, state->interned_href, &attr);
-	if (exc == DOM_NO_ERR && attr != NULL) {
-		if (dom_string_data(attr)[0] == (uint8_t) '#') {
-			char *s = strndup(dom_string_data(attr) + 1,
-					  dom_string_byte_length(attr) - 1);
-			svgtiny_find_gradient(s, grad, state);
-			free(s);
-		}
-		dom_string_unref(attr);
-	}
+
+	grad->gradient_radial = false;
+
+	svgtiny_gradient_inherit(linear, grad, state);
 
 	exc = dom_element_get_attribute(linear, state->interned_x1, &attr);
 	if (exc == DOM_NO_ERR && attr != NULL) {
@@ -185,7 +288,28 @@ svgtiny_code svgtiny_parse_linear_gradient(dom_element *linear,
 		dom_string_unref(attr);
         }
 	
-	exc = dom_element_get_elements_by_tag_name(linear,
+	svgtiny_parse_spread(linear, grad, state);
+
+	svgtiny_parse_gradient_stops(linear, grad, state);
+
+	return svgtiny_OK;
+}
+
+
+/**
+ * Parse the <stop> children shared by linear and radial gradients.
+ */
+
+void svgtiny_parse_gradient_stops(dom_element *gradient,
+		struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state)
+{
+	unsigned int i = 0;
+	dom_string *attr;
+	dom_exception exc;
+	dom_nodelist *stops;
+
+	exc = dom_element_get_elements_by_tag_name(gradient,
 						   state->interned_stop,
 						   &stops);
 	if (exc == DOM_NO_ERR && stops != NULL) {
@@ -195,11 +319,21 @@ svgtiny_code svgtiny_parse_linear_gradient(dom_element *linear,
 			dom_nodelist_unref(stops);
 			goto no_more_stops;
 		}
-		
+
 		for (stopnr = 0; stopnr < listlen; ++stopnr) {
 			dom_element *stop;
 			float offset = -1;
-			svgtiny_colour color = svgtiny_TRANSPARENT;
+			float opacity = 1.0;
+			/* `stop-color` defaults to black (SVG 1.1 13.2.4).
+			 * Starting from TRANSPARENT and requiring a colour
+			 * dropped every stop that only carries an opacity, and
+			 * a two-stop gradient reduced to one stop is painted
+			 * as a flat opaque colour: shields.io badges overlay
+			 * their label with
+			 * `<stop offset="1" stop-opacity=".1"/>`, so the whole
+			 * badge came out solid #bbb with its colours buried
+			 * underneath. */
+			svgtiny_colour color = svgtiny_RGB(0, 0, 0);
 			exc = dom_nodelist_item(stops, stopnr,
 						(dom_node **) (void *) &stop);
 			if (exc != DOM_NO_ERR)
@@ -220,6 +354,25 @@ svgtiny_code svgtiny_parse_linear_gradient(dom_element *linear,
 			if (exc == DOM_NO_ERR && attr != NULL) {
 				svgtiny_parse_color(attr, &color, NULL, state);
 				dom_string_unref(attr);
+			}
+			/* stop-opacity presentation attribute */
+			{
+				dom_string *op_name;
+				if (dom_string_create_interned(
+					(const uint8_t *) "stop-opacity", 12,
+					&op_name) == DOM_NO_ERR) {
+					exc = dom_element_get_attribute(stop,
+							op_name, &attr);
+					if (exc == DOM_NO_ERR && attr != NULL) {
+						char *s = strndup(
+							dom_string_data(attr),
+							dom_string_byte_length(attr));
+						opacity = atof(s);
+						free(s);
+						dom_string_unref(attr);
+					}
+					dom_string_unref(op_name);
+				}
 			}
 			exc = dom_element_get_attribute(stop,
 							state->interned_style,
@@ -246,27 +399,150 @@ svgtiny_code svgtiny_parse_linear_gradient(dom_element *linear,
 						dom_string_unref(value);
 					}
 				}
+				/* stop-opacity inside the style attribute (the
+				 * common Illustrator form). */
+				if ((s = strstr(content, "stop-opacity:"))) {
+					s += 13;
+					while (*s == ' ')
+						s++;
+					opacity = atof(s);
+				}
 				free(content);
 				dom_string_unref(attr);
 			}
-			if (offset != -1 && color != svgtiny_TRANSPARENT) {
+			if (opacity < 0)
+				opacity = 0;
+			if (opacity > 1)
+				opacity = 1;
+			/* `stop-color:none` is not a colour the interpolation
+			 * can carry -- the sentinel would be read back as an
+			 * RGB triple. Take it as a fully transparent stop. */
+			if (color == svgtiny_TRANSPARENT) {
+				color = svgtiny_RGB(0, 0, 0);
+				opacity = 0;
+			}
+			if (offset != -1) {
 				#ifdef GRADIENT_DEBUG
-				fprintf(stderr, "stop %g %x\n", offset, color);
+				fprintf(stderr, "stop %g %x op %g\n", offset,
+						color, opacity);
 				#endif
 				grad->gradient_stop[i].offset = offset;
 				grad->gradient_stop[i].color = color;
+				grad->gradient_stop[i].opacity = opacity;
 				i++;
 			}
 			dom_node_unref(stop);
 			if (i == svgtiny_MAX_STOPS)
 				break;
 		}
-		
+
 		dom_nodelist_unref(stops);
 	}
 no_more_stops:
 	if (i > 0)
 		grad->linear_gradient_stop_count = i;
+}
+
+
+/**
+ * Parse a <radialGradient> element node.
+ *
+ * svgtiny approximates the radial fill by reusing gradient_x1/y1 as the centre
+ * (cx, cy) and gradient_r as the radius; the mesh builder then measures each
+ * vertex's distance from the centre instead of its projection on a vector.
+ * http://www.w3.org/TR/SVG11/pservers#RadialGradients
+ */
+
+svgtiny_code svgtiny_parse_radial_gradient(dom_element *radial,
+		struct svgtiny_parse_state_gradient *grad,
+		struct svgtiny_parse_state *state)
+{
+	dom_string *attr;
+	dom_exception exc;
+
+	/* radial defaults: cx = cy = r = 50% */
+	dom_string_unref(grad->gradient_x1);
+	dom_string_unref(grad->gradient_y1);
+	grad->gradient_x1 = dom_string_ref(state->interned_fifty_percent);
+	grad->gradient_y1 = dom_string_ref(state->interned_fifty_percent);
+
+	/* inherit stops / geometry from a referenced gradient (xlink:href).
+	 * find_gradient clears gradient_radial, so set our flag after it. */
+	svgtiny_gradient_inherit(radial, grad, state);
+
+	exc = dom_element_get_attribute(radial, state->interned_cx, &attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		dom_string_unref(grad->gradient_x1);
+		grad->gradient_x1 = attr;
+		attr = NULL;
+	}
+
+	exc = dom_element_get_attribute(radial, state->interned_cy, &attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		dom_string_unref(grad->gradient_y1);
+		grad->gradient_y1 = attr;
+		attr = NULL;
+	}
+
+	exc = dom_element_get_attribute(radial, state->interned_r, &attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		dom_string_unref(grad->gradient_r);
+		grad->gradient_r = attr;
+		attr = NULL;
+	}
+
+	exc = dom_element_get_attribute(radial, state->interned_fx, &attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		if (grad->gradient_fx != NULL)
+			dom_string_unref(grad->gradient_fx);
+		grad->gradient_fx = attr;
+		attr = NULL;
+	}
+
+	exc = dom_element_get_attribute(radial, state->interned_fy, &attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		if (grad->gradient_fy != NULL)
+			dom_string_unref(grad->gradient_fy);
+		grad->gradient_fy = attr;
+		attr = NULL;
+	}
+
+	exc = dom_element_get_attribute(radial, state->interned_gradientUnits,
+					&attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		grad->gradient_user_space_on_use =
+			dom_string_isequal(attr,
+					   state->interned_userSpaceOnUse);
+		dom_string_unref(attr);
+	}
+
+	exc = dom_element_get_attribute(radial,
+					state->interned_gradientTransform,
+					&attr);
+	if (exc == DOM_NO_ERR && attr != NULL) {
+		float a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+		char *s = strndup(dom_string_data(attr),
+				  dom_string_byte_length(attr));
+		if (s == NULL) {
+			dom_string_unref(attr);
+			return svgtiny_OUT_OF_MEMORY;
+		}
+		svgtiny_parse_transform(s, &a, &b, &c, &d, &e, &f);
+		free(s);
+		grad->gradient_transform.a = a;
+		grad->gradient_transform.b = b;
+		grad->gradient_transform.c = c;
+		grad->gradient_transform.d = d;
+		grad->gradient_transform.e = e;
+		grad->gradient_transform.f = f;
+		dom_string_unref(attr);
+	}
+
+	grad->gradient_radial = true;
+
+	svgtiny_parse_spread(radial, grad, state);
+
+	svgtiny_parse_gradient_stops(radial, grad, state);
 
 	return svgtiny_OK;
 }
@@ -294,438 +570,255 @@ float svgtiny_parse_gradient_offset(const char *s)
 
 
 /**
- * Add a path with a linear gradient fill to the svgtiny_diagram.
+ * Sample a gradient's stop list at position r (0..1), for the cases where a
+ * single flat colour has to stand in for the whole ramp.
  */
 
-svgtiny_code svgtiny_add_path_linear_gradient(float *p, unsigned int n,
-		struct svgtiny_parse_state *state)
+static void svgtiny_gradient_colour_at(
+		const struct svgtiny_parse_state_gradient *grad,
+		float r, svgtiny_colour *colour, float *opacity)
 {
-	struct grad_point {
-		float x, y, r;
-	};
-	float object_x0, object_y0, object_x1, object_y1;
-	float gradient_x0, gradient_y0, gradient_x1, gradient_y1,
-	      gradient_dx, gradient_dy;
-	float trans[6];
-	unsigned int steps = 10;
-	float x0 = 0, y0 = 0, x0_trans, y0_trans, r0; /* segment start point */
-	float x1, y1, x1_trans, y1_trans, r1; /* segment end point */
-	/* segment control points (beziers only) */
-	float c0x = 0, c0y = 0, c1x = 0, c1y = 0;
-	float gradient_norm_squared;
-	struct svgtiny_list *pts;
-	float min_r = 1000;
-	unsigned int min_pt = 0;
-	unsigned int j;
-	unsigned int stop_count;
-	unsigned int current_stop;
-	float last_stop_r;
-	float current_stop_r;
-	int red0, green0, blue0, red1, green1, blue1;
-	unsigned int t, a, b;
-	struct svgtiny_parse_state_gradient *grad;
+	unsigned int count = grad->linear_gradient_stop_count;
+	unsigned int i;
+	float span, t;
 
-	assert(state->fill == svgtiny_LINEAR_GRADIENT);
-	grad = &state->fill_grad;
+	if (!(r > 0))	/* also catches NaN */
+		r = 0;
+	else if (1 < r)
+		r = 1;
 
-	/* determine object bounding box */
-	svgtiny_path_bbox(p, n, &object_x0, &object_y0, &object_x1, &object_y1);
-	#ifdef GRADIENT_DEBUG
-	fprintf(stderr, "object bbox: (%g %g) (%g %g)\n",
-			object_x0, object_y0, object_x1, object_y1);
-	#endif
+	for (i = 0; i != count && grad->gradient_stop[i].offset < r; i++)
+		;
 
-	if (!grad->gradient_user_space_on_use) {
-		gradient_x0 = object_x0 +
-				svgtiny_parse_length(grad->gradient_x1,
-					object_x1 - object_x0, *state);
-		gradient_y0 = object_y0 +
-				svgtiny_parse_length(grad->gradient_y1,
-					object_y1 - object_y0, *state);
-		gradient_x1 = object_x0 +
-				svgtiny_parse_length(grad->gradient_x2,
-					object_x1 - object_x0, *state);
-		gradient_y1 = object_y0 +
-				svgtiny_parse_length(grad->gradient_y2,
-					object_y1 - object_y0, *state);
-	} else {
-		gradient_x0 = svgtiny_parse_length(grad->gradient_x1,
-				state->viewport_width, *state);
-		gradient_y0 = svgtiny_parse_length(grad->gradient_y1,
-				state->viewport_height, *state);
-		gradient_x1 = svgtiny_parse_length(grad->gradient_x2,
-				state->viewport_width, *state);
-		gradient_y1 = svgtiny_parse_length(grad->gradient_y2,
-				state->viewport_height, *state);
-	}
-	gradient_dx = gradient_x1 - gradient_x0;
-	gradient_dy = gradient_y1 - gradient_y0;
-	#ifdef GRADIENT_DEBUG
-	fprintf(stderr, "gradient vector: (%g %g) => (%g %g)\n",
-			gradient_x0, gradient_y0, gradient_x1, gradient_y1);
-	#endif
-
-	/* show theoretical gradient strips for debugging */
-	/*unsigned int strips = 10;
-	for (unsigned int z = 0; z != strips; z++) {
-		float f0, fd, strip_x0, strip_y0, strip_dx, strip_dy;
-		f0 = (float) z / (float) strips;
-		fd = (float) 1 / (float) strips;
-		strip_x0 = gradient_x0 + f0 * gradient_dx;
-		strip_y0 = gradient_y0 + f0 * gradient_dy;
-		strip_dx = fd * gradient_dx;
-		strip_dy = fd * gradient_dy;
-		fprintf(stderr, "strip %i vector: (%g %g) + (%g %g)\n",
-				z, strip_x0, strip_y0, strip_dx, strip_dy);
-
-		float *p = malloc(13 * sizeof p[0]);
-		if (!p)
-			return svgtiny_OUT_OF_MEMORY;
-		p[0] = svgtiny_PATH_MOVE;
-		p[1] = strip_x0 + (strip_dy * 3);
-		p[2] = strip_y0 - (strip_dx * 3);
-		p[3] = svgtiny_PATH_LINE;
-		p[4] = p[1] + strip_dx;
-		p[5] = p[2] + strip_dy;
-		p[6] = svgtiny_PATH_LINE;
-		p[7] = p[4] - (strip_dy * 6);
-		p[8] = p[5] + (strip_dx * 6);
-		p[9] = svgtiny_PATH_LINE;
-		p[10] = p[7] - strip_dx;
-		p[11] = p[8] - strip_dy;
-		p[12] = svgtiny_PATH_CLOSE;
-		svgtiny_transform_path(p, 13, state);
-		struct svgtiny_shape *shape = svgtiny_add_shape(state);
-		if (!shape) {
-			free(p);
-			return svgtiny_OUT_OF_MEMORY;
-		}
-		shape->path = p;
-		shape->path_length = 13;
-		shape->fill = svgtiny_TRANSPARENT;
-		shape->stroke = svgtiny_RGB(0, 0xff, 0);
-		state->diagram->shape_count++;
-	}*/
-
-	/* invert gradient transform for applying to vertices */
-	svgtiny_invert_matrix(&grad->gradient_transform.a, trans);
-	#ifdef GRADIENT_DEBUG
-	fprintf(stderr, "inverse transform %g %g %g %g %g %g\n",
-			trans[0], trans[1], trans[2], trans[3],
-			trans[4], trans[5]);
-	#endif
-
-	/* compute points on the path for triangle vertices */
-	/* r, r0, r1 are distance along gradient vector */
-	gradient_norm_squared = gradient_dx * gradient_dx +
-	                              gradient_dy * gradient_dy;
-	pts = svgtiny_list_create(sizeof (struct grad_point));
-	if (!pts) {
-		free(p);
-		return svgtiny_OUT_OF_MEMORY;
-	}
-	for (j = 0; j != n; ) {
-		int segment_type = (int) p[j];
-		struct grad_point *point;
-		unsigned int z;
-
-		if (segment_type == svgtiny_PATH_MOVE) {
-			x0 = p[j + 1];
-			y0 = p[j + 2];
-			j += 3;
-			continue;
-		}
-
-		assert(segment_type == svgtiny_PATH_CLOSE ||
-				segment_type == svgtiny_PATH_LINE ||
-				segment_type == svgtiny_PATH_BEZIER);
-
-		/* start point (x0, y0) */
-		x0_trans = trans[0]*x0 + trans[2]*y0 + trans[4];
-		y0_trans = trans[1]*x0 + trans[3]*y0 + trans[5];
-		r0 = ((x0_trans - gradient_x0) * gradient_dx +
-				(y0_trans - gradient_y0) * gradient_dy) /
-				gradient_norm_squared;
-		point = svgtiny_list_push(pts);
-		if (!point) {
-			free(p);
-			svgtiny_list_free(pts);
-			return svgtiny_OUT_OF_MEMORY;
-		}
-		point->x = x0;
-		point->y = y0;
-		point->r = r0;
-		if (r0 < min_r) {
-			min_r = r0;
-			min_pt = svgtiny_list_size(pts) - 1;
-		}
-
-		/* end point (x1, y1) */
-		if (segment_type == svgtiny_PATH_LINE) {
-			x1 = p[j + 1];
-			y1 = p[j + 2];
-			j += 3;
-		} else if (segment_type == svgtiny_PATH_CLOSE) {
-			x1 = p[1];
-			y1 = p[2];
-			j++;
-		} else /* svgtiny_PATH_BEZIER */ {
-			c0x = p[j + 1];
-			c0y = p[j + 2];
-			c1x = p[j + 3];
-			c1y = p[j + 4];
-			x1 = p[j + 5];
-			y1 = p[j + 6];
-			j += 7;
-		}
-		x1_trans = trans[0]*x1 + trans[2]*y1 + trans[4];
-		y1_trans = trans[1]*x1 + trans[3]*y1 + trans[5];
-		r1 = ((x1_trans - gradient_x0) * gradient_dx +
-				(y1_trans - gradient_y0) * gradient_dy) /
-				gradient_norm_squared;
-
-		/* determine steps from change in r */
-
-		if(isnan(r0) || isnan(r1)) {
-			steps = 1;
-		} else {
-			steps = ceilf(fabsf(r1 - r0) / 0.05);
-		}
-
-		if (steps == 0)
-			steps = 1;
-		#ifdef GRADIENT_DEBUG
-		fprintf(stderr, "r0 %g, r1 %g, steps %i\n",
-				r0, r1, steps);
-		#endif
-
-		/* loop through intermediate points */
-		for (z = 1; z != steps; z++) {
-			float t, x, y, x_trans, y_trans, r;
-			struct grad_point *point;
-			t = (float) z / (float) steps;
-			if (segment_type == svgtiny_PATH_BEZIER) {
-				x = (1-t) * (1-t) * (1-t) * x0 +
-					3 * t * (1-t) * (1-t) * c0x +
-					3 * t * t * (1-t) * c1x +
-					t * t * t * x1;
-				y = (1-t) * (1-t) * (1-t) * y0 +
-					3 * t * (1-t) * (1-t) * c0y +
-					3 * t * t * (1-t) * c1y +
-					t * t * t * y1;
-			} else {
-				x = (1-t) * x0 + t * x1;
-				y = (1-t) * y0 + t * y1;
-			}
-			x_trans = trans[0]*x + trans[2]*y + trans[4];
-			y_trans = trans[1]*x + trans[3]*y + trans[5];
-			r = ((x_trans - gradient_x0) * gradient_dx +
-					(y_trans - gradient_y0) * gradient_dy) /
-					gradient_norm_squared;
-			#ifdef GRADIENT_DEBUG
-			fprintf(stderr, "(%g %g [%g]) ", x, y, r);
-			#endif
-			point = svgtiny_list_push(pts);
-			if (!point) {
-				free(p);
-				svgtiny_list_free(pts);
-				return svgtiny_OUT_OF_MEMORY;
-			}
-			point->x = x;
-			point->y = y;
-			point->r = r;
-			if (r < min_r) {
-				min_r = r;
-				min_pt = svgtiny_list_size(pts) - 1;
-			}
-		}
-		#ifdef GRADIENT_DEBUG
-		fprintf(stderr, "\n");
-		#endif
-
-		/* next segment start point is this segment end point */
-		x0 = x1;
-		y0 = y1;
-	}
-	#ifdef GRADIENT_DEBUG
-	fprintf(stderr, "pts size %i, min_pt %i, min_r %.3f\n",
-			svgtiny_list_size(pts), min_pt, min_r);
-	#endif
-
-        /* There must be at least a single point for the gradient */
-        if (svgtiny_list_size(pts) == 0) {
-            svgtiny_list_free(pts);
-            free(p);
-
-            return svgtiny_OK;
-        }
-        
-	/* render triangles */
-	stop_count = grad->linear_gradient_stop_count;
-	assert(2 <= stop_count);
-	current_stop = 0;
-	last_stop_r = 0;
-	current_stop_r = grad->gradient_stop[0].offset;
-	red0 = red1 = svgtiny_RED(grad->gradient_stop[0].color);
-	green0 = green1 = svgtiny_GREEN(grad->gradient_stop[0].color);
-	blue0 = blue1 = svgtiny_BLUE(grad->gradient_stop[0].color);
-	t = min_pt;
-	a = (min_pt + 1) % svgtiny_list_size(pts);
-	b = min_pt == 0 ? svgtiny_list_size(pts) - 1 : min_pt - 1;
-	while (a != b) {
-		struct grad_point *point_t = svgtiny_list_get(pts, t);
-		struct grad_point *point_a = svgtiny_list_get(pts, a);
-		struct grad_point *point_b = svgtiny_list_get(pts, b);
-		float mean_r = (point_t->r + point_a->r + point_b->r) / 3;
-		float *p;
-		struct svgtiny_shape *shape;
-		/*fprintf(stderr, "triangle: t %i %.3f a %i %.3f b %i %.3f "
-				"mean_r %.3f\n",
-				t, pts[t].r, a, pts[a].r, b, pts[b].r,
-				mean_r);*/
-		while (current_stop != stop_count && current_stop_r < mean_r) {
-			current_stop++;
-			if (current_stop == stop_count)
-				break;
-			red0 = red1;
-			green0 = green1;
-			blue0 = blue1;
-			red1 = svgtiny_RED(grad->
-					gradient_stop[current_stop].color);
-			green1 = svgtiny_GREEN(grad->
-					gradient_stop[current_stop].color);
-			blue1 = svgtiny_BLUE(grad->
-					gradient_stop[current_stop].color);
-			last_stop_r = current_stop_r;
-			current_stop_r = grad->
-					gradient_stop[current_stop].offset;
-		}
-		p = malloc(10 * sizeof p[0]);
-		if (!p)
-			return svgtiny_OUT_OF_MEMORY;
-		p[0] = svgtiny_PATH_MOVE;
-		p[1] = point_t->x;
-		p[2] = point_t->y;
-		p[3] = svgtiny_PATH_LINE;
-		p[4] = point_a->x;
-		p[5] = point_a->y;
-		p[6] = svgtiny_PATH_LINE;
-		p[7] = point_b->x;
-		p[8] = point_b->y;
-		p[9] = svgtiny_PATH_CLOSE;
-		svgtiny_transform_path(p, 10, state);
-		shape = svgtiny_add_shape(state);
-		if (!shape) {
-			free(p);
-			return svgtiny_OUT_OF_MEMORY;
-		}
-		shape->path = p;
-		shape->path_length = 10;
-		/*shape->fill = svgtiny_TRANSPARENT;*/
-		if (current_stop == 0)
-			shape->fill = grad->gradient_stop[0].color;
-		else if (current_stop == stop_count)
-			shape->fill = grad->gradient_stop[stop_count - 1].color;
-		else {
-			float stop_r = (mean_r - last_stop_r) /
-				(current_stop_r - last_stop_r);
-			shape->fill = svgtiny_RGB(
-				(int) ((1 - stop_r) * red0 + stop_r * red1),
-				(int) ((1 - stop_r) * green0 + stop_r * green1),
-				(int) ((1 - stop_r) * blue0 + stop_r * blue1));
-		}
-		shape->stroke = svgtiny_TRANSPARENT;
-		#ifdef GRADIENT_DEBUG
-		shape->stroke = svgtiny_RGB(0, 0, 0xff);
-		#endif
-		state->diagram->shape_count++;
-		if (point_a->r < point_b->r) {
-			t = a;
-			a = (a + 1) % svgtiny_list_size(pts);
-		} else {
-			t = b;
-			b = b == 0 ? svgtiny_list_size(pts) - 1 : b - 1;
-		}
+	if (i == 0 || i == count) {
+		if (i == count)
+			i = count - 1;
+		*colour = grad->gradient_stop[i].color;
+		*opacity = grad->gradient_stop[i].opacity;
+		return;
 	}
 
-	/* render gradient vector for debugging */
-	#ifdef GRADIENT_DEBUG
-	{
-		float *p = malloc(7 * sizeof p[0]);
-		if (!p)
-			return svgtiny_OUT_OF_MEMORY;
-		p[0] = svgtiny_PATH_MOVE;
-		p[1] = gradient_x0;
-		p[2] = gradient_y0;
-		p[3] = svgtiny_PATH_LINE;
-		p[4] = gradient_x1;
-		p[5] = gradient_y1;
-		p[6] = svgtiny_PATH_CLOSE;
-		svgtiny_transform_path(p, 7, state);
-		struct svgtiny_shape *shape = svgtiny_add_shape(state);
-		if (!shape) {
-			free(p);
-			return svgtiny_OUT_OF_MEMORY;
-		}
-		shape->path = p;
-		shape->path_length = 7;
-		shape->fill = svgtiny_TRANSPARENT;
-		shape->stroke = svgtiny_RGB(0xff, 0, 0);
-		state->diagram->shape_count++;
-	}
-	#endif
+	span = grad->gradient_stop[i].offset - grad->gradient_stop[i - 1].offset;
+	t = span > 0 ? (r - grad->gradient_stop[i - 1].offset) / span : 0;
 
-	/* render triangle vertices with r values for debugging */
-	#ifdef GRADIENT_DEBUG
-	for (unsigned int i = 0; i != svgtiny_list_size(pts); i++) {
-		struct grad_point *point = svgtiny_list_get(pts, i);
-		struct svgtiny_shape *shape = svgtiny_add_shape(state);
-		if (!shape)
-			return svgtiny_OUT_OF_MEMORY;
-		char *text = malloc(20);
-		if (!text)
-			return svgtiny_OUT_OF_MEMORY;
-		sprintf(text, "%i=%.3f", i, point->r);
-		shape->text = text;
-		shape->text_x = state->ctm.a * point->x +
-				state->ctm.c * point->y + state->ctm.e;
-		shape->text_y = state->ctm.b * point->x +
-				state->ctm.d * point->y + state->ctm.f;
-		shape->fill = svgtiny_RGB(0, 0, 0);
-		shape->stroke = svgtiny_TRANSPARENT;
-		state->diagram->shape_count++;
-	}
-	#endif
-
-	/* plot actual path outline */
-	if (state->stroke != svgtiny_TRANSPARENT) {
-		struct svgtiny_shape *shape;
-		svgtiny_transform_path(p, n, state);
-
-		shape = svgtiny_add_shape(state);
-		if (!shape) {
-			free(p);
-			return svgtiny_OUT_OF_MEMORY;
-		}
-		shape->path = p;
-		shape->path_length = n;
-		shape->fill = svgtiny_TRANSPARENT;
-		state->diagram->shape_count++;
-	} else {
-		free(p);
-	}
-
-	svgtiny_list_free(pts);
-
-	return svgtiny_OK;
+	*colour = svgtiny_RGB(
+		(int) ((1 - t) * svgtiny_RED(grad->gradient_stop[i - 1].color) +
+				t * svgtiny_RED(grad->gradient_stop[i].color)),
+		(int) ((1 - t) * svgtiny_GREEN(grad->gradient_stop[i - 1].color) +
+				t * svgtiny_GREEN(grad->gradient_stop[i].color)),
+		(int) ((1 - t) * svgtiny_BLUE(grad->gradient_stop[i - 1].color) +
+				t * svgtiny_BLUE(grad->gradient_stop[i].color)));
+	*opacity = (1 - t) * grad->gradient_stop[i - 1].opacity +
+			t * grad->gradient_stop[i].opacity;
 }
+
+/**
+ * The single colour that best stands in for a whole gradient: the ramp
+ * sampled at its midpoint.
+ *
+ * Every shape gets one, whether or not a paint server was registered for it.
+ * It is what a renderer without gradient support paints, what a degenerate
+ * gradient (one stop, a zero-length vector, a zero radius) collapses to, and
+ * the reason the `svgtiny_LINEAR_GRADIENT` sentinel never reaches a caller as
+ * if it were a colour.
+ */
+void svgtiny_gradient_flat(const struct svgtiny_parse_state_gradient *grad,
+		svgtiny_colour *colour, unsigned char *alpha)
+{
+	float op = 1;
+
+	if (grad->linear_gradient_stop_count == 0) {
+		*colour = svgtiny_RGB(0, 0, 0);
+		*alpha = 255;
+		return;
+	}
+	svgtiny_gradient_colour_at(grad, 0.5, colour, &op);
+	if (op < 0) op = 0;
+	if (op > 1) op = 1;
+	*alpha = (unsigned char) (op * 255.0f + 0.5f);
+}
+
+
+/**
+ * The colour of a gradient's LAST stop.
+ *
+ * SVG names this specifically as what a degenerate gradient -- a zero-length
+ * vector, a zero radius -- paints, rather than anything sampled from the ramp.
+ */
+static void svgtiny_gradient_last(
+		const struct svgtiny_parse_state_gradient *grad,
+		svgtiny_colour *colour, unsigned char *alpha)
+{
+	unsigned int last = grad->linear_gradient_stop_count;
+	float op;
+
+	if (last == 0)
+		return;
+	last--;
+	op = grad->gradient_stop[last].opacity;
+	if (op < 0) op = 0;
+	if (op > 1) op = 1;
+	*colour = grad->gradient_stop[last].color;
+	*alpha = (unsigned char) (op * 255.0f + 0.5f);
+}
+
+
+/**
+ * Register a gradient in the diagram's pool and hand back its index.
+ *
+ * SVG states a gradient's geometry either in the user space in force where it
+ * is referenced (`gradientUnits="userSpaceOnUse"`) or as fractions of the
+ * referencing shape's bounding box (the default). Both become one matrix from
+ * gradient space to the diagram space the shape's path ends up in:
+ *
+ *     transform = ctm . bbox . gradientTransform
+ *
+ * with `bbox` dropping out in the userSpaceOnUse case. Carrying the matrix
+ * rather than resolving the coordinates keeps `objectBoundingBox` honest for
+ * a non-square box, where the spec's unit circle really is meant to come out
+ * as an ellipse.
+ */
+int svgtiny_gradient_register(struct svgtiny_parse_state_gradient *grad,
+		const float *p, unsigned int n,
+		struct svgtiny_parse_state *state,
+		svgtiny_colour *flat, unsigned char *flat_alpha, bool *render)
+{
+	struct svgtiny_diagram *diagram = state->diagram;
+	struct svgtiny_gradient *g, *pool;
+	float m[6], bbox[6], gt[6];
+	unsigned int count = grad->linear_gradient_stop_count;
+	unsigned int i;
+	float unit_w, unit_h;
+
+	*render = true;
+	svgtiny_gradient_flat(grad, flat, flat_alpha);
+
+	/* A gradient with no stops is not a paint; the caller falls back to a
+	 * flat colour. One stop IS a flat colour, and saying so here saves the
+	 * renderer a paint server for a single hue. */
+	if (count < 2)
+		return -1;
+	if (count > SVGTINY_MAX_STOPS)
+		count = SVGTINY_MAX_STOPS;
+
+	if (grad->gradient_user_space_on_use) {
+		/* Coordinates are user units, so the bbox step is identity and
+		 * percentages resolve against the viewport. */
+		unit_w = state->viewport_width;
+		unit_h = state->viewport_height;
+		bbox[0] = 1; bbox[1] = 0; bbox[2] = 0;
+		bbox[3] = 1; bbox[4] = 0; bbox[5] = 0;
+	} else {
+		float bx0, by0, bx1, by1;
+
+		svgtiny_path_bbox(p, n, &bx0, &by0, &bx1, &by1);
+		/* Fractions of the box, so "50%" is 0.5 and the box mapping is
+		 * the whole of the unit-square-to-bbox transform. A zero-area
+		 * box (a straight line) has no interior to paint across. */
+		unit_w = unit_h = 1;
+		bbox[0] = bx1 - bx0;
+		bbox[1] = 0;
+		bbox[2] = 0;
+		bbox[3] = by1 - by0;
+		bbox[4] = bx0;
+		bbox[5] = by0;
+		/* SVG 1.1 13.2.2: with objectBoundingBox units and a bounding
+		 * box of zero width or height, the element is NOT RENDERED --
+		 * which is what a horizontal line with a gradient stroke is,
+		 * and what every desktop browser does with one. */
+		if (bbox[0] == 0 || bbox[3] == 0) {
+			*render = false;
+			return -1;
+		}
+	}
+
+	gt[0] = grad->gradient_transform.a;
+	gt[1] = grad->gradient_transform.b;
+	gt[2] = grad->gradient_transform.c;
+	gt[3] = grad->gradient_transform.d;
+	gt[4] = grad->gradient_transform.e;
+	gt[5] = grad->gradient_transform.f;
+
+	/* m = ctm . bbox . gradientTransform, right to left. */
+	{
+		float ctm[6], t[6];
+
+		ctm[0] = state->ctm.a; ctm[1] = state->ctm.b;
+		ctm[2] = state->ctm.c; ctm[3] = state->ctm.d;
+		ctm[4] = state->ctm.e; ctm[5] = state->ctm.f;
+		svgtiny_matrix_mul(t, bbox, gt);
+		svgtiny_matrix_mul(m, ctm, t);
+	}
+
+	pool = realloc(diagram->gradient,
+			(diagram->gradient_count + 1) * sizeof(pool[0]));
+	if (pool == NULL)
+		return -1;
+	diagram->gradient = pool;
+	g = pool + diagram->gradient_count;
+
+	g->type = grad->gradient_radial ? SVGTINY_GRADIENT_RADIAL :
+			SVGTINY_GRADIENT_LINEAR;
+	g->spread = grad->gradient_spread;
+	g->stop_count = (unsigned char) count;
+	for (i = 0; i < count; i++) {
+		float op = grad->gradient_stop[i].opacity;
+
+		g->stop[i].offset = grad->gradient_stop[i].offset;
+		g->stop[i].color = grad->gradient_stop[i].color;
+		if (op < 0) op = 0;
+		if (op > 1) op = 1;
+		g->stop[i].alpha = (unsigned char) (op * 255.0f + 0.5f);
+	}
+	for (i = 0; i < 6; i++)
+		g->transform[i] = m[i];
+
+	if (g->type == SVGTINY_GRADIENT_RADIAL) {
+		g->x0 = svgtiny_parse_length(grad->gradient_x1, unit_w, *state);
+		g->y0 = svgtiny_parse_length(grad->gradient_y1, unit_h, *state);
+		/* The focal point defaults to the centre, which is the case
+		 * that makes a radial gradient concentric. */
+		g->x1 = grad->gradient_fx != NULL ?
+			svgtiny_parse_length(grad->gradient_fx, unit_w, *state) :
+			g->x0;
+		g->y1 = grad->gradient_fy != NULL ?
+			svgtiny_parse_length(grad->gradient_fy, unit_h, *state) :
+			g->y0;
+		/* A percentage radius is against the diagonal, per SVG 1.1
+		 * 7.10; in bbox units that reduces to the plain fraction. */
+		g->r = svgtiny_parse_length(grad->gradient_r,
+				grad->gradient_user_space_on_use ?
+				(unit_w + unit_h) / 2 : 1, *state);
+		/* SVG 1.1 13.2.3: r=0 is painted as a single colour, that of
+		 * the LAST stop -- not the midpoint of a ramp that has no
+		 * extent to run along. */
+		if (!(g->r > 0)) {
+			svgtiny_gradient_last(grad, flat, flat_alpha);
+			return -1;
+		}
+	} else {
+		g->x0 = svgtiny_parse_length(grad->gradient_x1, unit_w, *state);
+		g->y0 = svgtiny_parse_length(grad->gradient_y1, unit_h, *state);
+		g->x1 = svgtiny_parse_length(grad->gradient_x2, unit_w, *state);
+		g->y1 = svgtiny_parse_length(grad->gradient_y2, unit_h, *state);
+		/* SVG 1.1 13.2.2: a zero-length vector is painted with the
+		 * colour of the last stop. */
+		if (g->x0 == g->x1 && g->y0 == g->y1) {
+			svgtiny_gradient_last(grad, flat, flat_alpha);
+			return -1;
+		}
+	}
+
+	return (int) diagram->gradient_count++;
+}
+
 
 
 /**
  * Get the bounding box of path.
  */
 
-void svgtiny_path_bbox(float *p, unsigned int n,
+void svgtiny_path_bbox(const float *p, unsigned int n,
 		float *x0, float *y0, float *x1, float *y1)
 {
 	unsigned int j;
@@ -768,16 +861,19 @@ void svgtiny_path_bbox(float *p, unsigned int n,
 
 
 /**
- * Invert a transformation matrix.
+ * Compose two matrices: r = a . b, i.e. b applied first.
  */
-void svgtiny_invert_matrix(float *m, float *inv)
+void svgtiny_matrix_mul(float *r, const float *a, const float *b)
 {
-	float determinant = m[0]*m[3] - m[1]*m[2];
-	inv[0] = m[3] / determinant;
-	inv[1] = -m[1] / determinant;
-	inv[2] = -m[2] / determinant;
-	inv[3] = m[0] / determinant;
-	inv[4] = (m[2]*m[5] - m[3]*m[4]) / determinant;
-	inv[5] = (m[1]*m[4] - m[0]*m[5]) / determinant;
-}
+	float t[6];
 
+	t[0] = a[0] * b[0] + a[2] * b[1];
+	t[1] = a[1] * b[0] + a[3] * b[1];
+	t[2] = a[0] * b[2] + a[2] * b[3];
+	t[3] = a[1] * b[2] + a[3] * b[3];
+	t[4] = a[0] * b[4] + a[2] * b[5] + a[4];
+	t[5] = a[1] * b[4] + a[3] * b[5] + a[5];
+
+	r[0] = t[0]; r[1] = t[1]; r[2] = t[2];
+	r[3] = t[3]; r[4] = t[4]; r[5] = t[5];
+}

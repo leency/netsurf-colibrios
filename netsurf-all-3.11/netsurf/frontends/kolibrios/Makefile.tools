@@ -1,0 +1,10 @@
+# -*- mode: makefile-gmake -*-
+##
+## tool setup for the ColibriOS target
+##
+## CC/LD are hardwired in the top-level Makefile's TARGET==kolibrios block
+## (kos32-gcc / kos32-ld). PKG_CONFIG is our perl reimplementation, passed in
+## from the environment/build script; do NOT override it to a bare "pkg-config"
+## here or the frontend lib probes (libnsbmp/libnsgif/...) break.
+##
+PKG_CONFIG ?= pkg-config

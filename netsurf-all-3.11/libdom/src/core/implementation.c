@@ -76,6 +76,20 @@ dom_exception dom_implementation_create_document_type(
 	if (err != DOM_NO_ERR)
 		return err;
 
+	/* A malformed qualified name ("a>", "a:") must raise an exception
+	 * rather than produce a broken doctype node.
+	 *
+	 * Both the Name and the QName production, and InvalidCharacterError
+	 * for either: that is the DOM Standard's single "validate" step. The
+	 * older DOM 3 Core split it and raised NamespaceError for the QName
+	 * half -- which is what Acid3 test 25 still asks for, and why that
+	 * test fails on every browser that follows the current spec. */
+	if (_dom_validate_name(qname_s) == false ||
+			_dom_namespace_is_qname(qname_s) == false) {
+		dom_string_unref(qname_s);
+		return DOM_INVALID_CHARACTER_ERR;
+	}
+
 	err = _dom_namespace_split_qname(qname_s, &prefix, &lname);
 	if (err != DOM_NO_ERR) {
 		dom_string_unref(qname_s);

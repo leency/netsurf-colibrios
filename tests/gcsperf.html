@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html><head><!-- reports timings; there is no host-independent threshold -->
+<meta name="ns-sweep" content="measure">
+<title>gcsperf</title>
+<style>
+/* Enough rules that a style recompute is real work rather than a lookup of
+ * one declaration -- a page whose elements match a handful of selectors each
+ * is what getComputedStyle actually costs on. */
+.row { padding: 1px 2px; border-bottom: 1px solid #eee; font: 12px sans-serif; }
+.row.alt { background: #fafafa; }
+.row.warn { color: #a40; }
+.row.ok { color: #063; }
+.card .row { margin-left: 4px; }
+.card > .row:first-child { font-weight: bold; }
+.card[data-kind="a"] .row { letter-spacing: 0.01em; }
+.card[data-kind="b"] .row { letter-spacing: 0.02em; }
+.card:hover .row { text-decoration: none; }
+.wrap .card { display: block; max-width: 640px; }
+.wrap .card + .card { margin-top: 2px; }
+div.wrap div.card div.row span { vertical-align: baseline; }
+.row span.tag { display: inline-block; min-width: 3em; }
+.row span.tag.n0 { color: #333; }
+.row span.tag.n1 { color: #444; }
+.row span.tag.n2 { color: #555; }
+.row span.tag.n3 { color: #666; }
+</style>
+</head><body>
+<div id="out">running...</div>
+<div class="wrap" id="wrap"></div>
+<script>
+/* How much does reading a computed style cost, and is the recompute cached?
+ *
+ * accounts.google.com (2026-08-30): six getPropertyValue calls inside one
+ * microtask drain came to 1220 ms, 61% of the drain, while 1678
+ * hasAttribute calls came to 70 ms. A computed-style read forces the
+ * deferred style/layout pass, so part of that is work the page owed anyway
+ * -- the question this fixture answers is whether the SECOND read pays it
+ * again. If only `cold` is expensive there is nothing to win; if `same` is
+ * expensive too there is no cache and every site that measures elements is
+ * paying for it.
+ *
+ * Measure in onload: NetSurf defers layout, so a parse-time read is not the
+ * read a page makes. */
+window.onload = function () {
+	var ELEMS = 400;
+	var N = 2000;		/* reads per hot phase */
+	var N_DIRTY = 300;	/* mutate+read: must span many 10ms clock ticks */
+	var BUDGET = 4000;	/* ms; a phase that blows this reports short */
+
+	var PROPS = ["color", "padding-left", "border-bottom-width",
+		     "background-color", "font-size", "margin-left",
+		     "letter-spacing", "display", "max-width",
+		     "font-weight"];
+
+	/* Build the tree first, then let one layout settle before timing, so
+	 * no phase is charged for the construction of the DOM it reads. */
+	var wrap = document.getElementById("wrap");
+	var i, j;
+	for (i = 0; i < ELEMS; i++) {
+		var card = document.createElement("div");
+		card.className = "card";
+		card.setAttribute("data-kind", (i & 1) ? "a" : "b");
+		var row = document.createElement("div");
+		row.className = "row" + ((i & 1) ? " alt" : "") +
+			((i % 7) ? "" : " warn");
+		var tag = document.createElement("span");
+		tag.className = "tag n" + (i & 3);
+		tag.appendChild(document.createTextNode("#" + i));
+		row.appendChild(tag);
+		row.appendChild(document.createTextNode(" row " + i));
+		card.appendChild(row);
+		wrap.appendChild(card);
+	}
+	var rows = wrap.getElementsByClassName("row");
+	var probe = rows[Math.floor(ELEMS / 2)];
+
+	var sink = 0;
+	function keep(v) { if (v) sink += v.length; }
+
+	/* Returns [ms, iterations_actually_run]: a phase that would run past
+	 * BUDGET stops and says so rather than hanging the browser. */
+	function bench(n, f) {
+		var t0 = Date.now(), k;
+		for (k = 0; k < n; k++) {
+			f(k);
+			if ((k & 15) === 15 && Date.now() - t0 > BUDGET) {
+				k++;
+				break;
+			}
+		}
+		return [Date.now() - t0, k];
+	}
+	function per(r) {
+		return r[1] ? Math.round(r[0] * 1000 / r[1]) : -1;
+	}
+
+	/* 1. The first read after load: pays for whatever layout was still
+	 *    owed. Not a per-call cost, and not comparable to the rest. */
+	var t0 = Date.now();
+	keep(window.getComputedStyle(probe).getPropertyValue("color"));
+	var cold = Date.now() - t0;
+
+	/* 2. Same property, same element, one declaration object reused.
+	 *    Nothing changed since (1), so a cache would make this free. */
+	var cs = window.getComputedStyle(probe);
+	var r_same = bench(N, function () {
+		keep(cs.getPropertyValue("color"));
+	});
+
+	/* 3. As (2) but getComputedStyle() called afresh each time: splits
+	 *    "the declaration object is expensive" from "the read is". */
+	var r_fresh = bench(N, function () {
+		keep(window.getComputedStyle(probe).getPropertyValue("color"));
+	});
+
+	/* 4. Ten different properties off one declaration: does the cost
+	 *    attach to the element's style or to each property? */
+	var r_props = bench(N, function (k) {
+		keep(cs.getPropertyValue(PROPS[k % PROPS.length]));
+	});
+
+	/* 5. One read per element across the tree: still no mutation, so a
+	 *    whole-document recompute would show up here and nowhere else. */
+	var r_elems = bench(ELEMS, function (k) {
+		keep(window.getComputedStyle(rows[k]).getPropertyValue("color"));
+	});
+
+	/* 6. The honest upper bound: mutate, then read. Every iteration owes
+	 *    a real recompute, so this is what an uncached read looks like.
+	 *    Touching one leaf only -- if invalidation is scoped, this stays
+	 *    flat as the tree grows. */
+	var r_dirty = bench(N_DIRTY, function (k) {
+		probe.className = "row" + ((k & 1) ? " alt" : " warn");
+		keep(window.getComputedStyle(probe).getPropertyValue("color"));
+	});
+
+	/* 7. The same read after touching the ROOT of the tree. If (6) and
+	 *    (7) cost the same, one leaf's class change is recomputing the
+	 *    whole document -- and that, not a missing value cache, is what
+	 *    would make six reads on a big page cost 1220 ms. */
+	var r_root = bench(N_DIRTY, function (k) {
+		wrap.className = (k & 1) ? "wrap" : "wrap alt";
+		keep(window.getComputedStyle(probe).getPropertyValue("color"));
+	});
+
+	/* 8. offsetWidth for comparison: the other binding that came back at
+	 *    tens of ms per call in the same log. */
+	var r_off = bench(N, function () {
+		sink += probe.offsetWidth;
+	});
+
+	var msg = "GCSPERF elems=" + ELEMS + " n=" + N +
+		" cold=" + cold + "ms" +
+		" same=" + r_same[0] + "ms/" + r_same[1] + "=" + per(r_same) + "us" +
+		" fresh=" + r_fresh[0] + "ms/" + r_fresh[1] + "=" + per(r_fresh) + "us" +
+		" props=" + r_props[0] + "ms/" + r_props[1] + "=" + per(r_props) + "us" +
+		" elems=" + r_elems[0] + "ms/" + r_elems[1] + "=" + per(r_elems) + "us" +
+		" dirty=" + r_dirty[0] + "ms/" + r_dirty[1] + "=" + per(r_dirty) + "us" +
+		" root=" + r_root[0] + "ms/" + r_root[1] + "=" + per(r_root) + "us" +
+		" offw=" + r_off[0] + "ms/" + r_off[1] + "=" + per(r_off) + "us" +
+		" chk=" + (sink | 0);
+	console.log(msg);
+	document.getElementById("out").textContent = msg;
+	document.title = "gcsdone";
+};
+</script>
+</body></html>

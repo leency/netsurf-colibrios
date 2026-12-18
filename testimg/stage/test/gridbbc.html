@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>bbc grid repro</title>
+<style>
+body{font-family:sans-serif;margin:8px}
+section{border:2px solid #c00;background:#fee;min-height:60px;box-sizing:border-box}
+h3{margin:2px}
+
+/* A: bare 2-col grid, no media queries */
+.ga{display:grid;box-sizing:border-box}
+.ga{grid-template-columns:repeat(2, 1fr);gap:24px;}
+
+/* B: BBC-style cascade - every rule inside a max-width MQ */
+.gb{display:grid;box-sizing:border-box}
+@media screen and (max-width: 8192px){.gb{grid-template-columns:repeat(2, 1fr);gap:24px;}}
+@media screen and (max-width: 1279px){.gb{grid-template-columns:repeat(2, 1fr);gap:24px;}}
+@media screen and (max-width: 1007px){.gb{grid-template-columns:repeat(2, 1fr);gap:24px;}}
+@media screen and (max-width: 767px){.gb{grid-template-columns:repeat(2, 1fr);gap:24px;}}
+@media screen and (max-width: 599px){.gb{grid-template-columns:repeat(1, 1fr);gap:24px;}}
+@media screen and (max-width: 399px){.gb{grid-template-columns:repeat(1, 1fr);gap:24px;}}
+
+/* C: 12-col page shell with span children */
+.gc{display:grid;grid-template-columns:repeat(12, 1fr);gap:8px}
+.gc .s4{grid-column:span 4;border-color:#00c;background:#eef}
+.gc .s8{grid-column:span 8;border-color:#0a0;background:#efe}
+
+/* D: content + filler column */
+.gd{display:grid;grid-template-columns:minmax(0, max-content) 1fr}
+.gd .inner{border-color:#a0a;background:#fef}
+
+/* E: BBC hero - image span16 + full-height dark panel span8 */
+.ge{display:grid;grid-template-columns:repeat(24, 1fr);gap:0}
+.ge .e1{grid-column:1/span 16}
+.ge .e1 img{width:100%;display:block}
+.ge .e2{grid-column:17/span 8}
+.ge .e2 .in{background:#000;color:#fff;height:100%;padding:0 16px;box-sizing:border-box}
+.ge button{margin:8px 0}
+</style></head>
+<body>
+<p>A: bare repeat(2,1fr) - expect 2x2</p>
+<div class="ga">
+<section><h3>A1</h3></section><section><h3>A2</h3></section>
+<section><h3>A3</h3></section><section><h3>A4</h3></section>
+</div>
+<p>B: same but inside max-width MQ cascade - expect 2x2 (viewport &gt; 1007)</p>
+<div class="gb">
+<section><h3>B1</h3></section><section><h3>B2</h3></section>
+<section><h3>B3</h3></section><section><h3>B4</h3></section>
+</div>
+<p>C: repeat(12,1fr) + spans - expect blue(4/12) beside green(8/12)</p>
+<div class="gc">
+<section class="s4"><h3>C-span4</h3></section>
+<section class="s8"><h3>C-span8</h3></section>
+</div>
+<p>D: minmax(0,max-content) 1fr - purple box hugs content, page stays wide</p>
+<div class="gd">
+<section class="inner"><h3>D content</h3></section>
+<div></div>
+</div>
+<p>E: hero - black panel must be FULL height of the image beside it</p>
+<div class="ge">
+<div class="e1"><img src="netsurf.png" alt="img"></div>
+<div class="e2"><div class="in">
+<h3>The first two-Michelin-star</h3>
+<p>At A Wong, chef Andrew Wong takes diners on a culinary journey.</p>
+<button>See more</button>
+</div></div>
+</div>
+</body></html>

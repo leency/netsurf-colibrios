@@ -1,0 +1,172 @@
+/* NamedNodeMap binding for browser using duktape and libdom
+ *
+ * Copyright 2020 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class NamedNodeMap {
+	private struct dom_namednodemap *map;
+};
+
+init NamedNodeMap(struct dom_namednodemap *map)
+%{
+	priv->map = map;
+	dom_namednodemap_ref(map);
+%}
+
+fini NamedNodeMap()
+%{
+	dom_namednodemap_unref(priv->map);
+%}
+
+getter NamedNodeMap::length()
+%{
+	uint32_t len = 0;
+
+	if (dom_namednodemap_get_length(priv->map, &len) != DOM_NO_ERR) {
+		len = 0;
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+method NamedNodeMap::item()
+%{
+	dom_node *node = NULL;
+	uint32_t i;
+
+	if (JS_ToUint32(ctx, &i, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_namednodemap_item(priv->map, i, &node) != DOM_NO_ERR) {
+		node = NULL;
+	}
+	return nsq_node_take(ctx, node);
+%}
+
+method NamedNodeMap::getNamedItem()
+%{
+	dom_string *name = NULL;
+	dom_node *attr = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, argv[0], &name) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_namednodemap_get_named_item(priv->map, name, &attr);
+	dom_string_unref(name);
+	if (exc != DOM_NO_ERR) {
+		attr = NULL;
+	}
+	return nsq_node_take(ctx, attr);
+%}
+
+/* ---- the rest of the map -------------------------------------------------
+ *
+ * getNamedItem() and item() were the only two implemented, so an attribute
+ * map could be read and never written.  `el.attributes.removeNamedItem("x")`
+ * is the DOM 1 spelling of removeAttribute and still what generated code and
+ * older libraries emit.
+ */
+
+method NamedNodeMap::getNamedItemNS()
+%{
+	dom_string *ns = NULL, *ln = NULL;
+	dom_node *attr = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_nullable(ctx, argv[0], &ns) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsq_to_dom_string(ctx, argv[1], &ln) < 0) {
+		if (ns != NULL)
+			dom_string_unref(ns);
+		return JS_EXCEPTION;
+	}
+	exc = dom_namednodemap_get_named_item_ns(priv->map, ns, ln, &attr);
+	if (ns != NULL)
+		dom_string_unref(ns);
+	dom_string_unref(ln);
+	if (exc != DOM_NO_ERR) {
+		attr = NULL;
+	}
+	return nsq_node_take(ctx, attr);
+%}
+
+method NamedNodeMap::removeNamedItem()
+%{
+	dom_string *name = NULL;
+	dom_node *attr = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, argv[0], &name) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_namednodemap_remove_named_item(priv->map, name, &attr);
+	dom_string_unref(name);
+	if (exc != DOM_NO_ERR) {
+		attr = NULL;
+	}
+	return nsq_node_take(ctx, attr);
+%}
+
+method NamedNodeMap::removeNamedItemNS()
+%{
+	dom_string *ns = NULL, *ln = NULL;
+	dom_node *attr = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_nullable(ctx, argv[0], &ns) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (nsq_to_dom_string(ctx, argv[1], &ln) < 0) {
+		if (ns != NULL)
+			dom_string_unref(ns);
+		return JS_EXCEPTION;
+	}
+	exc = dom_namednodemap_remove_named_item_ns(priv->map, ns, ln, &attr);
+	if (ns != NULL)
+		dom_string_unref(ns);
+	dom_string_unref(ln);
+	if (exc != DOM_NO_ERR) {
+		attr = NULL;
+	}
+	return nsq_node_take(ctx, attr);
+%}
+
+/* setNamedItem(attr) takes an Attr node.  This port does not wrap attribute
+ * nodes in an Attr prototype yet -- the mapping is reverted, see dukky.c --
+ * so the only attribute object a script can be holding here is one that came
+ * back from getNamedItem(), which carries the node in its private data like
+ * any other. That round trip (read one, move it to another element) is what
+ * the method is for. */
+method NamedNodeMap::setNamedItem()
+%{
+	dom_node *node, *old = NULL;
+
+	node = nsq_arg_node(ctx, argv[0], "NamedNodeMap", "setNamedItem", 1);
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (dom_namednodemap_set_named_item(priv->map, node, &old) != DOM_NO_ERR) {
+		old = NULL;
+	}
+	return nsq_node_take(ctx, old);
+%}
+
+method NamedNodeMap::setNamedItemNS()
+%{
+	dom_node *node, *old = NULL;
+
+	node = nsq_arg_node(ctx, argv[0], "NamedNodeMap", "setNamedItemNS", 1);
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (dom_namednodemap_set_named_item_ns(priv->map, node, &old) != DOM_NO_ERR) {
+		old = NULL;
+	}
+	return nsq_node_take(ctx, old);
+%}

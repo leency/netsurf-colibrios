@@ -166,6 +166,135 @@ hubbub_error hubbub_treebuilder_destroy(hubbub_treebuilder *treebuilder)
  * \param params       Pointer to option-specific parameters
  * \return HUBBUB_OK on success, appropriate error otherwise.
  */
+/**
+ * Begin the HTML fragment parsing algorithm.
+ *
+ * innerHTML does not parse a document: it parses markup *as if* it appeared
+ * inside a given element, and that context decides two things a plain document
+ * parse gets wrong. The tokeniser starts in the context's content model, so
+ * `title.innerHTML` is RCDATA; and the insertion mode is chosen from the
+ * context rather than from "initial", so `tbody.innerHTML = "<tr><td>x"` is
+ * processed "in table body" instead of "in body" -- which used to discard the
+ * row and the cell and leave a bare text node behind.
+ *
+ * \param treebuilder  The treebuilder to switch into fragment mode
+ * \param name         Local name of the context element
+ * \param len          Its length in bytes
+ * \param ns           Its namespace
+ * \return HUBBUB_OK on success, appropriate error otherwise
+ */
+static hubbub_error treebuilder_start_fragment(
+		hubbub_treebuilder *treebuilder,
+		const uint8_t *name, size_t len, hubbub_ns ns)
+{
+	hubbub_string sname;
+	hubbub_tag tag;
+	element_type type;
+	void *html = NULL, *appended = NULL;
+	hubbub_error err;
+
+	if (name == NULL || len == 0 ||
+	    treebuilder->tree_handler == NULL ||
+	    treebuilder->context.document == NULL) {
+		return HUBBUB_BADPARM;
+	}
+
+	sname.ptr = name;
+	sname.len = len;
+	type = element_type_from_name(treebuilder, &sname);
+
+	treebuilder->context.fragment = true;
+	treebuilder->context.context_type = type;
+	treebuilder->context.context_ns = ns;
+
+	/* The context element's content model is the tokeniser's starting
+	 * state. Without this, `style.innerHTML` would tokenise its own
+	 * contents as markup. */
+	if (ns == HUBBUB_NS_HTML && treebuilder->tokeniser != NULL) {
+		hubbub_tokeniser_optparams tparams;
+		bool set = true;
+
+		switch (type) {
+		case TITLE:
+		case TEXTAREA:
+			tparams.content_model.model =
+					HUBBUB_CONTENT_MODEL_RCDATA;
+			break;
+		case STYLE:
+		case SCRIPT:
+		case XMP:
+		case IFRAME:
+		case NOEMBED:
+		case NOFRAMES:
+			tparams.content_model.model =
+					HUBBUB_CONTENT_MODEL_CDATA;
+			break;
+		case NOSCRIPT:
+			if (treebuilder->context.enable_scripting) {
+				tparams.content_model.model =
+						HUBBUB_CONTENT_MODEL_CDATA;
+			} else {
+				set = false;
+			}
+			break;
+		case PLAINTEXT:
+			tparams.content_model.model =
+					HUBBUB_CONTENT_MODEL_PLAINTEXT;
+			break;
+		default:
+			set = false;
+			break;
+		}
+
+		if (set) {
+			hubbub_tokeniser_setopt(treebuilder->tokeniser,
+					HUBBUB_TOKENISER_CONTENT_MODEL,
+					&tparams);
+		}
+	}
+
+	/* Manufacture the root <html> and make it the current node. This is
+	 * the same dance before_html.c does, and for the same reason: neither
+	 * insert_element() nor element_stack_push() can be used for the first
+	 * entry on the stack. */
+	tag.ns = HUBBUB_NS_HTML;
+	tag.name.ptr = (const uint8_t *) "html";
+	tag.name.len = SLEN("html");
+	tag.n_attributes = 0;
+	tag.attributes = NULL;
+
+	err = treebuilder->tree_handler->create_element(
+			treebuilder->tree_handler->ctx, &tag, &html);
+	if (err != HUBBUB_OK) {
+		return err;
+	}
+
+	err = treebuilder->tree_handler->append_child(
+			treebuilder->tree_handler->ctx,
+			treebuilder->context.document, html, &appended);
+
+	treebuilder->tree_handler->unref_node(
+			treebuilder->tree_handler->ctx, html);
+
+	if (err != HUBBUB_OK) {
+		return err;
+	}
+
+	treebuilder->context.element_stack[0].ns = HUBBUB_NS_HTML;
+	treebuilder->context.element_stack[0].type = HTML;
+	treebuilder->context.element_stack[0].node = appended;
+	treebuilder->context.current_node = 0;
+
+	/* A <form> context would also set the form pointer here; NetSurf only
+	 * ever parses fragments for innerHTML, where the context element is
+	 * detached and has no form to find. */
+
+	reset_insertion_mode(treebuilder);
+
+	return HUBBUB_OK;
+}
+
+
 hubbub_error hubbub_treebuilder_setopt(hubbub_treebuilder *treebuilder,
 		hubbub_treebuilder_opttype type,
 		hubbub_treebuilder_optparams *params)
@@ -188,6 +317,11 @@ hubbub_error hubbub_treebuilder_setopt(hubbub_treebuilder *treebuilder,
 		treebuilder->context.enable_scripting =
 				params->enable_scripting;
 		break;
+	case HUBBUB_TREEBUILDER_FRAGMENT_CONTEXT:
+		return treebuilder_start_fragment(treebuilder,
+				params->fragment_context.name,
+				params->fragment_context.len,
+				params->fragment_context.ns);
 	}
 
 	return HUBBUB_OK;
@@ -801,19 +935,45 @@ void reset_insertion_mode(hubbub_treebuilder *treebuilder)
 {
 	uint32_t node;
 	element_context *stack = treebuilder->context.element_stack;
+	bool fragment = treebuilder->context.fragment;
 
-	/** \todo fragment parsing algorithm */
+	/* In a fragment the stack bottoms out at the manufactured <html>,
+	 * which says nothing about where the markup came from; the context
+	 * element stands in for it. That is the whole difference between
+	 * "in body" and "in table body" for one and the same string. */
+	for (node = treebuilder->context.current_node; ; node--) {
+		element_type type;
 
-	for (node = treebuilder->context.current_node; node > 0; node--) {
-		if (stack[node].ns != HUBBUB_NS_HTML) {
-			treebuilder->context.mode = IN_FOREIGN_CONTENT;
-			treebuilder->context.second_mode = IN_BODY;
-			break;
+		if (node == 0) {
+			if (!fragment) {
+				break;
+			}
+			/* `svg.innerHTML`: the context is foreign, so
+			 * the markup is too. "In body" would ignore the
+			 * slash on <path/> and nest every path inside the
+			 * one before it (spotify's icons, 2026-09-15). */
+			if (treebuilder->context.context_ns !=
+					HUBBUB_NS_HTML) {
+				treebuilder->context.mode = IN_FOREIGN_CONTENT;
+				treebuilder->context.second_mode = IN_BODY;
+				return;
+			}
+			type = treebuilder->context.context_type;
+		} else {
+			if (stack[node].ns != HUBBUB_NS_HTML) {
+				treebuilder->context.mode = IN_FOREIGN_CONTENT;
+				treebuilder->context.second_mode = IN_BODY;
+				break;
+			}
+			type = stack[node].type;
 		}
 
-		switch (stack[node].type) {
+		switch (type) {
 		case SELECT:
-			/* fragment case */
+			if (node == 0 && fragment) {
+				treebuilder->context.mode = IN_SELECT;
+				return;
+			}
 			break;
 		case TD:
 		case TH:
@@ -831,25 +991,50 @@ void reset_insertion_mode(hubbub_treebuilder *treebuilder)
 			treebuilder->context.mode = IN_CAPTION;
 			return;
 		case COLGROUP:
-			/* fragment case */
+			if (node == 0 && fragment) {
+				treebuilder->context.mode = IN_COLUMN_GROUP;
+				return;
+			}
 			break;
 		case TABLE:
 			treebuilder->context.mode = IN_TABLE;
 			return;
 		case HEAD:
-			/* fragment case */
+			if (node == 0 && fragment) {
+				treebuilder->context.mode = IN_BODY;
+				return;
+			}
 			break;
 		case BODY:
 			treebuilder->context.mode = IN_BODY;
 			return;
 		case FRAMESET:
-			/* fragment case */
+			if (node == 0 && fragment) {
+				treebuilder->context.mode = IN_FRAMESET;
+				return;
+			}
 			break;
 		case HTML:
-			/* fragment case */
+			if (node == 0 && fragment) {
+				/* No head has been seen, so the markup is
+				 * processed from the very top: this is what
+				 * makes `html.innerHTML = ""` produce a HEAD
+				 * and a BODY off the EOF token alone. */
+				treebuilder->context.mode =
+					(treebuilder->context.head_element ==
+					 NULL) ? BEFORE_HEAD : AFTER_HEAD;
+				return;
+			}
 			break;
 		default:
 			break;
+		}
+
+		if (node == 0) {
+			/* Last node of a fragment and nothing above matched:
+			 * "in body". */
+			treebuilder->context.mode = IN_BODY;
+			return;
 		}
 	}
 }
@@ -1074,6 +1259,32 @@ hubbub_error element_stack_pop_until(hubbub_treebuilder *treebuilder,
 	hubbub_ns ns;
 
 	while (otype != type) {
+		/* Index 0 is the root -- <html> in a document, the context
+		 * element's stand-in in a fragment -- and is never popped.
+		 * Reaching it means the type asked for is not on the stack at
+		 * all, and the loop must stop rather than pop through the
+		 * bottom of the array: element_stack_pop() takes
+		 * `current_node` down to (uint32_t) -1 there, and the next
+		 * turn indexes the stack with it. The assert that was meant
+		 * to catch this is compiled out in a release build, so what
+		 * actually happened was that the treebuilder walked backwards
+		 * through the heap handing whatever it read to unref_node().
+		 *
+		 * photopea.com's "Export as PNG" is one way in: the dialog is
+		 * built by assigning innerHTML, and a fragment parsed in table
+		 * mode starts with no <table> on the stack at all, so the
+		 * first </table> in the markup ran off the end. Four bogus
+		 * pointers made it as far as dom_node_unref() -- 0xa0b, 0x80,
+		 * 0x53, 0x2e -- and the fifth was 0xff000000 and took the
+		 * process with it.
+		 *
+		 * Every caller reaches this after deciding the element IS
+		 * open, so stopping here changes nothing they can observe --
+		 * except the ones whose decision was wrong. */
+		if (treebuilder->context.current_node == 0) {
+			return HUBBUB_OK;
+		}
+
 		element_stack_pop(treebuilder, &ns, &otype, &node);
 
 		treebuilder->tree_handler->unref_node(

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>hlrem - is 3.5rem 56px?</title>
+<meta name="ns-sweep" content="visual">
+<!--
+hlmask.html reproduces hellomagazine's masked section rule and PASSES, with
+`top: 56px` hard-coded.  The site writes `top: 3.5rem`.  If a rem is not 16px
+here the rule drops below the heading's mask box and the mask cannot cover it.
+
+A: red bar at top:56px, blue bar at top:3.5rem, same container.  They must
+   coincide.  Any gap between them is the bug, and its size says by how much.
+B: the same section header twice, once with 56px and once with 3.5rem.
+-->
+<style>
+body { background: #fff; font-family: serif; margin: 20px; }
+h1 { font: bold 16px sans-serif; margin: 24px 0 4px; color: #b00; }
+p  { font: 14px sans-serif; }
+
+.ruler { position: relative; height: 120px; width: 500px; background: #eee; }
+.ruler:before { content: ""; position: absolute; left: 0; width: 60%;
+                top: 56px; border-bottom: 3px solid #e00; }
+.ruler:after  { content: ""; position: absolute; left: 40%; width: 60%;
+                top: 3.5rem; border-bottom: 3px solid #00e; }
+
+.blk { position: relative; display: flex; align-items: flex-end; width: 700px; }
+.blk:after { content: ""; position: absolute; left: 0; width: 100%;
+             top: 56px; border-bottom: 1px solid #000; }
+.rem:after { top: 3.5rem; }
+.ti { flex: 1 0 0; max-width: calc(100% - 1.25rem); }
+.he { color: #000; font: 600 70px/1 serif;
+      background: linear-gradient(180deg, transparent 20%, #fff 0);
+      display: inline; padding-right: 1rem; position: relative; z-index: 1; }
+.more { display: inline-flex; align-items: center; font: 600 12px/1.2 sans-serif;
+        text-transform: uppercase; margin-bottom: 1.25rem;
+        position: relative; z-index: 1; }
+
+/* the em/rem ruler: each bar is one unit wide */
+.units div { height: 14px; margin-bottom: 4px; background: #390; }
+.u16 { width: 16px; }  .u1r { width: 1rem; }  .u35r { width: 3.5rem; }
+.u56 { width: 56px; background: #e00 !important; }
+/* x10, so a 1px error in a rem shows up as a 10px difference */
+.u160 { width: 160px; background: #e00 !important; }
+.u10r { width: 10rem; }
+.u560 { width: 560px; background: #e00 !important; }
+.u35r10 { width: 35rem; }
+</style>
+
+<h1>A &mdash; red = top:56px, blue = top:3.5rem (must be the same line)</h1>
+<div class="ruler"></div>
+
+<h1>B1 &mdash; section header with top:56px</h1>
+<div class="blk"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a></div>
+
+<h1>B2 &mdash; the same with top:3.5rem, as the site writes it</h1>
+<div class="blk rem"><div class="ti"><span class="he">ROYALTY</span></div><a class="more" href="#">More royalty</a></div>
+
+<h1>C &mdash; widths: 16px, 1rem, then 56px (red) vs 3.5rem</h1>
+<div class="units">
+<div class="u16"></div>
+<div class="u1r"></div>
+<div class="u56"></div>
+<div class="u35r"></div>
+</div>
+<p>Rows 1&amp;2 must match, rows 3&amp;4 must match.</p>
+
+<h1>D &mdash; the same x10: 160px vs 10rem, 560px vs 35rem</h1>
+<div class="units">
+<div class="u160"></div>
+<div class="u10r"></div>
+<div class="u560"></div>
+<div class="u35r10"></div>
+</div>
+<p>Red is px, green is rem. Divide any overhang by 10 (resp. 35) to get the
+error in one rem.</p>

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>importNode re-owns attributes</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+td { padding: 2px 10px 2px 0; border-bottom: 1px solid #ddd; }
+.ok  { color: #060; }
+.bad { color: #c00; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<h3>importNode re-owns attributes</h3>
+
+<!--
+  dom_document_dup_node() moved the imported element to this document but
+  left its cloned Attr nodes owned by the DOMParser document. That document
+  is freed as soon as script drops it; tearing THIS document down later read
+  the freed one's class_string from each attribute (CRASH exc=14 in
+  _dom_string_isequal from _dom_element_attr_list_node_destroy). jscheck.html
+  hit it about one run in three.
+
+  The checks below are the deterministic half. The page then reloads itself
+  (?n=1..20), importing a batch each time, so teardown meets the attributes.
+-->
+
+<table id="out"></table>
+<div id="mount"></div>
+
+<script>
+var rows = [], bad = 0;
+
+function check(name, got, want) {
+  var ok = got === want;
+  if (!ok) { bad++; }
+  rows.push('<tr><td>' + name + '</td><td class="' + (ok ? 'ok' : 'bad') +
+            '">' + (ok ? 'ok' : 'got ' + got + ', want ' + want) + '</td></tr>');
+}
+
+function parsed(i) {
+  return new DOMParser().parseFromString(
+    "<div id='imp" + i + "' class='window line" + i + "' title='t'>" +
+    "<b class='inner'>deep</b></div>", "text/html");
+}
+
+var mount = document.getElementById("mount");
+
+var src = parsed(0).getElementById("imp0");
+var deep = document.importNode(src, true);
+check("imported element belongs here", deep.ownerDocument === document, true);
+check("its class Attr belongs here",
+      deep.getAttributeNode("class").ownerDocument === document, true);
+check("its id Attr belongs here",
+      deep.attributes[0].ownerDocument === document, true);
+check("a child's Attr belongs here",
+      deep.firstChild.getAttributeNode("class").ownerDocument === document, true);
+mount.appendChild(deep);
+check("still readable after insert", deep.className, "window line0");
+src = null;
+
+/* A batch per load: each parsed document is dropped at once, so it is free
+ * to go while its imported copy lives on in this page. */
+for (var i = 1; i <= 40; i++) {
+  mount.appendChild(document.importNode(parsed(i).getElementById("imp" + i), true));
+}
+check("batch inserted", mount.getElementsByClassName("window").length, 41);
+
+var n = +(location.search.replace(/^\?n=/, "") || 0);
+rows.push('<tr><td>load</td><td>' + n + ' / 20</td></tr>');
+document.getElementById("out").innerHTML = rows.join("");
+document.title = (bad ? "FAIL " : "PASS ") + n;
+
+if (n < 20) {
+  setTimeout(function () {
+    location.href = location.pathname + "?n=" + (n + 1);
+  }, 300);
+}
+</script>
+</body>
+</html>

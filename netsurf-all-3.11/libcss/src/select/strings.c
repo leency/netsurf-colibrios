@@ -152,6 +152,138 @@ css_error css_select_strings_intern(css_select_strings *str)
 	if (error != lwc_error_ok)
 		return css_error_from_lwc_error(error);
 
+	error = lwc_intern_string(
+			"has", SLEN("has"),
+			&str->has);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"any-link", SLEN("any-link"),
+			&str->any_link);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"scope", SLEN("scope"),
+			&str->scope);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"default", SLEN("default"),
+			&str->dflt);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"indeterminate", SLEN("indeterminate"),
+			&str->indeterminate);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"placeholder-shown", SLEN("placeholder-shown"),
+			&str->placeholder_shown);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"required", SLEN("required"),
+			&str->required);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"optional", SLEN("optional"),
+			&str->optional);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"read-only", SLEN("read-only"),
+			&str->read_only);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"read-write", SLEN("read-write"),
+			&str->read_write);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"valid", SLEN("valid"),
+			&str->valid);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"invalid", SLEN("invalid"),
+			&str->invalid);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"in-range", SLEN("in-range"),
+			&str->in_range);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"out-of-range", SLEN("out-of-range"),
+			&str->out_of_range);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"user-valid", SLEN("user-valid"),
+			&str->user_valid);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"user-invalid", SLEN("user-invalid"),
+			&str->user_invalid);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"open", SLEN("open"),
+			&str->open);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"focus-within", SLEN("focus-within"),
+			&str->focus_within);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"focus-visible", SLEN("focus-visible"),
+			&str->focus_visible);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"dir", SLEN("dir"),
+			&str->dir);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"defined", SLEN("defined"),
+			&str->defined);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"popover-open", SLEN("popover-open"),
+			&str->popover_open);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
 	/* Pseudo elements */
 	error = lwc_intern_string(
 			"first-line", SLEN("first-line"),
@@ -160,7 +292,7 @@ css_error css_select_strings_intern(css_select_strings *str)
 		return css_error_from_lwc_error(error);
 
 	error = lwc_intern_string(
-			"first_letter", SLEN("first-letter"),
+			"first-letter", SLEN("first-letter"),
 			&str->first_letter);
 	if (error != lwc_error_ok)
 		return css_error_from_lwc_error(error);
@@ -174,6 +306,12 @@ css_error css_select_strings_intern(css_select_strings *str)
 	error = lwc_intern_string(
 			"after", SLEN("after"),
 			&str->after);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"placeholder", SLEN("placeholder"),
+			&str->placeholder);
 	if (error != lwc_error_ok)
 		return css_error_from_lwc_error(error);
 
@@ -192,6 +330,69 @@ css_error css_select_strings_intern(css_select_strings *str)
 	error = lwc_intern_string(
 			"prefers-color-scheme", SLEN("prefers-color-scheme"),
 			&str->prefers_color_scheme);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"color", SLEN("color"),
+			&str->color);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"monochrome", SLEN("monochrome"),
+			&str->monochrome);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"pointer", SLEN("pointer"),
+			&str->pointer);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"any-pointer", SLEN("any-pointer"),
+			&str->any_pointer);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"any-hover", SLEN("any-hover"),
+			&str->any_hover);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	error = lwc_intern_string(
+			"fine", SLEN("fine"),
+			&str->fine);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	/* Internal marker the client's `::slotted()` rewrite appends to the
+	 * slotted compound, so that selection can tell those rules apart
+	 * from a shadow sheet's ordinary rules. Never written by authors:
+	 * the '-' prefix parses as a vendor pseudo-class. */
+	error = lwc_intern_string(
+			"-ns-slotted", SLEN("-ns-slotted"),
+			&str->ns_slotted);
+	if (error != lwc_error_ok)
+		return css_error_from_lwc_error(error);
+
+	/* The same idea for `:host`. The client used to rewrite it to
+	 * `[data-ns-shadow="<id>"]`, which baked the tree's id into the
+	 * SHEET TEXT -- so two components shipping byte-identical CSS
+	 * compiled to two different sheets and neither the compiled-sheet
+	 * cache nor the duplicate drop could see they were the same. On
+	 * ibm.com thirteen shadow trees shared one 716KB sheet and it was
+	 * parsed thirteen times, 1.4MB of compiled rules each.
+	 *
+	 * The marker carries no id: it asks whether the node hosts the tree
+	 * whose sheet is being matched, which is what the attribute compare
+	 * was doing anyway (see node_host_scope). */
+	error = lwc_intern_string(
+			"-ns-host", SLEN("-ns-host"),
+			&str->ns_host);
 	if (error != lwc_error_ok)
 		return css_error_from_lwc_error(error);
 
@@ -246,6 +447,50 @@ void css_select_strings_unref(css_select_strings *str)
 		lwc_string_unref(str->disabled);
 	if (str->checked != NULL)
 		lwc_string_unref(str->checked);
+	if (str->has != NULL)
+		lwc_string_unref(str->has);
+	if (str->any_link != NULL)
+		lwc_string_unref(str->any_link);
+	if (str->scope != NULL)
+		lwc_string_unref(str->scope);
+	if (str->dflt != NULL)
+		lwc_string_unref(str->dflt);
+	if (str->indeterminate != NULL)
+		lwc_string_unref(str->indeterminate);
+	if (str->placeholder_shown != NULL)
+		lwc_string_unref(str->placeholder_shown);
+	if (str->required != NULL)
+		lwc_string_unref(str->required);
+	if (str->optional != NULL)
+		lwc_string_unref(str->optional);
+	if (str->read_only != NULL)
+		lwc_string_unref(str->read_only);
+	if (str->read_write != NULL)
+		lwc_string_unref(str->read_write);
+	if (str->valid != NULL)
+		lwc_string_unref(str->valid);
+	if (str->invalid != NULL)
+		lwc_string_unref(str->invalid);
+	if (str->in_range != NULL)
+		lwc_string_unref(str->in_range);
+	if (str->out_of_range != NULL)
+		lwc_string_unref(str->out_of_range);
+	if (str->user_valid != NULL)
+		lwc_string_unref(str->user_valid);
+	if (str->user_invalid != NULL)
+		lwc_string_unref(str->user_invalid);
+	if (str->open != NULL)
+		lwc_string_unref(str->open);
+	if (str->focus_within != NULL)
+		lwc_string_unref(str->focus_within);
+	if (str->focus_visible != NULL)
+		lwc_string_unref(str->focus_visible);
+	if (str->dir != NULL)
+		lwc_string_unref(str->dir);
+	if (str->defined != NULL)
+		lwc_string_unref(str->defined);
+	if (str->popover_open != NULL)
+		lwc_string_unref(str->popover_open);
 	if (str->first_line != NULL)
 		lwc_string_unref(str->first_line);
 	if (str->first_letter != NULL)
@@ -254,6 +499,8 @@ void css_select_strings_unref(css_select_strings *str)
 		lwc_string_unref(str->before);
 	if (str->after != NULL)
 		lwc_string_unref(str->after);
+	if (str->placeholder != NULL)
+		lwc_string_unref(str->placeholder);
 
 	if (str->width != NULL)
 		lwc_string_unref(str->width);
@@ -261,4 +508,20 @@ void css_select_strings_unref(css_select_strings *str)
 		lwc_string_unref(str->height);
 	if (str->prefers_color_scheme != NULL)
 		lwc_string_unref(str->prefers_color_scheme);
+	if (str->monochrome != NULL)
+		lwc_string_unref(str->monochrome);
+	if (str->ns_slotted != NULL)
+		lwc_string_unref(str->ns_slotted);
+	if (str->ns_host != NULL)
+		lwc_string_unref(str->ns_host);
+	if (str->color != NULL)
+		lwc_string_unref(str->color);
+	if (str->pointer != NULL)
+		lwc_string_unref(str->pointer);
+	if (str->any_pointer != NULL)
+		lwc_string_unref(str->any_pointer);
+	if (str->any_hover != NULL)
+		lwc_string_unref(str->any_hover);
+	if (str->fine != NULL)
+		lwc_string_unref(str->fine);
 }

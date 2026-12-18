@@ -1,0 +1,12 @@
+# This tree is LF. Normalise every text file on check-in and check-out, so a
+# Windows editor cannot quietly rewrite a whole file and bury the real diff.
+* text=auto eol=lf
+
+# Test fixtures are input data, not source: their line endings are part of what
+# is being tested (the hubbub tokeniser and the DOM suite both care), so git
+# must leave them byte for byte as they are.
+**/test/** -text
+
+# Windows runs these itself; they stay exactly as committed.
+*.bat -text
+*.cmd -text

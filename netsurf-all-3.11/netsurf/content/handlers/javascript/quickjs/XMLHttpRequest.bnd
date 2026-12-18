@@ -1,0 +1,4397 @@
+/* XMLHttpRequest binding for browser using QuickJS and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ *
+ * Requests go through content/fetch.c rather than the low-level cache.
+ * llcache is the obvious layer -- it follows redirects and caches -- but
+ * llcache_handle_retrieve() has nowhere to put request headers, and an XHR
+ * without setRequestHeader() is not much of an XHR. fetch_start() takes a
+ * header vector, so redirects are followed here instead (see xhr_fetch_cb,
+ * FETCH_REDIRECT) and responses stay out of the document cache, which is
+ * what a browser wants for API traffic anyway.
+ *
+ * The READ side is not so easily excused. Staying outside the cache meant
+ * re-pulling from the network things the document was already holding: a
+ * bundler that loads its chunks as modules and then fetch()es the same URLs
+ * paid two round trips for every one of them. A plain GET with no author
+ * headers now asks llcache_peek() first (xhr_try_cache), which is a
+ * read-only lookup keyed on the URL, exactly as every other cache consumer
+ * is. Everything else still goes to the wire, and nothing an XHR receives is
+ * ever stored.
+ *
+ * Methods. fetch_start() knows only "has a body" (POST) and "has none"
+ * (GET), so open() maps HEAD to GET and treats every other method as a
+ * POST for the purpose of carrying a body; the method itself then travels
+ * to the fetcher as an X-NSK-Method line in the header vector, which
+ * https_kolibri.c puts on the request line and never on the wire. So
+ * PUT/DELETE/PATCH arrive as themselves, and HEAD still arrives as GET.
+ *
+ * CORS. A cross-origin request that a browser would preflight is
+ * preflighted here too (see xhr_dispatch_request): OPTIONS first, the
+ * request only if the answer allows it, with the answer cached for its
+ * Access-Control-Max-Age. The RESPONSE side of CORS is not enforced: a
+ * cross-origin response is readable whatever Access-Control-Allow-Origin
+ * it carries.
+ *
+ * Synchronous requests spin the fetchers inside send(); see there.
+ */
+
+/* The common ancestor of the request and its upload object: an EventTarget
+ * with the seven progress handlers. It keeps the event type strings, which
+ * the request's own dispatch uses too. */
+class XMLHttpRequestEventTarget {
+	prologue %{
+#include <string.h>
+
+static const char *const xhr_evnames[] = {
+	"readystatechange", "loadstart", "progress", "abort", "error",
+	"load", "timeout", "loadend",
+};
+#define XHR_EVNAMES (sizeof(xhr_evnames) / sizeof(xhr_evnames[0]))
+
+/* The interned type string of an XHR event; NULL for any other name. */
+dom_string *nsk_xhr_event_type(const char *name)
+{
+	static dom_string *str[XHR_EVNAMES];
+	size_t i;
+
+	for (i = 0; i < XHR_EVNAMES; i++) {
+		if (strcmp(xhr_evnames[i], name) != 0) {
+			continue;
+		}
+		if (str[i] == NULL &&
+		    dom_string_create_interned((const uint8_t *)name,
+				strlen(name), &str[i]) != DOM_NO_ERR) {
+			str[i] = NULL;
+		}
+		return str[i];
+	}
+	return NULL;
+}
+%};
+};
+
+class XMLHttpRequest {
+	private JSContext *ctx;		/* NULL once the thread has gone */
+	private void *self;		/* the object (see xhr_obj()) */
+	private bool pinned;		/* send() holds a reference */
+	private struct xhr_hdrlist *req_headers;	/* setRequestHeader() */
+	private JSValue upload;		/* XMLHttpRequestUpload, made on use */
+	private JSValue response_obj;	/* response for non-text types */
+
+	/* Named req_* because the bare word is a .bnd keyword and nsgenbind's
+	 * lexer tokenises it even inside a comment. */
+	private char *req_method;	/* as given to open(), upper-cased */
+	private nsurl *url;
+	private bool post;		/* send as POST rather than GET */
+
+	private char *req_body;
+	/* A multipart/form-data body described part by part instead of as a
+	 * string: file parts name a path and the fetcher reads it. Set by
+	 * send() when the polyfill hands it a FormData carrying a File that
+	 * came from input.files; NULL for every other body. */
+	private struct fetch_multipart_data *req_multipart;
+
+	private struct fetch *fetch;
+	private struct xhr_req *cur_req;
+	private struct xhr_req *retired_reqs;
+	private int redirects;
+
+	private uint8_t *resp_buf;
+	private size_t resp_len;
+	private size_t resp_alloc;
+	private char *resp_headers;	/* raw, CRLF separated */
+	private size_t resp_headers_len;
+	private nsurl *resp_url;
+
+	private int ready_state;
+	private long status;
+	private char *status_text;
+	private char *response_type;
+	/* overrideMimeType(): the MIME type (with its charset) that wins over
+	 * the response's Content-Type when the body is decoded as text. */
+	private char *override_mime;
+
+	/* The upload phase: how big the request body is, and whether its
+	 * events are still owed. Cleared by xhr_upload_end(). */
+	private unsigned long upload_total;
+	private bool upload_active;
+
+	private uint32_t timeout_ms;
+	private bool with_credentials;
+	private bool timed_out;
+	private bool sync;		/* open(..., false) -- see send() */
+
+	/* Deferred event delivery -- see xhr_deliver_cb(). */
+	private int pend_events;
+	private bool deliver_armed;
+
+	prologue %{
+#include <ctype.h>
+#include "utils/time.h"
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/time.h>
+
+#include "netsurf/inttypes.h"
+#include "utils/corestrings.h"
+#include "utils/nsurl.h"
+#include "utils/utils.h"
+#include "utils/utf8.h"
+#include "content/fetch.h"
+#include "content/llcache.h"
+#include "content/fetchers/nsk_multipart.h"
+#include "content/content_protected.h"
+#include "netsurf/misc.h"
+#include "netsurf/browser_window.h"
+#include "desktop/gui_internal.h"
+#include "html/private.h"
+#include "kolibrios/kolibri_prof.h"
+#include "javascript/js.h"
+
+/* readyState */
+#define XHR_UNSENT           0
+#define XHR_OPENED           1
+#define XHR_HEADERS_RECEIVED 2
+#define XHR_LOADING          3
+#define XHR_DONE             4
+
+#define XHR_MAX_REDIRECTS 10
+
+/* One of these per send(), and it -- not the private data -- is the fetch
+ * callback's pw. Two reasons, both learned the hard way:
+ *
+ *  - fetch_free() delivers a final FETCH_ERROR for any fetch that did not
+ *    finish, INCLUDING one we aborted. By then the XHR may have been
+ *    released from the live map and collected, so a pw pointing at the
+ *    private data is a use-after-free on every abort. The request node
+ *    outlives the object: fini marks it cancelled and the late delivery
+ *    lands here instead.
+ *
+ *  - open() over an in-flight request starts a second fetch whose messages
+ *    are indistinguishable from the first's if both share a pw. A node per
+ *    request gives each fetch its identity.
+ */
+struct xhr_req {
+	xml_http_request_private_t *xhr;
+	bool cancelled;
+	/* Parked on priv->retired_reqs: the object frees it in fini, so a
+	 * late delivery must NOT. Without this the two owners raced and
+	 * freed it twice (nba.com, GPF inside _free_r). */
+	bool retired;
+	struct xhr_req *next_retired;
+
+	/* The fetch in flight on this node is the CORS preflight, not the
+	 * request itself: its messages go to xhr_preflight_msg(), and the
+	 * node is reused for the real request once it is allowed. */
+	bool preflight;
+
+	/* A request answered out of llcache instead of over the wire. No
+	 * fetcher owns such a node, so the scheduled delivery below is the
+	 * only thing that can still reach it -- which is what makes it safe
+	 * for xhr_stop_fetch() to reclaim one outright. */
+	bool from_cache;
+	uint8_t *cbody;			/* our copy of the cached body */
+	size_t cbody_len;
+	char **chdrs;			/* NULL-terminated "Name: value" */
+
+	/* Request-body bytes the fetcher last said were out, for
+	 * upload.onprogress (see xhr_upload_cb). Kept on the node rather than
+	 * the object so a late report from an abandoned request lands on a
+	 * node that is flagged cancelled. */
+	uint64_t upload_sent;
+};
+
+static void xhr_req_free(struct xhr_req *req)
+{
+	if (req == NULL)
+		return;
+
+	if (req->chdrs != NULL) {
+		size_t i;
+
+		for (i = 0; req->chdrs[i] != NULL; i++) {
+			free(req->chdrs[i]);
+		}
+		free(req->chdrs);
+	}
+	free(req->cbody);
+	free(req);
+}
+
+/* Retire a node instead of freeing it.
+ *
+ * A fetch can deliver again after the message this port treats as final --
+ * dailymotion.com faulted in xhr_fetch_cb reading req->xhr out of a block
+ * that had become the response body, and nba.com tripped the heap guard with
+ * a double free of the same node (2026-08-27). The node therefore outlives
+ * the fetch: parked here it stays readable, `cancelled` sends any late
+ * delivery straight out of xhr_fetch_cb_inner(), and fini frees the lot once
+ * the object itself is going away and no fetch of its can deliver again.
+ *
+ * The other owner of a node is a fetch that outlives the XHR: xhr_stop_fetch()
+ * orphans it (xhr = NULL, off cur_req and never on this list) and the late
+ * delivery frees it, as before. */
+static void xhr_retire_req(xml_http_request_private_t *priv,
+			   struct xhr_req *req)
+{
+	if (req == NULL)
+		return;
+
+	req->cancelled = true;
+	req->xhr = NULL;
+
+	if (priv == NULL) {
+		xhr_req_free(req);
+		return;
+	}
+
+	req->retired = true;
+	req->next_retired = priv->retired_reqs;
+	priv->retired_reqs = req;
+}
+
+static void xhr_fetch_cb(const fetch_msg *msg, void *p);
+static void xhr_timeout_cb(void *p);
+static void xhr_cache_deliver(void *p);
+static void xhr_fail(xml_http_request_private_t *priv, const char *type);
+
+/* ---- the object behind a request ---------------------------------------- *
+ *
+ * A fetch in flight holds a raw pointer to the private data, which lives
+ * and dies with the JS object. Nothing else need refer to that object --
+ * `new XMLHttpRequest().send()` is idiomatic -- so without a strong
+ * reference from somewhere the collector is entitled to take it apart
+ * mid-request and leave the fetcher writing into freed memory.
+ *
+ * The request therefore pins its object: one reference, taken by send() and
+ * dropped when the request is over (or its thread goes). It is held from C
+ * and never reported to the collector's mark pass, which is what makes it a
+ * root; a JSValue private would be marked as the object's own child, and a
+ * cycle through itself is exactly what the collector frees.
+ *
+ * priv->self is the object's address, not a reference: the private data is
+ * freed by the object's finaliser, so while priv is readable the object is
+ * alive, and the two can be turned back into a JSValue at any time.
+ */
+static JSValue xhr_obj(JSContext *ctx, xml_http_request_private_t *priv)
+{
+	return JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, priv->self));
+}
+
+static void xhr_retain(xml_http_request_private_t *priv)
+{
+	if (priv->pinned || priv->ctx == NULL) {
+		return;
+	}
+	(void) xhr_obj(priv->ctx, priv);
+	priv->pinned = true;
+}
+
+/* May free the object, and priv with it: nothing may touch priv after. */
+static void xhr_release(xml_http_request_private_t *priv)
+{
+	JSContext *ctx = priv->ctx;
+
+	if (!priv->pinned || ctx == NULL) {
+		return;
+	}
+	priv->pinned = false;
+	JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, priv->self));
+}
+
+/* ---- event dispatch --------------------------------------------------- */
+
+/* The interned type string of an XHR event (XMLHttpRequestEventTarget's
+ * prologue keeps them, for its handler attributes too). */
+dom_string *nsk_xhr_event_type(const char *name);
+
+/*
+ * Fire `type` at target -- the request or its upload object -- through the
+ * EventTarget machinery: the on<type> handler in its place among the
+ * listeners, `this` and currentTarget the target, exceptions reported and
+ * contained. Everything but readystatechange is a ProgressEvent.
+ *
+ * On the download side lengthComputable reflects a Content-Length; on the
+ * upload side the body was built here, so its size is known exactly.
+ */
+static void xhr_fire_at(JSContext *ctx, JSValueConst target,
+			const char *type, bool computable, double loaded,
+			double total)
+{
+	dom_string *tstr = nsk_xhr_event_type(type);
+	dom_event *evt = NULL;
+	JSValue ev;
+	/* This is script execution, whatever the call stack says: XHR events
+	 * fire straight out of the fetcher's emit, and without the bracket the
+	 * page's whole data-processing pipeline (Google Sheets runs MBs of
+	 * response handling here) was billed to the "Download" residual --
+	 * 2/3 of a 47s Download phase was really this. */
+	int nsk_ph;
+
+	if (tstr == NULL || dom_event_create(&evt) != DOM_NO_ERR) {
+		return;
+	}
+	if (dom_event_init(evt, tstr, false, false) != DOM_NO_ERR) {
+		dom_event_unref(evt);
+		return;
+	}
+	dom_event_set_is_trusted(evt, true);
+
+	nsk_ph = nsk_load_enter(NSK_LOAD_JS);
+	ev = nsq_event(ctx, evt);
+	if (JS_IsException(ev)) {
+		nsq_report_exception(ctx, "XHR event");
+	} else {
+		if (strcmp(type, "readystatechange") != 0) {
+			JSValue global = JS_GetGlobalObject(ctx);
+			JSValue pe = JS_GetPropertyStr(ctx, global,
+						       "ProgressEvent");
+			JSValue proto = JS_IsObject(pe) ?
+				JS_GetPropertyStr(ctx, pe, "prototype") :
+				JS_UNDEFINED;
+
+			/* ProgressEvent's interface object is the polyfill's,
+			 * built on Event.prototype: the event joins it so
+			 * `e instanceof ProgressEvent` holds, and stays the
+			 * real Event it is. */
+			if (JS_IsObject(proto)) {
+				JS_SetPrototype(ctx, ev, proto);
+			} else if (JS_IsException(proto)) {
+				JS_FreeValue(ctx, JS_GetException(ctx));
+			}
+			JS_FreeValue(ctx, proto);
+			JS_FreeValue(ctx, pe);
+			JS_FreeValue(ctx, global);
+			JS_DefinePropertyValueStr(ctx, ev, "lengthComputable",
+				JS_NewBool(ctx, computable), JS_PROP_C_W_E);
+			JS_DefinePropertyValueStr(ctx, ev, "loaded",
+				JS_NewFloat64(ctx, loaded), JS_PROP_C_W_E);
+			JS_DefinePropertyValueStr(ctx, ev, "total",
+				JS_NewFloat64(ctx, total), JS_PROP_C_W_E);
+		}
+		nsq_dispatch_to_object(ctx, target, ev);
+	}
+	JS_FreeValue(ctx, ev);
+	js_event_cleanup(nsq_thread(ctx), evt);
+	dom_event_unref(evt);
+	nsk_load_leave(nsk_ph);
+}
+
+/* Defined further down; the completion trace above it needs the name. */
+static const char *xhr_find_header(xml_http_request_private_t *priv,
+				   const char *name, size_t *value_len);
+
+/* HUNTING (rozetka): zod reports `received: "null"` at the ROOT for every API
+ * response, while XHRDONE shows the body arriving whole. Between those two
+ * points sits exactly one thing -- the page reading the body off this object
+ * -- so record which property it reads, in what state, and how much it gets.
+ * A read at the wrong readyState, or of a property nobody expected, names the
+ * fault directly. Budgeted. */
+static void xhr_trace_read(xml_http_request_private_t *priv, const char *what)
+{
+	static int budget = 30;
+	char b[200];
+
+	if (budget <= 0) {
+		return;
+	}
+	budget--;
+
+	snprintf(b, sizeof(b), "XHRREAD %s state=%d status=%ld len=%lu rt=[%s]\n",
+		 what, priv->ready_state, priv->status,
+		 (unsigned long)priv->resp_len,
+		 priv->response_type ? priv->response_type : "(null)");
+	nsk_log(b);
+}
+
+static void xhr_dispatch_ev(xml_http_request_private_t *priv,
+			    const char *type, bool computable,
+			    double loaded, double total)
+{
+	JSContext *ctx = priv->ctx;
+	JSValue obj;
+
+	if (ctx == NULL) {
+		return;
+	}
+	obj = xhr_obj(ctx, priv);
+	xhr_fire_at(ctx, obj, type, computable, loaded, total);
+	JS_FreeValue(ctx, obj);
+}
+
+/* A non-progress beat of the request: readystatechange (a plain Event), or
+ * one of the ProgressEvents that carry what has arrived. */
+static void xhr_dispatch(xml_http_request_private_t *priv, const char *type)
+{
+	xhr_dispatch_ev(priv, type, false,
+			strcmp(type, "readystatechange") == 0 ? 0 :
+			(double)priv->resp_len, 0);
+}
+
+/* ---- the upload side -------------------------------------------------- *
+ *
+ * xhr.upload is a second event target (XMLHttpRequestUpload), and the reason
+ * it exists separately is that its events are about the request, not the
+ * response: a widget showing a progress bar for a file being posted listens
+ * here, and one listening on the XHR itself would not hear about the body at
+ * all. Made on first use and kept, as [SameObject] requires.
+ */
+static JSValue xhr_upload_obj(JSContext *ctx, xml_http_request_private_t *priv)
+{
+	if (!JS_IsObject(priv->upload)) {
+		JSValue u = nsq_xml_http_request_upload___new(ctx);
+
+		if (JS_IsException(u)) {
+			return u;
+		}
+		priv->upload = u;
+	}
+	return JS_DupValue(ctx, priv->upload);
+}
+
+/* Fire a progress event at the upload object, if the request has a body.
+ * A bodyless GET has no upload to report on, and the spec agrees: the
+ * upload events are only fired when there is a request body. Nothing is
+ * created for a page that never asked for xhr.upload: nobody can be
+ * listening to it. */
+static void xhr_upload_dispatch(xml_http_request_private_t *priv,
+		const char *type, double loaded)
+{
+	JSContext *ctx = priv->ctx;
+	JSValue u;
+
+	if (ctx == NULL || !priv->upload_active || !JS_IsObject(priv->upload)) {
+		return;
+	}
+	u = JS_DupValue(ctx, priv->upload);
+	xhr_fire_at(ctx, u, type, true, loaded,
+		    (double)priv->upload_total);
+	JS_FreeValue(ctx, u);
+}
+
+/* End the upload phase, once and once only.
+ *
+ * `type` is "load" when the body went out -- which response headers prove,
+ * since a server cannot answer a request it has not received -- or
+ * "error"/"abort"/"timeout" when it did not. loadend follows either way,
+ * which is the whole point of loadend. */
+static void xhr_upload_end(xml_http_request_private_t *priv, const char *type)
+{
+	double sent;
+
+	if (!priv->upload_active) {
+		return;
+	}
+	sent = (strcmp(type, "load") == 0) ? (double)priv->upload_total : 0;
+
+	if (strcmp(type, "load") == 0) {
+		/* The closing progress event: the body is all out, which is
+		 * the one byte count the response headers prove. Those on the
+		 * way come from the fetcher (xhr_upload_cb) and stop short of
+		 * the total, so this one is never a duplicate. */
+		xhr_upload_dispatch(priv, "progress", sent);
+	}
+	xhr_upload_dispatch(priv, type, sent);
+	xhr_upload_dispatch(priv, "loadend", sent);
+
+	priv->upload_active = false;
+}
+
+/* A download-side progress event: loaded is what has landed so far, total
+ * the Content-Length when the response declared one. */
+static void xhr_download_progress(xml_http_request_private_t *priv)
+{
+	size_t cl_len = 0;
+	const char *cl = xhr_find_header(priv, "content-length", &cl_len);
+	double total = 0;
+	bool computable = false;
+
+	if (cl != NULL && cl_len > 0 && cl_len < 20) {
+		char tmp[20];
+
+		memcpy(tmp, cl, cl_len);
+		tmp[cl_len] = '\0';
+		total = strtod(tmp, NULL);
+		computable = total > 0;
+	}
+	xhr_dispatch_ev(priv, "progress", computable,
+			(double)priv->resp_len, total);
+}
+
+static void xhr_set_ready_state(xml_http_request_private_t *priv, int state)
+{
+	if (priv->ready_state == state) {
+		return;
+	}
+	priv->ready_state = state;
+	if (state >= XHR_HEADERS_RECEIVED) {
+		xhr_upload_end(priv, "load");
+	}
+	xhr_dispatch(priv, "readystatechange");
+}
+
+/* ---- deferred delivery ------------------------------------------------- *
+ *
+ * The response-side events do NOT fire from the fetch callback any more.
+ * That callback runs inside the fetcher poll, and Google Sheets showed what
+ * that costs: the page's whole data pipeline hangs off onreadystatechange/
+ * onload, so multi-second stretches of script ran with https_in_poll held --
+ * where nsk_net_drain_maybe() refuses to run, so the sockets sat unread and
+ * the server's TCP window closed for the duration (a single 13.5s poll pass
+ * on one profile). Firing the events from a 0ms scheduled callback is also
+ * what the spec asks of an async XHR: events are tasks, not calls made from
+ * inside the network layer.
+ *
+ * Two beats, coalesced by design:
+ *   XHR_PEND_LOADING  one readystatechange at the current state plus one
+ *                     progress event, standing for however many chunks
+ *                     landed since the last delivery. A streaming reader
+ *                     keys on the bytes present when the event fires, so
+ *                     collapsing beats loses nothing.
+ *   XHR_PEND_DONE     the terminal readystatechange/load/loadend walk, and
+ *                     the release of the live-map reference.
+ *
+ * xhr_stop_fetch() cancels whatever is queued -- abort, re-open, thread
+ * teardown all pass through it -- so a beat can never outlive its request
+ * or run without a live context. */
+
+#define XHR_PEND_LOADING 1
+#define XHR_PEND_DONE    2
+#define XHR_PEND_UPLOAD  4
+
+static void xhr_deliver_cb(void *p)
+{
+	xml_http_request_private_t *priv = p;
+	JSContext *ctx = priv->ctx;
+	int pend = priv->pend_events;
+
+	priv->deliver_armed = false;
+	priv->pend_events = 0;
+
+	if (ctx == NULL || pend == 0) {
+		return;
+	}
+
+	nsq_enter(ctx);
+	if ((pend & XHR_PEND_UPLOAD) && priv->cur_req != NULL) {
+		/* Coalesced like LOADING: however many reports landed since
+		 * the last beat, the page sees the latest count once. The
+		 * full count is xhr_upload_end()'s to report, after which
+		 * upload_active is off and xhr_upload_dispatch() says no. */
+		uint64_t sent = priv->cur_req->upload_sent;
+
+		if (sent < priv->upload_total) {
+			xhr_upload_dispatch(priv, "progress", (double)sent);
+		}
+	}
+	if (pend & XHR_PEND_LOADING) {
+		if (priv->ready_state == XHR_LOADING) {
+			xhr_dispatch(priv, "readystatechange");
+			xhr_download_progress(priv);
+		} else if (pend & XHR_PEND_DONE) {
+			/* DONE coalesced on top of LOADING in the same delivery
+			 * window (a small response whose FETCH_DATA and
+			 * FETCH_FINISHED landed in one poll): the state field
+			 * already reads DONE, so the test above would swallow
+			 * the readyState 3 event entirely. The spec requires
+			 * LOADING to be reported once the body is present, and a
+			 * streaming reader keys on it -- so show LOADING for its
+			 * own readystatechange, then let the DONE walk below
+			 * advance to 4. */
+			priv->ready_state = XHR_LOADING;
+			xhr_dispatch(priv, "readystatechange");
+			xhr_download_progress(priv);
+			priv->ready_state = XHR_DONE;
+		}
+	}
+	if (pend & XHR_PEND_DONE) {
+		/* A response landing counts as the document moving, for the
+		 * autotest's settle rule. It is not a DOM mutation yet, but
+		 * it is about to become one: a single-page app builds from
+		 * what its XHRs bring back, and the build happens in the
+		 * handlers below (or in a microtask they queue), never
+		 * before. archive.org's home page went network-idle at 8.4 s
+		 * with the shell alone on screen, sat two quiet seconds while
+		 * its config/abtest/mediacounts calls were in flight, and was
+		 * photographed blank at 10.5 s -- with mediacounts.php
+		 * completing on the LINE ABOVE the capture. Stamping the
+		 * counter here restarts the quiet window from the last
+		 * answer, so the page gets its NSK_TEST_QUIET_CS to react.
+		 *
+		 * Bounded, like every other wait in that rule, by
+		 * NSK_TEST_MUTWAIT_CS: a page that polls forever cannot hold
+		 * the capture past 30 s. */
+		{ extern unsigned int nsk_dom_mut_seq; nsk_dom_mut_seq++; }
+		xhr_dispatch(priv, "readystatechange");
+		xhr_dispatch(priv, "load");
+		xhr_dispatch(priv, "loadend");
+		/* priv may be gone after this */
+		xhr_release(priv);
+	}
+	nsq_leave(ctx);
+}
+
+static void xhr_deliver_arm(xml_http_request_private_t *priv, int ev)
+{
+	priv->pend_events |= ev;
+	if (!priv->deliver_armed) {
+		priv->deliver_armed = true;
+		guit->misc->schedule(0, xhr_deliver_cb, priv);
+	}
+}
+
+/* The fetcher reports request-body bytes as they go out (fetch_report_upload,
+ * from its poll, thinned to one per 64 KB). Record and schedule only: this
+ * runs inside the fetcher, and events are tasks (see above). Until
+ * 2026-09-21 nothing came back while a body was going out, so upload.onprogress
+ * fired once, at the end -- tests/upstall.html logged a single
+ * "progress 8388608/8388608" for an upload that spent 12 s stuck at 1 MB. */
+static void xhr_upload_cb(void *p, uint64_t sent, uint64_t total)
+{
+	struct xhr_req *req = p;
+
+	(void)total;
+	if (req->cancelled || req->preflight || req->xhr == NULL ||
+	    sent <= req->upload_sent) {
+		return;
+	}
+	req->upload_sent = sent;
+	xhr_deliver_arm(req->xhr, XHR_PEND_UPLOAD);
+}
+
+/* ---- author request headers ------------------------------------------- *
+ *
+ * What setRequestHeader() was given, as "Name: value" lines in the order the
+ * names were first set; a name set again has its value appended after ", ",
+ * which is how the spec combines them. fetch_start() copies what it is
+ * handed, so the vector built from this only has to survive the call.
+ */
+struct xhr_hdrlist {
+	size_t n;
+	char **v;
+};
+
+static void xhr_hdrlist_free(struct xhr_hdrlist *l)
+{
+	size_t i;
+
+	if (l == NULL) {
+		return;
+	}
+	for (i = 0; i < l->n; i++) {
+		free(l->v[i]);
+	}
+	free(l->v);
+	free(l);
+}
+
+static bool xhr_hdrlist_set(struct xhr_hdrlist **lp, const char *name,
+			    size_t name_len, const char *value,
+			    size_t value_len)
+{
+	struct xhr_hdrlist *l = *lp;
+	size_t i;
+	char *line, **nv;
+
+	if (l == NULL) {
+		l = calloc(1, sizeof(*l));
+		if (l == NULL) {
+			return false;
+		}
+		*lp = l;
+	}
+	for (i = 0; i < l->n; i++) {
+		if (strncasecmp(l->v[i], name, name_len) == 0 &&
+		    l->v[i][name_len] == ':') {
+			size_t old = strlen(l->v[i]);
+
+			line = realloc(l->v[i], old + 2 + value_len + 1);
+			if (line == NULL) {
+				return false;
+			}
+			memcpy(line + old, ", ", 2);
+			memcpy(line + old + 2, value, value_len);
+			line[old + 2 + value_len] = '\0';
+			l->v[i] = line;
+			return true;
+		}
+	}
+	line = malloc(name_len + 2 + value_len + 1);
+	nv = realloc(l->v, (l->n + 1) * sizeof(*nv));
+	if (line == NULL || nv == NULL) {
+		free(line);
+		if (nv != NULL) {
+			l->v = nv;
+		}
+		return false;
+	}
+	l->v = nv;
+	memcpy(line, name, name_len);
+	memcpy(line + name_len, ": ", 2);
+	memcpy(line + name_len + 2, value, value_len);
+	line[name_len + 2 + value_len] = '\0';
+	l->v[l->n++] = line;
+	return true;
+}
+
+/* A NULL-terminated copy of the author headers to free with
+ * xhr_headers_free(), or NULL for "no headers". */
+static const char **xhr_headers_build(xml_http_request_private_t *priv)
+{
+	struct xhr_hdrlist *l = priv->req_headers;
+	const char **vec;
+	size_t i;
+
+	if (l == NULL || l->n == 0) {
+		return NULL;
+	}
+	vec = calloc(l->n + 1, sizeof(*vec));
+	if (vec == NULL) {
+		return NULL;
+	}
+	for (i = 0; i < l->n; i++) {
+		vec[i] = strdup(l->v[i]);
+		if (vec[i] == NULL) {
+			break;
+		}
+	}
+	return vec;
+}
+
+static void xhr_headers_free(const char **vec)
+{
+	size_t i;
+
+	if (vec == NULL) {
+		return;
+	}
+	for (i = 0; vec[i] != NULL; i++) {
+		free((char *)vec[i]);
+	}
+	free((void *)vec);
+}
+
+/* ---- teardown --------------------------------------------------------- */
+
+/* Drop everything tied to one request, leaving the response readable --
+ * the spec keeps status/responseText available after a completed fetch. */
+static void xhr_stop_fetch(xml_http_request_private_t *priv)
+{
+	/* Orphan the node BEFORE aborting, not after. fetch_abort() can hand
+	 * the fetcher's final message straight back into xhr_fetch_cb_inner()
+	 * on this stack, and a node still reading cancelled == false takes
+	 * the ordinary FETCH_ERROR path there: it frees itself and returns,
+	 * leaving the two stores below writing into freed memory and the
+	 * later fetch_free() delivery running on a node that is gone.
+	 * dailymotion.com crashed in xhr_fetch_cb with pw pointing at the
+	 * response body that had taken the block over, and nba.com tripped
+	 * the heap guard with a double free of the same node (2026-08-27).
+	 *
+	 * Marked cancelled first, that same nested delivery frees the node
+	 * exactly once and touches nothing else. */
+	if (priv->cur_req != NULL) {
+		struct xhr_req *req = priv->cur_req;
+
+		priv->cur_req = NULL;
+		req->cancelled = true;
+
+		/* A cache-served node has no fetcher behind it, so nothing
+		 * will ever deliver on it again once its timer is taken back:
+		 * unlike the fetch case there is no late message to do the
+		 * freeing, and leaving it would leak the body with it. */
+		if (req->from_cache) {
+			guit->misc->schedule(-1, xhr_cache_deliver, req);
+			xhr_req_free(req);
+		}
+	}
+	if (priv->fetch != NULL) {
+		fetch_abort(priv->fetch);
+		priv->fetch = NULL;
+	}
+	/* Unconditionally: the page may have zeroed .timeout after send()
+	 * armed the timer, and a timer outliving the object is a callback
+	 * into freed memory. Cancelling an unarmed callback is a no-op. */
+	guit->misc->schedule(-1, xhr_timeout_cb, priv);
+
+	/* Same rule for the deferred delivery: whatever beats are queued
+	 * belong to the request being dropped. FETCH_FINISHED passes through
+	 * here before arming its DONE beat, so completion is unaffected. */
+	if (priv->deliver_armed) {
+		/* Visible in the trace: a beat superseded before it fired
+		 * (usually a LOADING beat overtaken by its own FINISHED). */
+		char b[64];
+		snprintf(b, sizeof(b), "XHRDLV cancel p=%p\n", (void *)priv);
+		nsk_log(b);
+	}
+	priv->pend_events = 0;
+	priv->deliver_armed = false;
+	guit->misc->schedule(-1, xhr_deliver_cb, priv);
+}
+
+/* Cleanup-registry thunk: the thread is going away, so whatever this request
+ * is doing stops now, and the pin goes -- a realm cannot be freed under a
+ * reference held from C. No script runs: the most dropping the pin can do is
+ * finalise this object, and the context is cleared first so its finaliser
+ * leaves the registry alone (the runner has already taken the entry). */
+static void xhr_thread_cleanup(void *pw)
+{
+	xml_http_request_private_t *priv = pw;
+	JSContext *ctx = priv->ctx;
+	bool pinned = priv->pinned;
+
+	xhr_stop_fetch(priv);
+	priv->ctx = NULL;
+	priv->pinned = false;
+	if (pinned && ctx != NULL) {
+		/* last: priv may be freed by it */
+		JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, priv->self));
+	}
+}
+
+/* ---- response accumulation -------------------------------------------- */
+
+static bool xhr_append(uint8_t **buf, size_t *len, size_t *alloc,
+		       const uint8_t *data, size_t data_len)
+{
+	if (*len + data_len + 1 > *alloc) {
+		size_t want = (*alloc == 0) ? 4096 : *alloc;
+		uint8_t *grown;
+
+		while (want < *len + data_len + 1) {
+			want *= 2;
+		}
+		grown = realloc(*buf, want);
+		if (grown == NULL) {
+			return false;
+		}
+		*buf = grown;
+		*alloc = want;
+	}
+	memcpy(*buf + *len, data, data_len);
+	*len += data_len;
+	(*buf)[*len] = '\0';
+	return true;
+}
+
+/* Header lines arrive one at a time, with the status line first. */
+static void xhr_add_header(xml_http_request_private_t *priv,
+			   const uint8_t *buf, size_t len)
+{
+	uint8_t *hbuf = (uint8_t *)priv->resp_headers;
+	size_t hlen = priv->resp_headers_len;
+	size_t halloc = priv->resp_headers_len + 1;
+
+	/* Trim the line terminator the fetcher leaves on. */
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+		len--;
+	}
+	if (len == 0) {
+		return;
+	}
+
+	/* The status line has no colon and is not a header. */
+	if (memchr(buf, ':', len) == NULL) {
+		if (len > 5 && strncasecmp((const char *)buf, "HTTP/", 5) == 0) {
+			const char *sp = memchr(buf, ' ', len);
+
+			if (sp != NULL) {
+				const char *end = (const char *)buf + len;
+
+				sp++;
+				while (sp < end && *sp != ' ') {
+					sp++;
+				}
+				if (sp < end) {
+					sp++;
+					free(priv->status_text);
+					priv->status_text = strndup(sp, end - sp);
+				}
+			}
+		}
+		return;
+	}
+
+	/* Rebuild the growable trio around the existing allocation. */
+	halloc = (priv->resp_headers == NULL) ? 0 : priv->resp_headers_len + 1;
+	if (xhr_append(&hbuf, &hlen, &halloc, buf, len) &&
+	    xhr_append(&hbuf, &hlen, &halloc, (const uint8_t *)"\r\n", 2)) {
+		priv->resp_headers = (char *)hbuf;
+		priv->resp_headers_len = hlen;
+	}
+}
+
+/* ---- the fetch -------------------------------------------------------- */
+
+/* Decode the base64 a binary request body arrives as.
+ *
+ * Only send() uses this, and only for a string polyfill.js built itself, so
+ * the input is known well-formed: no line breaks, no whitespace, at most two
+ * '=' of padding. Anything outside the alphabet is rejected rather than
+ * skipped -- a body silently short by one byte is worse than no body at all.
+ *
+ * Returns a malloc()ed buffer of *out_len bytes (never NUL-terminated: it is
+ * binary), or NULL. A zero-length body yields a one-byte allocation so that
+ * "no bytes" and "failed" stay distinguishable.
+ */
+static uint8_t *xhr_base64_decode(const char *in, size_t in_len,
+				  size_t *out_len)
+{
+	static const char alphabet[] =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+		"0123456789+/";
+	uint8_t map[256];
+	uint8_t *out;
+	size_t i, o = 0;
+	unsigned acc = 0, bits = 0;
+
+	*out_len = 0;
+	if (in == NULL || (in_len % 4) != 0) {
+		return NULL;
+	}
+	while (in_len > 0 && in[in_len - 1] == '=') {
+		in_len--;
+	}
+
+	memset(map, 0xff, sizeof(map));
+	for (i = 0; i < sizeof(alphabet) - 1; i++) {
+		map[(unsigned char)alphabet[i]] = (uint8_t)i;
+	}
+
+	out = malloc((in_len / 4) * 3 + 3);
+	if (out == NULL) {
+		return NULL;
+	}
+
+	for (i = 0; i < in_len; i++) {
+		uint8_t v = map[(unsigned char)in[i]];
+
+		if (v == 0xff) {
+			free(out);
+			return NULL;
+		}
+		acc = (acc << 6) | v;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out[o++] = (uint8_t)((acc >> bits) & 0xff);
+		}
+	}
+
+	*out_len = o;
+	return out;
+}
+
+/* Turn the entry list send() was handed into the core's multipart form:
+ *
+ *   [ { name, file: false, value },
+ *     { name, file: true,  filename, path } , ... ]
+ *
+ * Only the shape matters here; which FormData entries qualify, and why the
+ * bytes are left on disk, is decided in polyfill.js.  `value` on a file
+ * entry is the name the part is sent under, as it is everywhere else in
+ * NetSurf (see form_dom_to_data_input_file()); `rawfile` is the path the
+ * fetcher opens.
+ */
+/* One in-memory part carrying a copy of len bytes (NSK_MP_RAW_MEM): the
+ * encoder writes it out as the whole body, unframed. */
+static struct fetch_multipart_data *
+xhr_raw_mem_part(const uint8_t *bytes, size_t len)
+{
+	struct fetch_multipart_data *part = calloc(1, sizeof(*part));
+
+	if (part == NULL) {
+		return NULL;
+	}
+	part->name = strdup(NSK_MP_RAW_MEM);
+	/* never zero: "no bytes" and "failed" stay distinguishable */
+	part->value = malloc(len > 0 ? len : 1);
+	if (part->name == NULL || part->value == NULL) {
+		free(part->name);
+		free(part->value);
+		free(part);
+		return NULL;
+	}
+	if (len > 0) {
+		memcpy(part->value, bytes, len);
+	}
+	part->value_len = len;
+	return part;
+}
+
+/* A string property of an entry, malloc()ed; "" when absent. */
+static char *xhr_entry_str(JSContext *ctx, JSValueConst obj, const char *key)
+{
+	JSValue v = JS_GetPropertyStr(ctx, obj, key);
+	const char *c = NULL;
+	char *out;
+
+	if (JS_IsString(v)) {
+		c = JS_ToCString(ctx, v);
+	} else if (JS_IsException(v)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	}
+	JS_FreeValue(ctx, v);
+	out = strdup(c != NULL ? c : "");
+	if (c != NULL) {
+		JS_FreeCString(ctx, c);
+	}
+	return out;
+}
+
+static struct fetch_multipart_data *
+xhr_build_multipart(JSContext *ctx, JSValueConst arr)
+{
+	struct fetch_multipart_data *head = NULL;
+	struct fetch_multipart_data **tail = &head;
+	uint32_t i, n = 0;
+	JSValue lv = JS_GetPropertyStr(ctx, arr, "length");
+
+	if (JS_ToUint32(ctx, &n, lv) < 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		n = 0;
+	}
+	JS_FreeValue(ctx, lv);
+
+	for (i = 0; i < n; i++) {
+		struct fetch_multipart_data *part;
+		JSValue ent = JS_GetPropertyUint32(ctx, arr, i);
+		JSValue fv;
+
+		if (!JS_IsObject(ent)) {
+			if (JS_IsException(ent)) {
+				JS_FreeValue(ctx, JS_GetException(ctx));
+			}
+			JS_FreeValue(ctx, ent);
+			continue;
+		}
+
+		part = calloc(1, sizeof(*part));
+		if (part == NULL) {
+			JS_FreeValue(ctx, ent);
+			break;
+		}
+
+		part->name = xhr_entry_str(ctx, ent, "name");
+		fv = JS_GetPropertyStr(ctx, ent, "file");
+		part->file = JS_ToBool(ctx, fv) == 1;
+		JS_FreeValue(ctx, fv);
+		part->value = xhr_entry_str(ctx, ent,
+					    part->file ? "filename" : "value");
+		if (part->file) {
+			part->rawfile = xhr_entry_str(ctx, ent, "path");
+		}
+		JS_FreeValue(ctx, ent);
+
+		if (part->name == NULL || part->value == NULL) {
+			free(part->name);
+			free(part->value);
+			free(part->rawfile);
+			free(part);
+			continue;
+		}
+
+		*tail = part;
+		tail = &part->next;
+	}
+
+	return head;
+}
+
+/* Hand over a response that llcache already held.
+ *
+ * Runs from the scheduler rather than from send(), because the difference
+ * between "answered from cache" and "answered by the network" must not be
+ * visible to the page: `xhr.send(); xhr.onload = ...` is idiomatic, and a
+ * synchronous dispatch would fire load before the handler existed.
+ *
+ * The state walk is FETCH_DATA followed by FETCH_FINISHED, in that order and
+ * with the same events, so nothing downstream can tell which one it got.
+ */
+static void xhr_cache_deliver_inner(struct xhr_req *req,
+				    xml_http_request_private_t *priv);
+
+/* Enter and LEAVE the thread around the delivery, exactly as xhr_fetch_cb()
+ * does around xhr_fetch_cb_inner(). Entering without leaving is not a leak
+ * that shows up as memory: the reference is what keeps the thread and its
+ * context alive, so an unbalanced enter leaves the engine on the wrong
+ * realm. habr.com then read `document` as null forty times over
+ * ("cannot read property 'cookie' of null", with `JSNODE bogus node ...
+ * below heap` beside it) and the browser eventually gave up on the page. */
+static void xhr_cache_deliver(void *p)
+{
+	struct xhr_req *req = (struct xhr_req *)p;
+	xml_http_request_private_t *priv;
+	JSContext *ctx = NULL;
+
+	if (req->cancelled) {
+		if (!req->retired) {
+			xhr_req_free(req);
+		}
+		return;
+	}
+
+	priv = req->xhr;
+	if (priv != NULL) {
+		ctx = priv->ctx;
+	}
+	if (ctx != NULL) {
+		nsq_enter(ctx);
+	}
+
+	xhr_cache_deliver_inner(req, priv);
+
+	if (ctx != NULL) {
+		nsq_leave(ctx);
+	}
+}
+
+static void xhr_cache_deliver_inner(struct xhr_req *req,
+				    xml_http_request_private_t *priv)
+{
+	size_t i;
+
+	if (priv == NULL) {
+		return;
+	}
+
+	/* The status line first: xhr_add_header() takes statusText from it
+	 * and files everything with a colon as a header. */
+	xhr_add_header(priv, (const uint8_t *)"HTTP/1.1 200 OK",
+		       SLEN("HTTP/1.1 200 OK"));
+	for (i = 0; req->chdrs != NULL && req->chdrs[i] != NULL; i++) {
+		xhr_add_header(priv, (const uint8_t *)req->chdrs[i],
+			       strlen(req->chdrs[i]));
+	}
+
+	priv->status = 200;
+	xhr_set_ready_state(priv, XHR_HEADERS_RECEIVED);
+
+	if (!xhr_append(&priv->resp_buf, &priv->resp_len, &priv->resp_alloc,
+			req->cbody, req->cbody_len)) {
+		xhr_fail(priv, "error");
+		return;
+	}
+
+	xhr_set_ready_state(priv, XHR_LOADING);
+	xhr_download_progress(priv);
+
+	priv->cur_req = NULL;
+	xhr_retire_req(priv, req);
+	xhr_stop_fetch(priv);
+
+	priv->ready_state = XHR_DONE;
+	xhr_dispatch(priv, "readystatechange");
+	xhr_dispatch(priv, "load");
+	xhr_dispatch(priv, "loadend");
+	/* priv may be gone after this */
+	xhr_release(priv);
+}
+
+/* Can this request be answered from the document's own cache?
+ *
+ * Only a plain GET with no author headers, because that is the whole of what
+ * llcache_peek() can honour: it keys on the URL alone, exactly as every other
+ * consumer of the cache does, and knows nothing of content negotiation. A
+ * request that carries its own headers is asking for something this cannot
+ * promise, so it goes to the network as before.
+ *
+ * What this catches is the page fetching what the document already has --
+ * habr.com pulls each of its ~130 script chunks twice, once as a module
+ * through llcache and once through fetch(), and the second copy was a full
+ * round trip apiece against a five-slot-per-host limit. See the header
+ * comment at the top of this file for why XHR is outside the cache at all.
+ */
+static bool xhr_try_cache(xml_http_request_private_t *priv,
+			  const char **author_headers)
+{
+	const uint8_t *data = NULL;
+	size_t size = 0;
+	char **hdrs = NULL;
+
+	if (priv->cur_req == NULL || priv->post || priv->req_body != NULL ||
+	    priv->req_multipart != NULL || author_headers != NULL ||
+	    priv->url == NULL || priv->req_method == NULL ||
+	    strcmp(priv->req_method, "GET") != 0) {
+		return false;
+	}
+
+	if (llcache_peek(priv->url, &data, &size, &hdrs) != NSERROR_OK) {
+		return false;
+	}
+
+	/* The cache owns those bytes only until the next llcache_clean(),
+	 * and delivery is a turn of the event loop away. */
+	priv->cur_req->cbody = malloc(size);
+	if (priv->cur_req->cbody == NULL) {
+		size_t i;
+
+		for (i = 0; hdrs[i] != NULL; i++) {
+			free(hdrs[i]);
+		}
+		free(hdrs);
+		return false;
+	}
+	memcpy(priv->cur_req->cbody, data, size);
+	priv->cur_req->cbody_len = size;
+	priv->cur_req->chdrs = hdrs;
+	priv->cur_req->from_cache = true;
+
+	NSLOG(netsurf, WARNING, "XHRCACHE %lu %s", (unsigned long)size,
+	      nsurl_access(priv->url));
+
+	guit->misc->schedule(0, xhr_cache_deliver, priv->cur_req);
+
+	return true;
+}
+
+/* ---- CORS ---------------------------------------------------------------
+ *
+ * The document this XHR belongs to, and the origin every cross-origin
+ * decision below is taken for. NULL when there is no document (a worker
+ * without one, a thread being torn down). Referenced from the content: not
+ * ours to unref. */
+static window_private_t *xhr_window_private(JSContext *ctx)
+{
+	return nsq_global_this(ctx, JS_UNDEFINED);
+}
+
+/* The URL a document at about:blank or about:srcdoc speaks for.
+ *
+ * Such a document has no origin of its own: it takes its creator's. Asking
+ * the content for its address gave "about:blank", so a script running in a
+ * scripted iframe sent `Origin: about:` and `Referer: about:blank`, and its
+ * relative URLs joined onto about: too. youtube runs its BotGuard / PO-token
+ * client in exactly such a frame; `/api/jnn/v1/GenerateIT` became
+ * `about:///api/jnn/v1/GenerateIT`, the preflight 404'd, no token was ever
+ * minted, and googlevideo cut the video off ~10 s in with
+ * `ump.spsrejectfailure`.
+ *
+ * html_kos_inherit_base_url() has already put the creator's URL into
+ * base_url when the frame had a parent at open time; walk the frame chain
+ * for the case it had not. Documents with a host of their own are returned
+ * untouched, so `<base href>` never changes an origin. */
+static nsurl *xhr_window_document_url(window_private_t *priv_win)
+{
+	struct browser_window *bw;
+	nsurl *url;
+
+	if (priv_win == NULL || priv_win->htmlc == NULL) {
+		return NULL;
+	}
+	url = content_get_url(&priv_win->htmlc->base);
+	if (url == NULL || nsurl_has_component(url, NSURL_HOST) ||
+	    strncmp(nsurl_access(url), "about:", 6) != 0) {
+		return url;
+	}
+	if (priv_win->htmlc->base_url != NULL &&
+	    nsurl_has_component(priv_win->htmlc->base_url, NSURL_HOST)) {
+		return priv_win->htmlc->base_url;
+	}
+	for (bw = priv_win->win; bw != NULL; bw = browser_window_get_parent(bw)) {
+		nsurl *u = browser_window_access_document_url(bw);
+
+		if (u != NULL && nsurl_has_component(u, NSURL_HOST)) {
+			return u;
+		}
+	}
+	return url;
+}
+
+static nsurl *xhr_document_url(xml_http_request_private_t *priv)
+{
+	if (priv->ctx == NULL) {
+		return NULL;
+	}
+	return xhr_window_document_url(xhr_window_private(priv->ctx));
+}
+
+/* "scheme://host[:port]" of a URL, malloc()ed; NULL on failure. */
+static char *xhr_origin_of(nsurl *url)
+{
+	char *origin = NULL;
+	size_t origin_len = 0;
+
+	if (url == NULL ||
+	    nsurl_get(url, NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+		      &origin, &origin_len) != NSERROR_OK) {
+		return NULL;
+	}
+	return origin;
+}
+
+/* The method that goes on the wire for this request as it stands: GET for
+ * GET and HEAD (see the platform note at the top), the method given to
+ * open() for everything else. A 301/302/303 redirect clears `post`, which
+ * is how a redirected PUT becomes the GET a browser sends. */
+static const char *xhr_wire_method(xml_http_request_private_t *priv)
+{
+	if (!priv->post || priv->req_method == NULL) {
+		return "GET";
+	}
+	return priv->req_method;
+}
+
+static bool xhr_cors_safelisted_method(const char *m)
+{
+	return strcmp(m, "GET") == 0 || strcmp(m, "HEAD") == 0 ||
+	       strcmp(m, "POST") == 0;
+}
+
+/* Split a "Name: value" line into its two halves. */
+static bool xhr_header_split(const char *line, const char **name,
+			     size_t *name_len, const char **value)
+{
+	const char *colon = strchr(line, ':');
+	const char *v;
+
+	if (colon == NULL || colon == line) {
+		return false;
+	}
+	v = colon + 1;
+	while (*v == ' ' || *v == '\t') {
+		v++;
+	}
+	*name = line;
+	*name_len = (size_t)(colon - line);
+	*value = v;
+	return true;
+}
+
+/* A CORS-safelisted request header (Fetch, 2.2.2): one a cross-origin
+ * request may carry without asking first. Accept, Accept-Language and
+ * Content-Language always; Content-Type only for the three types a form
+ * can produce, parameters aside -- which is exactly why a JSON POST is
+ * preflighted and a form POST is not. Anything over 128 bytes is unsafe
+ * whatever its name. */
+static bool xhr_cors_safelisted_header(const char *name, size_t name_len,
+				       const char *value)
+{
+	if (strlen(value) > 128) {
+		return false;
+	}
+	if ((name_len == 6 && strncasecmp(name, "accept", 6) == 0) ||
+	    (name_len == 15 && strncasecmp(name, "accept-language", 15) == 0) ||
+	    (name_len == 16 && strncasecmp(name, "content-language", 16) == 0)) {
+		return true;
+	}
+	if (name_len == 12 && strncasecmp(name, "content-type", 12) == 0) {
+		const char *end = strchr(value, ';');
+		size_t len = (end != NULL) ? (size_t)(end - value) :
+					     strlen(value);
+
+		while (len > 0 && (value[len - 1] == ' ' ||
+				   value[len - 1] == '\t')) {
+			len--;
+		}
+		return (len == 33 && strncasecmp(value,
+			"application/x-www-form-urlencoded", 33) == 0) ||
+		       (len == 19 && strncasecmp(value,
+			"multipart/form-data", 19) == 0) ||
+		       (len == 10 && strncasecmp(value, "text/plain", 10) == 0);
+	}
+	return false;
+}
+
+/* The author headers a preflight has to ask about: their names, lower-cased,
+ * sorted, deduplicated, NULL-terminated -- the shape Access-Control-Request-
+ * Headers wants. NULL when there are none. */
+static char **xhr_cors_unsafe_headers(const char **headers)
+{
+	char **names;
+	size_t n = 0, count = 0, i, j;
+
+	if (headers == NULL) {
+		return NULL;
+	}
+	while (headers[n] != NULL) {
+		n++;
+	}
+	names = calloc(n + 1, sizeof(*names));
+	if (names == NULL) {
+		return NULL;
+	}
+	for (i = 0; i < n; i++) {
+		const char *name, *value;
+		size_t name_len;
+		char *lower;
+
+		if (!xhr_header_split(headers[i], &name, &name_len, &value) ||
+		    xhr_cors_safelisted_header(name, name_len, value)) {
+			continue;
+		}
+		lower = malloc(name_len + 1);
+		if (lower == NULL) {
+			continue;
+		}
+		for (j = 0; j < name_len; j++) {
+			lower[j] = (char)tolower((unsigned char)name[j]);
+		}
+		lower[name_len] = '\0';
+
+		/* Insertion into sorted position, dropping duplicates. */
+		for (j = 0; j < count; j++) {
+			int c = strcmp(names[j], lower);
+
+			if (c == 0) {
+				free(lower);
+				lower = NULL;
+				break;
+			}
+			if (c > 0) {
+				break;
+			}
+		}
+		if (lower == NULL) {
+			continue;
+		}
+		memmove(&names[j + 1], &names[j],
+			(count - j) * sizeof(*names));
+		names[j] = lower;
+		count++;
+	}
+	names[count] = NULL;
+	if (count == 0) {
+		free(names);
+		return NULL;
+	}
+	return names;
+}
+
+static void xhr_names_free(char **names)
+{
+	size_t i;
+
+	if (names == NULL) {
+		return;
+	}
+	for (i = 0; names[i] != NULL; i++) {
+		free(names[i]);
+	}
+	free(names);
+}
+
+/* names joined with ", "; malloc()ed. */
+static char *xhr_names_join(char **names)
+{
+	size_t len = 1, i;
+	char *out, *p;
+
+	for (i = 0; names[i] != NULL; i++) {
+		len += strlen(names[i]) + 2;
+	}
+	out = malloc(len);
+	if (out == NULL) {
+		return NULL;
+	}
+	p = out;
+	for (i = 0; names[i] != NULL; i++) {
+		if (i > 0) {
+			*p++ = ',';
+			*p++ = ' ';
+		}
+		strcpy(p, names[i]);
+		p += strlen(names[i]);
+	}
+	*p = '\0';
+	return out;
+}
+
+/* Does a comma-separated header value list `token`? Case-insensitively
+ * when `ci` (header names), exactly otherwise (methods). */
+static bool xhr_list_has(const char *list, size_t list_len,
+			 const char *token, bool ci)
+{
+	const char *p = list, *end = list + list_len;
+	size_t tlen = strlen(token);
+
+	while (p < end) {
+		const char *item, *comma;
+		size_t ilen;
+
+		while (p < end && (*p == ' ' || *p == '\t' || *p == ',')) {
+			p++;
+		}
+		item = p;
+		comma = memchr(p, ',', (size_t)(end - p));
+		p = (comma != NULL) ? comma : end;
+		ilen = (size_t)(p - item);
+		while (ilen > 0 && (item[ilen - 1] == ' ' ||
+				    item[ilen - 1] == '\t')) {
+			ilen--;
+		}
+		if (ilen == tlen &&
+		    (ci ? strncasecmp(item, token, tlen) :
+			  strncmp(item, token, tlen)) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* What a preflight response granted: the raw Allow-Methods and Allow-Headers
+ * values (NULL when the header was absent), and whether the grant was made
+ * to a request carrying credentials -- a wildcard means nothing to one. */
+struct xhr_pf_grant {
+	char *methods;
+	char *hdrs;
+	bool credentials;
+};
+
+/* Does the grant cover a request with this wire method and these unsafe
+ * headers? The reason it does not, or NULL when it does. Fetch's "CORS-
+ * preflight fetch", steps 7 and 8: a safelisted method needs no listing,
+ * `*` lists everything except for a credentialed request, and never
+ * Authorization. */
+static const char *xhr_pf_grant_check(const struct xhr_pf_grant *g,
+				      const char *method, char **unsafe)
+{
+	bool any_method = g->methods != NULL && !g->credentials &&
+			  xhr_list_has(g->methods, strlen(g->methods), "*",
+				       false);
+	bool any_hdr = g->hdrs != NULL && !g->credentials &&
+		       xhr_list_has(g->hdrs, strlen(g->hdrs), "*", false);
+	size_t i;
+
+	if (!xhr_cors_safelisted_method(method) && !any_method &&
+	    (g->methods == NULL ||
+	     !xhr_list_has(g->methods, strlen(g->methods), method, false))) {
+		return "method not allowed";
+	}
+	for (i = 0; unsafe != NULL && unsafe[i] != NULL; i++) {
+		if (any_hdr && strcmp(unsafe[i], "authorization") != 0) {
+			continue;
+		}
+		if (g->hdrs == NULL ||
+		    !xhr_list_has(g->hdrs, strlen(g->hdrs), unsafe[i], true)) {
+			return "header not allowed";
+		}
+	}
+	return NULL;
+}
+
+/* The preflight cache: what a server answered, kept for Access-Control-
+ * Max-Age seconds (5 by default, a day at most, as in Firefox) so that a
+ * page talking to its API does not pay a round trip per call. Keyed the
+ * way Fetch keys it: requesting origin, URL, credentials mode. A hit still
+ * has to cover the request (xhr_pf_grant_check); one that does not is not
+ * a failure, just a miss. */
+struct xhr_pf_entry {
+	struct xhr_pf_entry *next;
+	char *origin;
+	char *url;
+	time_t expires;
+	struct xhr_pf_grant grant;
+};
+
+static struct xhr_pf_entry *xhr_pf_cache;
+static size_t xhr_pf_cache_count;
+#define XHR_PF_CACHE_MAX 64
+
+static void xhr_pf_entry_free(struct xhr_pf_entry *e)
+{
+	free(e->origin);
+	free(e->url);
+	free(e->grant.methods);
+	free(e->grant.hdrs);
+	free(e);
+}
+
+/* Drop expired entries, and the oldest while over the cap. */
+static void xhr_pf_cache_prune(void)
+{
+	struct xhr_pf_entry **link = &xhr_pf_cache;
+	time_t now = time(NULL);
+	size_t kept = 0;
+
+	/* Entries are prepended, so walking the list is walking from the
+	 * newest to the oldest: past the cap, everything else goes. */
+	while (*link != NULL) {
+		struct xhr_pf_entry *e = *link;
+
+		if (e->expires <= now || kept >= XHR_PF_CACHE_MAX) {
+			*link = e->next;
+			xhr_pf_entry_free(e);
+			xhr_pf_cache_count--;
+			continue;
+		}
+		kept++;
+		link = &e->next;
+	}
+}
+
+static bool xhr_pf_cache_covers(const char *origin, const char *url,
+				bool credentials, const char *method,
+				char **unsafe)
+{
+	struct xhr_pf_entry *e;
+
+	xhr_pf_cache_prune();
+	for (e = xhr_pf_cache; e != NULL; e = e->next) {
+		if (e->grant.credentials == credentials &&
+		    strcmp(e->origin, origin) == 0 &&
+		    strcmp(e->url, url) == 0 &&
+		    xhr_pf_grant_check(&e->grant, method, unsafe) == NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void xhr_pf_cache_add(const char *origin, const char *url,
+			     const struct xhr_pf_grant *grant, long max_age)
+{
+	struct xhr_pf_entry *e;
+
+	if (max_age <= 0) {
+		return;
+	}
+	if (max_age > 86400) {
+		max_age = 86400;
+	}
+	e = calloc(1, sizeof(*e));
+	if (e == NULL) {
+		return;
+	}
+	e->origin = strdup(origin);
+	e->url = strdup(url);
+	e->grant.methods = grant->methods ? strdup(grant->methods) : NULL;
+	e->grant.hdrs = grant->hdrs ? strdup(grant->hdrs) : NULL;
+	e->grant.credentials = grant->credentials;
+	e->expires = time(NULL) + max_age;
+	if (e->origin == NULL || e->url == NULL) {
+		xhr_pf_entry_free(e);
+		return;
+	}
+	e->next = xhr_pf_cache;
+	xhr_pf_cache = e;
+	xhr_pf_cache_count++;
+	xhr_pf_cache_prune();
+}
+
+/* `base` (may be NULL) followed by `extra`, as a fresh vector for
+ * xhr_headers_free(). `extra` is consumed: its strings move, the array is
+ * left for the caller. */
+static const char **xhr_headers_extend(const char **base, char **extra,
+				       size_t n_extra)
+{
+	size_t n = 0, i, m = 0;
+	const char **all;
+
+	while (base != NULL && base[n] != NULL) {
+		n++;
+	}
+	all = calloc(n + n_extra + 1, sizeof(*all));
+	if (all == NULL) {
+		for (i = 0; i < n_extra; i++) {
+			free(extra[i]);
+		}
+		return NULL;
+	}
+	for (i = 0; i < n; i++) {
+		all[m++] = strdup(base[i]);
+	}
+	for (i = 0; i < n_extra; i++) {
+		if (extra[i] != NULL) {
+			all[m++] = extra[i];
+		}
+	}
+	all[m] = NULL;
+	return all;
+}
+
+static char *xhr_header_line(const char *name, const char *value)
+{
+	char *h = malloc(strlen(name) + strlen(value) + 3);
+
+	if (h != NULL) {
+		sprintf(h, "%s: %s", name, value);
+	}
+	return h;
+}
+
+static void xhr_log_headers(const char **headers, const char *tag)
+{
+	size_t hi;
+
+	for (hi = 0; headers != NULL && headers[hi] != NULL; hi++) {
+		NSLOG(netsurf, WARNING, "%s %s", tag, headers[hi]);
+	}
+}
+
+/* Everything the fetcher needs to know about the request that is not an
+ * author header: who is asking (Referer, Origin), what kind of request it
+ * is (Sec-Fetch-Dest/Mode), and the method when the body's presence would
+ * pick the wrong one (X-NSK-Method, see https_kolibri.c).
+ *
+ * The referer is handed to fetch_start() as an nsurl too, but that only
+ * reaches the fetcher as a field on the fetch -- our https fetcher builds
+ * its request from the header vector and nothing else, so without these
+ * every XHR went out with neither header. A same-origin API call therefore
+ * arrived looking like it came from nowhere, and Sec-Fetch-Site was derived
+ * as "none" for the same reason: the fetcher picks the referer back out of
+ * this very list. techpowerup.com's bot wall rejects its own
+ * /.firewall/verify that way. Documents get these headers from llcache's
+ * get_referer_header; XHR does not go through llcache, so it adds them.
+ *
+ * Origin goes on every cross-origin request and on every request with a
+ * body -- browsers send it on a same-origin POST and never on a same-origin
+ * GET. Sec-Fetch-Mode is "cors" for an XHR whatever its origin, as in
+ * Chrome; without saying so the fetcher classifies /api/items by its
+ * (missing) extension and calls it a navigation. */
+static const char **xhr_request_headers(xml_http_request_private_t *priv,
+					const char **author, nsurl *referer,
+					bool cross_origin)
+{
+	char *extra[6];
+	size_t n = 0;
+	const char *method = xhr_wire_method(priv);
+
+	if (referer != NULL) {
+		extra[n++] = xhr_header_line("Referer", nsurl_access(referer));
+		if (priv->post || cross_origin) {
+			char *origin = xhr_origin_of(referer);
+
+			if (origin != NULL) {
+				extra[n++] = xhr_header_line("Origin", origin);
+				free(origin);
+			}
+		}
+	}
+	extra[n++] = strdup("Sec-Fetch-Dest: empty");
+	extra[n++] = strdup("Sec-Fetch-Mode: cors");
+	if (priv->post && strcmp(method, "POST") != 0) {
+		extra[n++] = xhr_header_line("X-NSK-Method", method);
+	}
+	return xhr_headers_extend(author, extra, n);
+}
+
+/* ---- SABR diagnostics (youtube.com, 2026-09-15) -----------------------
+ *
+ * With a PO token the player's streaming requests (POST
+ * .../videoplayback?...&sabr=1&rn=N, a protobuf body) alternate between two
+ * sizes, 1496 and 1527 bytes, and only the larger ones are refused with a
+ * 1081-byte answer. The URLs match but for rn, so the difference is in the
+ * body, and what the server says back is in the UMP parts of the answer.
+ * Neither shows in the byte previews. These print both as structure:
+ * protobuf field numbers with values, strings and lengths (nested messages
+ * opened where they parse cleanly), and the UMP part list with the
+ * protobuf inside each non-media part. Budgeted; take out once answered.
+ * UMP part names follow the public reverse-engineered enum; the numbers
+ * are printed as well.
+ */
+#define XHR_SABR_PUT(...)						\
+	do {								\
+		if (*used + 1 < cap) {					\
+			int k_ = snprintf(out + *used, cap - *used,	\
+					  __VA_ARGS__);			\
+			if (k_ > 0) {					\
+				*used += ((size_t) k_ < cap - *used) ?	\
+					(size_t) k_ : cap - *used - 1;	\
+			}						\
+		}							\
+	} while (0)
+
+static bool xhr_sabr_rn(xml_http_request_private_t *priv, char *rn, size_t n)
+{
+	const char *u = priv->url != NULL ? nsurl_access(priv->url) : NULL;
+	const char *p;
+
+	if (u == NULL || strstr(u, "googlevideo.com/videoplayback") == NULL ||
+	    strstr(u, "sabr=1") == NULL) {
+		return false;
+	}
+	p = strstr(u, "&rn=");
+	if (p != NULL) {
+		snprintf(rn, n, "%.*s", (int) strcspn(p + 4, "&"), p + 4);
+	} else {
+		snprintf(rn, n, "?");
+	}
+	return true;
+}
+
+static bool xhr_pb_varint(const unsigned char *b, size_t len, size_t *pos,
+			  unsigned long long *out)
+{
+	unsigned long long v = 0;
+	int shift = 0;
+
+	while (*pos < len && shift < 64) {
+		unsigned char c = b[(*pos)++];
+
+		v |= (unsigned long long) (c & 0x7f) << shift;
+		if ((c & 0x80) == 0) {
+			*out = v;
+			return true;
+		}
+		shift += 7;
+	}
+	return false;
+}
+
+/* Does b[0..len) parse as protobuf all the way to its end? */
+static bool xhr_pb_clean(const unsigned char *b, size_t len)
+{
+	size_t pos = 0;
+	unsigned long long key, v;
+
+	if (len == 0) {
+		return false;
+	}
+	while (pos < len) {
+		if (!xhr_pb_varint(b, len, &pos, &key) || (key >> 3) == 0) {
+			return false;
+		}
+		switch (key & 7) {
+		case 0:
+			if (!xhr_pb_varint(b, len, &pos, &v)) {
+				return false;
+			}
+			break;
+		case 1:
+			pos += 8;
+			break;
+		case 5:
+			pos += 4;
+			break;
+		case 2:
+			if (!xhr_pb_varint(b, len, &pos, &v) || v > len - pos) {
+				return false;
+			}
+			pos += (size_t) v;
+			break;
+		default:
+			return false;
+		}
+		if (pos > len) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool xhr_pb_printable(const unsigned char *b, size_t len)
+{
+	size_t i;
+
+	if (len == 0 || len > 64) {
+		return false;
+	}
+	for (i = 0; i < len; i++) {
+		if (b[i] < 0x20 || b[i] >= 0x7f || b[i] == '"') {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void xhr_pb_fields(const unsigned char *b, size_t len, int depth,
+			  char *out, size_t cap, size_t *used)
+{
+	size_t pos = 0;
+	unsigned long long key, v;
+	bool first = true;
+
+	while (pos < len && *used + 1 < cap) {
+		if (!xhr_pb_varint(b, len, &pos, &key)) {
+			XHR_SABR_PUT(" :bad-key");
+			return;
+		}
+		XHR_SABR_PUT("%s%llu", first ? "" : " ", key >> 3);
+		first = false;
+		switch (key & 7) {
+		case 0:
+			if (!xhr_pb_varint(b, len, &pos, &v)) {
+				XHR_SABR_PUT(":bad");
+				return;
+			}
+			XHR_SABR_PUT("=%llu", v);
+			break;
+		case 1:
+			XHR_SABR_PUT(":f64");
+			pos += 8;
+			break;
+		case 5:
+			XHR_SABR_PUT(":f32");
+			pos += 4;
+			break;
+		case 2:
+			if (!xhr_pb_varint(b, len, &pos, &v) || v > len - pos) {
+				XHR_SABR_PUT(":bad");
+				return;
+			}
+			if (xhr_pb_printable(b + pos, (size_t) v)) {
+				XHR_SABR_PUT(":\"%.*s\"", (int) v,
+					     (const char *) (b + pos));
+			} else if (depth < 3 && v >= 2 &&
+				   xhr_pb_clean(b + pos, (size_t) v)) {
+				XHR_SABR_PUT("[%llu]{", v);
+				xhr_pb_fields(b + pos, (size_t) v, depth + 1,
+					      out, cap, used);
+				XHR_SABR_PUT("}");
+			} else {
+				XHR_SABR_PUT(":L%llu", v);
+			}
+			pos += (size_t) v;
+			break;
+		default:
+			XHR_SABR_PUT(":wt%llu", key & 7);
+			return;
+		}
+	}
+}
+
+/* UMP's own varint: the length is in the leading bits of the first byte. */
+static bool xhr_ump_varint(const unsigned char *b, size_t len, size_t *pos,
+			   unsigned long *out)
+{
+	size_t p = *pos;
+	unsigned c;
+	int n;
+
+	if (p >= len) {
+		return false;
+	}
+	c = b[p];
+	n = c < 0x80 ? 1 : c < 0xc0 ? 2 : c < 0xe0 ? 3 : c < 0xf0 ? 4 : 5;
+	if (p + n > len) {
+		return false;
+	}
+	switch (n) {
+	case 1:
+		*out = c;
+		break;
+	case 2:
+		*out = (c & 0x3f) | ((unsigned long) b[p + 1] << 6);
+		break;
+	case 3:
+		*out = (c & 0x1f) | ((unsigned long) b[p + 1] << 5) |
+		       ((unsigned long) b[p + 2] << 13);
+		break;
+	case 4:
+		*out = (c & 0x0f) | ((unsigned long) b[p + 1] << 4) |
+		       ((unsigned long) b[p + 2] << 12) |
+		       ((unsigned long) b[p + 3] << 20);
+		break;
+	default:
+		*out = (unsigned long) b[p + 1] |
+		       ((unsigned long) b[p + 2] << 8) |
+		       ((unsigned long) b[p + 3] << 16) |
+		       ((unsigned long) b[p + 4] << 24);
+		break;
+	}
+	*pos = p + n;
+	return true;
+}
+
+static const char *xhr_ump_name(unsigned long t)
+{
+	switch (t) {
+	case 35: return "NEXT_REQUEST_POLICY";
+	case 36: return "USTREAMER_VIDEO_AND_FORMAT_DATA";
+	case 37: return "FORMAT_SELECTION_CONFIG";
+	case 42: return "FORMAT_INITIALIZATION_METADATA";
+	case 43: return "SABR_REDIRECT";
+	case 44: return "SABR_ERROR";
+	case 45: return "SABR_SEEK";
+	case 46: return "RELOAD_PLAYER_RESPONSE";
+	case 47: return "PLAYBACK_START_POLICY";
+	case 48: return "ALLOWED_CACHED_FORMATS";
+	case 49: return "START_BW_SAMPLING_HINT";
+	case 50: return "PAUSE_BW_SAMPLING_HINT";
+	case 51: return "SELECTABLE_FORMATS";
+	case 52: return "REQUEST_IDENTIFIER";
+	case 53: return "REQUEST_CANCELLATION_POLICY";
+	case 55: return "TIMELINE_CONTEXT";
+	case 57: return "SABR_CONTEXT_UPDATE";
+	case 58: return "STREAM_PROTECTION_STATUS";
+	case 59: return "SABR_CONTEXT_SENDING_POLICY";
+	case 60: return "LAWNMOWER_POLICY";
+	case 61: return "SABR_ACK";
+	case 62: return "END_OF_TRACK";
+	case 67: return "SNACKBAR_MESSAGE";
+	}
+	return NULL;
+}
+
+/* DIAGNOSTIC, same errand (the token is sent and not accepted, 2026-09-15):
+ * the page's clocks run behind the wall by the elastic debt (quickjs.c,
+ * nsk_elastic_ms), and a token carries a timestamp. Print that debt next to
+ * the calibrated wall clock, and the token bytes (request field 19.2), so
+ * the placeholder's timestamp can be read back against both. */
+extern int64_t js__now_elastic_debt_ms(void);
+
+/* The bytes of length-delimited field `field` of a protobuf message. */
+static const unsigned char *xhr_pb_find(const unsigned char *b, size_t len,
+					unsigned field, size_t *flen)
+{
+	size_t pos = 0;
+	unsigned long long key, v;
+
+	while (pos < len) {
+		if (!xhr_pb_varint(b, len, &pos, &key)) {
+			return NULL;
+		}
+		switch (key & 7) {
+		case 0:
+			if (!xhr_pb_varint(b, len, &pos, &v)) {
+				return NULL;
+			}
+			break;
+		case 1:
+			pos += 8;
+			break;
+		case 5:
+			pos += 4;
+			break;
+		case 2:
+			if (!xhr_pb_varint(b, len, &pos, &v) || v > len - pos) {
+				return NULL;
+			}
+			if ((key >> 3) == field) {
+				*flen = (size_t) v;
+				return b + pos;
+			}
+			pos += (size_t) v;
+			break;
+		default:
+			return NULL;
+		}
+	}
+	return NULL;
+}
+
+static void xhr_sabr_log_clock(const char *what, const unsigned char *body,
+			       size_t len)
+{
+	static int budget = 120;
+	const unsigned char *sc = NULL, *pot = NULL;
+	size_t sclen = 0, potlen = 0, i;
+	struct timeval tv;
+	char out[400];
+	size_t n = 0, cap = sizeof(out), *used = &n;
+
+	if (budget <= 0) {
+		return;
+	}
+	budget--;
+	gettimeofday(&tv, NULL);
+	XHR_SABR_PUT("NSSABR clock %s wall=%lld debt=%lld", what,
+		     (long long) tv.tv_sec * 1000 + tv.tv_usec / 1000,
+		     (long long) js__now_elastic_debt_ms());
+	if (body != NULL) {
+		sc = xhr_pb_find(body, len, 19, &sclen);
+		if (sc != NULL) {
+			pot = xhr_pb_find(sc, sclen, 2, &potlen);
+		}
+	}
+	if (pot != NULL) {
+		XHR_SABR_PUT(" pot=");
+		for (i = 0; i < potlen && i < 120; i++) {
+			XHR_SABR_PUT("%02x", pot[i]);
+		}
+	}
+	if (n > cap - 2) {
+		n = cap - 2;
+	}
+	out[n++] = '\n';
+	out[n] = '\0';
+	nsk_log(out);
+}
+
+static void xhr_sabr_log_request(xml_http_request_private_t *priv,
+				 const char *body, size_t len)
+{
+	static int budget = 120;
+	char rn[16];
+	char out[2400];
+	size_t n = 0, cap = sizeof(out), *used = &n;
+
+	if (budget <= 0 || body == NULL || !xhr_sabr_rn(priv, rn, sizeof(rn))) {
+		return;
+	}
+	budget--;
+	XHR_SABR_PUT("NSSABR req rn=%s len=%lu | ", rn, (unsigned long) len);
+	xhr_pb_fields((const unsigned char *) body, len, 0, out, cap, used);
+	if (n > cap - 2) {
+		n = cap - 2;
+	}
+	out[n++] = '\n';
+	out[n] = '\0';
+	nsk_log(out);
+	xhr_sabr_log_clock(rn, (const unsigned char *) body, len);
+}
+
+static void xhr_sabr_log_response(xml_http_request_private_t *priv)
+{
+	static int budget = 120;
+	const unsigned char *b = (const unsigned char *) priv->resp_buf;
+	size_t len = priv->resp_len, pos = 0;
+	unsigned long media_n = 0, media_bytes = 0;
+	char rn[16];
+	char out[2400];
+	size_t n = 0, cap = sizeof(out), *used = &n;
+
+	if (budget <= 0 || !xhr_sabr_rn(priv, rn, sizeof(rn))) {
+		return;
+	}
+	budget--;
+	XHR_SABR_PUT("NSSABR resp rn=%s status=%ld len=%lu |", rn,
+		     priv->status, (unsigned long) len);
+	while (b != NULL && pos < len && n + 1 < cap) {
+		unsigned long type, size;
+		const char *name;
+
+		if (!xhr_ump_varint(b, len, &pos, &type) ||
+		    !xhr_ump_varint(b, len, &pos, &size)) {
+			XHR_SABR_PUT(" [bad varint @%lu]", (unsigned long) pos);
+			break;
+		}
+		if (size > len - pos) {
+			XHR_SABR_PUT(" %lu[%lu, truncated]", type, size);
+			break;
+		}
+		if (type == 20 || type == 21 || type == 22) {
+			media_n++;
+			media_bytes += size;
+		} else {
+			name = xhr_ump_name(type);
+			XHR_SABR_PUT(" %lu%s%s[%lu]{", type, name ? "/" : "",
+				     name ? name : "", size);
+			if (size > 0) {
+				xhr_pb_fields(b + pos, size, 1, out, cap, used);
+			}
+			XHR_SABR_PUT("}");
+		}
+		pos += size;
+	}
+	XHR_SABR_PUT(" | media parts=%lu bytes=%lu", media_n, media_bytes);
+	if (n > cap - 2) {
+		n = cap - 2;
+	}
+	out[n++] = '\n';
+	out[n] = '\0';
+	nsk_log(out);
+}
+
+static bool xhr_start_fetch(xml_http_request_private_t *priv)
+{
+	static const char *empty[] = { NULL };
+	const char **headers;
+	const char **built = NULL;
+	const char **author = NULL;
+	nserror res;
+	nsurl *referer = xhr_document_url(priv);
+	bool cross_origin = false;
+
+	author = xhr_headers_build(priv);
+
+	/* Before anything reaches the wire: the document may already hold
+	 * this exact response. */
+	if (xhr_try_cache(priv, author)) {
+		xhr_headers_free(author);
+		return true;
+	}
+
+	if (referer != NULL) {
+		char *doc_origin = xhr_origin_of(referer);
+		char *req_origin = xhr_origin_of(priv->url);
+
+		cross_origin = doc_origin != NULL && req_origin != NULL &&
+			       strcasecmp(doc_origin, req_origin) != 0;
+		free(doc_origin);
+		free(req_origin);
+	}
+
+	built = xhr_request_headers(priv, author, referer, cross_origin);
+	xhr_headers_free(author);
+	headers = (built != NULL) ? built : empty;
+
+	/* Diagnostic, paired with XHRBODY: a request the server rejects is
+	 * only half explained by its body -- the headers decide whether the
+	 * body is even parsed. Nothing else in the log names them. */
+	xhr_log_headers(headers, "XHRHDR");
+
+	res = fetch_start(priv->url, referer, xhr_fetch_cb, priv->cur_req,
+			  false,			/* only_2xx */
+			  (priv->post && priv->req_multipart == NULL) ?
+				(priv->req_body ? priv->req_body : "") : NULL,
+			  priv->req_multipart,
+			  true,				/* verifiable */
+			  false,			/* downgrade_tls */
+			  headers,
+			  &priv->fetch);
+
+	/* Whatever the server answers is this request's result, status and
+	 * all: a 401 is not a request for credentials here (an expired
+	 * session commonly answers 401 with a JSON body), and a short 4xx is
+	 * not a stub to report as an error. Both are synthesised into
+	 * FETCH_AUTH/FETCH_ERROR for documents, which xhr_fetch_cb can only
+	 * turn into onerror -- with the body already thrown away. */
+	if (res == NSERROR_OK) {
+		fetch_set_verbatim_status(priv->fetch);
+		fetch_set_upload_callback(priv->fetch, xhr_upload_cb);
+	}
+
+	xhr_headers_free(built);
+
+	return res == NSERROR_OK;
+}
+
+/* ---- the preflight -------------------------------------------------------
+ *
+ * A cross-origin request a browser will not send blind: one whose method is
+ * not GET/HEAD/POST, or that carries a header outside the safelist -- a JSON
+ * body's Content-Type is the everyday case. The browser first asks with an
+ * OPTIONS to the same URL, credentials left at home, saying what it means to
+ * send (Access-Control-Request-Method/-Headers), and only sends the real
+ * request once the answer allows it. Until 2026-09-10 this port skipped the
+ * question and sent the request; a permissive API (imgur) answered anyway,
+ * one that expects the exchange does not.
+ *
+ * The preflight rides the same request node as the request it precedes,
+ * flagged, so that abort()/open()/fini cancel it through xhr_stop_fetch()
+ * like any other fetch and a late delivery finds `cancelled` as usual. Its
+ * response headers land in resp_headers -- the block is empty at this point
+ * and is emptied again before the real request goes out -- and its body,
+ * if a server sends one, is dropped.
+ *
+ * A negative answer is a network error, as in a browser: onerror, no
+ * response. A redirected preflight is a negative answer too.
+ */
+static bool xhr_start_preflight(xml_http_request_private_t *priv,
+				nsurl *referer, const char *origin,
+				const char *method, char **unsafe)
+{
+	static const char *empty[] = { NULL };
+	char *extra[9];
+	size_t n = 0;
+	const char **headers;
+	nserror res;
+
+	extra[n++] = xhr_header_line("Referer", nsurl_access(referer));
+	extra[n++] = xhr_header_line("Origin", origin);
+	extra[n++] = xhr_header_line("Access-Control-Request-Method", method);
+	if (unsafe != NULL) {
+		char *joined = xhr_names_join(unsafe);
+
+		if (joined != NULL) {
+			extra[n++] = xhr_header_line(
+				"Access-Control-Request-Headers", joined);
+			free(joined);
+		}
+	}
+	extra[n++] = strdup("Accept: */*");
+	extra[n++] = strdup("Sec-Fetch-Dest: empty");
+	extra[n++] = strdup("Sec-Fetch-Mode: cors");
+	extra[n++] = strdup("X-NSK-Method: OPTIONS");
+	extra[n++] = strdup("X-NSK-Cookies: omit");
+	headers = xhr_headers_extend(NULL, extra, n);
+	if (headers == NULL) {
+		headers = empty;
+	}
+
+	NSLOG(netsurf, WARNING, "XHRCORS preflight OPTIONS %s",
+	      nsurl_access(priv->url));
+	xhr_log_headers(headers, "XHRPFHDR");
+
+	priv->cur_req->preflight = true;
+	res = fetch_start(priv->url, referer, xhr_fetch_cb, priv->cur_req,
+			  false, NULL, NULL, true, false, headers,
+			  &priv->fetch);
+	if (res == NSERROR_OK) {
+		fetch_set_verbatim_status(priv->fetch);
+	} else {
+		priv->cur_req->preflight = false;
+	}
+	if (headers != empty) {
+		xhr_headers_free(headers);
+	}
+	return res == NSERROR_OK;
+}
+
+/* Send the request as it stands, asking first when a browser would. Every
+ * hop goes through here: a redirect to another origin can need a preflight
+ * the first URL did not, and one to the same URL is covered by the cache. */
+static bool xhr_dispatch_request(xml_http_request_private_t *priv)
+{
+	nsurl *referer = xhr_document_url(priv);
+	char *doc_origin, *req_origin;
+	const char **author = NULL;
+	char **unsafe = NULL;
+	const char *method = xhr_wire_method(priv);
+	bool needed, ok;
+
+	if (referer == NULL) {
+		return xhr_start_fetch(priv);
+	}
+	doc_origin = xhr_origin_of(referer);
+	req_origin = xhr_origin_of(priv->url);
+	if (doc_origin == NULL || req_origin == NULL ||
+	    strcasecmp(doc_origin, req_origin) == 0) {
+		free(doc_origin);
+		free(req_origin);
+		return xhr_start_fetch(priv);
+	}
+	free(req_origin);
+
+	author = xhr_headers_build(priv);
+	unsafe = xhr_cors_unsafe_headers(author);
+	xhr_headers_free(author);
+
+	needed = !xhr_cors_safelisted_method(method) || unsafe != NULL;
+	if (needed && xhr_pf_cache_covers(doc_origin, nsurl_access(priv->url),
+					  priv->with_credentials, method,
+					  unsafe)) {
+		NSLOG(netsurf, WARNING, "XHRCORS preflight cached %s",
+		      nsurl_access(priv->url));
+		needed = false;
+	}
+
+	if (needed) {
+		ok = xhr_start_preflight(priv, referer, doc_origin, method,
+					 unsafe);
+	} else {
+		ok = xhr_start_fetch(priv);
+	}
+	xhr_names_free(unsafe);
+	free(doc_origin);
+	return ok;
+}
+
+/* The preflight has been answered (or has failed). NULL when the real
+ * request may go; otherwise why not, for the log. Fetch's "CORS check" on
+ * the response, then steps 7 and 8 of "CORS-preflight fetch". On success
+ * `grant` holds the lists to cache and `max_age` how long for. */
+static const char *xhr_preflight_verdict(xml_http_request_private_t *priv,
+					 long code, const char *origin,
+					 struct xhr_pf_grant *grant,
+					 long *max_age)
+{
+	const char *v;
+	size_t vlen = 0;
+	const char *method = xhr_wire_method(priv);
+	const char **author = NULL;
+	char **unsafe;
+	const char *why;
+
+	if (code < 200 || code > 299) {
+		return "status not 2xx";
+	}
+	v = xhr_find_header(priv, "access-control-allow-origin", &vlen);
+	if (v == NULL) {
+		return "no Access-Control-Allow-Origin";
+	}
+	if (vlen == 1 && v[0] == '*') {
+		if (priv->with_credentials) {
+			return "wildcard origin with credentials";
+		}
+	} else if (vlen != strlen(origin) || strncasecmp(v, origin, vlen) != 0) {
+		return "Access-Control-Allow-Origin does not match";
+	}
+	if (priv->with_credentials) {
+		v = xhr_find_header(priv, "access-control-allow-credentials",
+				    &vlen);
+		if (v == NULL || vlen != 4 || strncmp(v, "true", 4) != 0) {
+			return "credentials not allowed";
+		}
+	}
+
+	grant->credentials = priv->with_credentials;
+	v = xhr_find_header(priv, "access-control-allow-methods", &vlen);
+	grant->methods = (v != NULL) ? strndup(v, vlen) : NULL;
+	v = xhr_find_header(priv, "access-control-allow-headers", &vlen);
+	grant->hdrs = (v != NULL) ? strndup(v, vlen) : NULL;
+
+	author = xhr_headers_build(priv);
+	unsafe = xhr_cors_unsafe_headers(author);
+	xhr_headers_free(author);
+	why = xhr_pf_grant_check(grant, method, unsafe);
+	xhr_names_free(unsafe);
+	if (why != NULL) {
+		return why;
+	}
+
+	*max_age = 5;
+	v = xhr_find_header(priv, "access-control-max-age", &vlen);
+	if (v != NULL && vlen > 0 && vlen < 12) {
+		char num[12];
+
+		memcpy(num, v, vlen);
+		num[vlen] = '\0';
+		*max_age = strtol(num, NULL, 10);
+	}
+	return NULL;
+}
+
+/* The preflight's half of xhr_fetch_cb_inner. */
+static void xhr_preflight_msg(const fetch_msg *msg, struct xhr_req *req)
+{
+	xml_http_request_private_t *priv = req->xhr;
+
+	switch (msg->type) {
+	case FETCH_HEADER:
+		xhr_add_header(priv, msg->data.header_or_data.buf,
+			       msg->data.header_or_data.len);
+		break;
+
+	case FETCH_DATA:
+		/* Whatever a server puts in an OPTIONS body is not ours. */
+		break;
+
+	case FETCH_FINISHED:
+	case FETCH_NOTMODIFIED: {
+		long code = (priv->fetch != NULL) ?
+				fetch_http_code(priv->fetch) : 0;
+		nsurl *referer = xhr_document_url(priv);
+		char *origin = xhr_origin_of(referer);
+		struct xhr_pf_grant grant = { NULL, NULL, false };
+		long max_age = 0;
+		const char *why;
+
+		priv->fetch = NULL;	/* fetch.c frees it after this */
+		priv->pend_events = 0;
+
+		why = (origin != NULL) ?
+			xhr_preflight_verdict(priv, code, origin, &grant,
+					      &max_age) :
+			"document gone";
+
+		/* The answer belongs to the preflight, not to the response
+		 * the page is going to read. */
+		free(priv->resp_headers);
+		priv->resp_headers = NULL;
+		priv->resp_headers_len = 0;
+		free(priv->status_text);
+		priv->status_text = NULL;
+
+		if (why != NULL) {
+			NSLOG(netsurf, WARNING,
+			      "XHRCORS preflight REJECTED %ld %s: %s",
+			      code, nsurl_access(priv->url), why);
+			free(grant.methods);
+			free(grant.hdrs);
+			free(origin);
+			priv->cur_req = NULL;
+			xhr_retire_req(priv, req);
+			xhr_fail(priv, "error");
+			break;
+		}
+
+		NSLOG(netsurf, WARNING,
+		      "XHRCORS preflight OK %ld %s max-age=%ld",
+		      code, nsurl_access(priv->url), max_age);
+		xhr_pf_cache_add(origin, nsurl_access(priv->url), &grant,
+				 max_age);
+		free(grant.methods);
+		free(grant.hdrs);
+		free(origin);
+
+		/* The node carries over: same request, now for real. */
+		req->preflight = false;
+		if (!xhr_start_fetch(priv)) {
+			xhr_fail(priv, "error");
+		}
+		break;
+	}
+
+	case FETCH_REDIRECT:
+		NSLOG(netsurf, WARNING,
+		      "XHRCORS preflight REJECTED %s: redirected",
+		      nsurl_access(priv->url));
+		priv->fetch = NULL;
+		priv->pend_events = 0;
+		priv->cur_req = NULL;
+		xhr_retire_req(priv, req);
+		xhr_fail(priv, "error");
+		break;
+
+	case FETCH_TIMEDOUT:
+		priv->fetch = NULL;
+		priv->cur_req = NULL;
+		xhr_retire_req(priv, req);
+		xhr_fail(priv, "timeout");
+		break;
+
+	case FETCH_ERROR:
+	case FETCH_AUTH:
+	case FETCH_CERT_ERR:
+	case FETCH_SSL_ERR:
+		NSLOG(netsurf, WARNING, "XHRCORS preflight FAILED %s: %s",
+		      nsurl_access(priv->url),
+		      (msg->type == FETCH_ERROR && msg->data.error != NULL) ?
+				msg->data.error : "fetch error");
+		priv->fetch = NULL;
+		priv->cur_req = NULL;
+		xhr_retire_req(priv, req);
+		xhr_fail(priv, "error");
+		break;
+
+	default:
+		break;
+	}
+}
+
+/* Drop the request body once the request can no longer need it.  A finished
+ * (or failed) request never resends, but the object lives on until the page
+ * lets go of it -- and a Blob body arrives here as a decoded in-memory part,
+ * so every completed 25 MB upload (speedtest.net) parked its blob on the XHR
+ * until GC; a few runs of the test starved the process.  The one path that
+ * DOES resend -- a redirect re-issuing the fetch -- never comes through
+ * here. */
+static void xhr_drop_req_body(xml_http_request_private_t *priv)
+{
+	free(priv->req_body);
+	priv->req_body = NULL;
+	fetch_multipart_data_destroy(priv->req_multipart);
+	priv->req_multipart = NULL;
+}
+
+/* The response body, likewise. Until 2026-09-02 resp_buf lived until the
+ * finalizer, i.e. until the XHR object was collected -- and QuickJS feels no
+ * pressure from a malloc'd 16 MB it cannot see. speedtest.net's download
+ * stage abort()s four XHRs with 8-16 MB of body each and never touches them
+ * again: 128 MB per stage stayed pinned, and the third run of the test in
+ * one process died at mem=931 MB (page fault in memcpy with 18 MB free).
+ * The spec resets the response on abort() and open(); free it there. */
+static void xhr_drop_resp_body(xml_http_request_private_t *priv)
+{
+	free(priv->resp_buf);
+	priv->resp_buf = NULL;
+	priv->resp_len = 0;
+	priv->resp_alloc = 0;
+}
+
+static void xhr_fail(xml_http_request_private_t *priv, const char *type)
+{
+	xhr_drop_req_body(priv);
+	xhr_stop_fetch(priv);
+	xhr_upload_end(priv, type);
+	priv->ready_state = XHR_DONE;
+	xhr_dispatch(priv, "readystatechange");
+	xhr_dispatch(priv, type);
+	xhr_dispatch(priv, "loadend");
+	/* priv may be gone after this */
+	xhr_release(priv);
+}
+
+static void xhr_timeout_cb(void *p)
+{
+	xml_http_request_private_t *priv = (xml_http_request_private_t *)p;
+	JSContext *ctx;
+
+	if (priv->fetch == NULL) {
+		return;
+	}
+	ctx = priv->ctx;
+	if (ctx != NULL) {
+		nsq_enter(ctx);
+	}
+	priv->timed_out = true;
+	xhr_fail(priv, "timeout");
+	if (ctx != NULL) {
+		nsq_leave(ctx);
+	}
+}
+
+static void xhr_fetch_cb_inner(const fetch_msg *msg, void *p);
+
+/* A fetch completing is an OUTERMOST entry into script, exactly like a timer
+ * or an event: the handlers it runs may queue microtasks, and under QuickJS
+ * nothing runs those until a thread reference is dropped. Without the
+ * enter/leave pair here, `fetch(...).then(...)` resolved its promise and the
+ * continuation simply never ran -- no error, no DOM change. Gitea's repo file
+ * tree (loadChildren) is that shape, which is why the left-hand folder list
+ * stayed empty on git.kolibrios.org even once the response had arrived. */
+static void xhr_fetch_cb(const fetch_msg *msg, void *p)
+{
+	struct xhr_req *req = (struct xhr_req *)p;
+	JSContext *ctx = NULL;
+
+	if (!req->cancelled && req->xhr != NULL) {
+		ctx = req->xhr->ctx;
+	}
+	/* The reference taken here keeps the thread -- and so the context --
+	 * alive across the drain even if the handler abandons the document. */
+	if (ctx != NULL) {
+		nsq_enter(ctx);
+	}
+	xhr_fetch_cb_inner(msg, p);
+	if (ctx != NULL) {
+		nsq_leave(ctx);
+	}
+}
+
+static void xhr_fetch_cb_inner(const fetch_msg *msg, void *p)
+{
+	struct xhr_req *req = (struct xhr_req *)p;
+	xml_http_request_private_t *priv;
+
+	if (req->cancelled) {
+		/* The request this fetch belonged to was abandoned; the only
+		 * job left is to reap the node once the fetch stops talking. */
+		if (msg->type >= FETCH_MIN_FINISHED_MSG && !req->retired) {
+			/* Orphaned by xhr_stop_fetch(): no object owns it,
+			 * so this is the one place a node is freed outright.
+			 * A RETIRED node belongs to the object instead. */
+			xhr_req_free(req);
+		}
+		return;
+	}
+	priv = req->xhr;
+
+	if (req->preflight) {
+		xhr_preflight_msg(msg, req);
+		return;
+	}
+
+	switch (msg->type) {
+	case FETCH_HEADER:
+		xhr_add_header(priv, msg->data.header_or_data.buf,
+			       msg->data.header_or_data.len);
+		break;
+
+	case FETCH_DATA:
+		if (priv->ready_state < XHR_HEADERS_RECEIVED) {
+			if (priv->fetch != NULL) {
+				priv->status = fetch_http_code(priv->fetch);
+			}
+			xhr_set_ready_state(priv, XHR_HEADERS_RECEIVED);
+		}
+		if (!xhr_append(&priv->resp_buf, &priv->resp_len,
+				&priv->resp_alloc,
+				msg->data.header_or_data.buf,
+				msg->data.header_or_data.len)) {
+			xhr_fail(priv, "error");
+			break;
+		}
+		/* LOADING is announced AFTER the chunk lands, and again for
+		 * every later chunk: a streaming reader (google maps' tile
+		 * stream keeps a parse offset into responseText and consumes
+		 * each readyState 3) must see the new bytes when it is told
+		 * there are some, and must be told at all -- before, only the
+		 * first chunk produced an event, with an empty body.
+		 *
+		 * The announcement itself is deferred (xhr_deliver_cb): the
+		 * state flips here so a reader polling readyState is never
+		 * behind the bytes, but the script runs from the scheduler,
+		 * not from inside the fetcher poll. */
+		priv->ready_state = XHR_LOADING;
+		xhr_deliver_arm(priv, XHR_PEND_LOADING);
+		break;
+
+	case FETCH_FINISHED:
+	case FETCH_NOTMODIFIED: {
+		/* A LOADING beat armed by FETCH_DATA but not yet delivered is
+		 * about to be thrown away by xhr_stop_fetch below (it clears
+		 * pend_events). Remember it so the DONE arm can carry the bit
+		 * and deliver_cb still fires the readyState 3 event: a small
+		 * response whose data and finish land in one poll (xhrbin.html)
+		 * otherwise skips LOADING entirely and reports states 2,4. */
+		bool loading_owed = priv->deliver_armed &&
+			(priv->pend_events & XHR_PEND_LOADING) != 0 &&
+			priv->ready_state == XHR_LOADING;
+
+		if (priv->fetch != NULL) {
+			priv->status = fetch_http_code(priv->fetch);
+		}
+		/* A body-less response never produced FETCH_DATA, so the
+		 * intermediate states have to be walked here too -- but only
+		 * then. Walking them unconditionally re-announced readyState
+		 * 2 after 3 on every response with a body, which no reader
+		 * expects (a streaming one resets on it). */
+		if (priv->ready_state < XHR_LOADING) {
+			xhr_set_ready_state(priv, XHR_HEADERS_RECEIVED);
+			xhr_set_ready_state(priv, XHR_LOADING);
+		}
+
+		priv->fetch = NULL;	/* fetch.c frees it after this */
+		/* Retire the node before dispatching: an onload handler is
+		 * entitled to open()+send() again, which allocates a new one. */
+		priv->cur_req = NULL;
+		xhr_retire_req(priv, req);
+		xhr_stop_fetch(priv);
+
+		/* Diagnostic: an API that answers 4xx normally says why in the
+		 * body, and that sentence is the shortest route to the cause.
+		 * Only for errors, so ordinary traffic does not fill the log. */
+		if (priv->status >= 400) {
+			char preview[201];
+			size_t shown = (priv->resp_len > sizeof(preview) - 1) ?
+					sizeof(preview) - 1 : priv->resp_len;
+			size_t i;
+
+			for (i = 0; i < shown; i++) {
+				unsigned char c =
+					(unsigned char)priv->resp_buf[i];
+
+				preview[i] = (c >= 0x20 && c < 0x7f) ?
+						(char)c : '.';
+			}
+			preview[shown] = '\0';
+			NSLOG(netsurf, WARNING, "XHRRESP %ld len=%lu [%s]",
+			      priv->status, (unsigned long)priv->resp_len,
+			      preview);
+		}
+
+		/* HUNTING (rozetka, "Response validation error"): the page's
+		 * own interceptor rejects EVERY API response and hands null
+		 * downstream, which is where `a.map` throws. The bodies
+		 * arrive intact on the wire, so what it dislikes has to be in
+		 * what this hands to JS -- length, status, content-type, or
+		 * the first bytes. Say all four, at the moment the load event
+		 * is about to fire. Budgeted. */
+		{
+			static int budget = 25;
+
+			if (budget > 0) {
+				char b[420];
+				char preview[81];
+				const char *ct;
+				size_t ct_len = 0;
+				size_t shown, i;
+
+				budget--;
+				shown = (priv->resp_len > sizeof(preview) - 1) ?
+					sizeof(preview) - 1 : priv->resp_len;
+				for (i = 0; i < shown; i++) {
+					unsigned char c = (unsigned char)
+						priv->resp_buf[i];
+
+					preview[i] = (c >= 0x20 && c < 0x7f) ?
+							(char)c : '.';
+				}
+				preview[shown] = '\0';
+
+				ct = xhr_find_header(priv, "content-type",
+						     &ct_len);
+				snprintf(b, sizeof(b),
+					 "XHRDONE %ld len=%lu rt=%s ct=%.*s [%s]\n",
+					 priv->status,
+					 (unsigned long)priv->resp_len,
+					 priv->response_type ?
+						priv->response_type : "(text)",
+					 (int)ct_len, ct != NULL ? ct : "-",
+					 preview);
+				nsk_log(b);
+			}
+		}
+
+		/* SABR diagnostics: see xhr_sabr_rn(). */
+		xhr_sabr_log_response(priv);
+
+		/* HUNTING (chatgpt, answer cut off mid-sentence): the whole
+		 * conversation/updates body arrives in one piece, yet the DOM
+		 * ends at "neither". Write the body out once so it shows whether
+		 * the tail was in it and in what framing. */
+		{
+			extern const char *nsk_logs_dir_path(void);
+			static int dumps = 3;
+			const char *u = priv->url != NULL ?
+					nsurl_access(priv->url) : NULL;
+
+			if (dumps > 0 && u != NULL &&
+			    strstr(u, "/conversation/updates") != NULL) {
+				char path[300];
+				char b[360];
+				FILE *f;
+
+				snprintf(path, sizeof(path), "%sxhrbody%d.txt",
+					 nsk_logs_dir_path(), 4 - dumps);
+				dumps--;
+				f = fopen(path, "wb");
+				if (f != NULL) {
+					fprintf(f, "URL %s\nSTATUS %ld LEN %lu\n\n",
+						u, priv->status,
+						(unsigned long)priv->resp_len);
+					if (priv->resp_len > 0) {
+						fwrite(priv->resp_buf, 1,
+						       priv->resp_len, f);
+					}
+					fclose(f);
+				}
+				snprintf(b, sizeof(b), "XHRBODYDUMP %s len=%lu ok=%d\n",
+					 path, (unsigned long)priv->resp_len,
+					 f != NULL);
+				nsk_log(b);
+			}
+		}
+
+		xhr_drop_req_body(priv);
+		priv->ready_state = XHR_DONE;
+		/* Deferred: the DONE walk is the page's heaviest handler (a
+		 * data pipeline hangs off onload), and it must not run with
+		 * https_in_poll held. xhr_release moves with it -- the map
+		 * reference is what keeps the object alive until then. */
+		xhr_deliver_arm(priv, XHR_PEND_DONE |
+				(loading_owed ? XHR_PEND_LOADING : 0));
+		break;
+	}
+
+	case FETCH_REDIRECT: {
+		/* fetch.c does not follow redirects; re-issue by hand. The
+		 * response so far belongs to the hop we are leaving, so it is
+		 * discarded rather than concatenated.
+		 *
+		 * The status code must come off the fetch here and now:
+		 * priv->status is only assigned on FETCH_DATA/FINISHED,
+		 * neither of which a redirect produces, so consulting it
+		 * would test 0 and never convert the method. */
+		long code = (priv->fetch != NULL) ?
+				fetch_http_code(priv->fetch) : 0;
+
+		priv->fetch = NULL;
+		/* Any queued beat announced the hop being abandoned. */
+		priv->pend_events = 0;
+		if (++priv->redirects > XHR_MAX_REDIRECTS ||
+		    msg->data.redirect == NULL) {
+			xhr_fail(priv, "error");
+			break;
+		}
+		{
+			nsurl *next = NULL;
+
+			if (nsurl_join(priv->url, msg->data.redirect,
+				       &next) != NSERROR_OK) {
+				xhr_fail(priv, "error");
+				break;
+			}
+			nsurl_unref(priv->url);
+			priv->url = next;
+
+			free(priv->resp_headers);
+			priv->resp_headers = NULL;
+			priv->resp_headers_len = 0;
+			priv->resp_len = 0;
+
+			/* 303 and the legacy 301/302 turn a POST into a GET. */
+			if (code == 301 || code == 302 || code == 303) {
+				priv->post = false;
+			}
+			/* The node carries over: this is the same request,
+			 * next hop. A redirect is >= FETCH_MIN_FINISHED_MSG,
+			 * so the old fetch owes no further delivery. */
+			if (!xhr_dispatch_request(priv)) {
+				xhr_fail(priv, "error");
+			}
+		}
+		break;
+	}
+
+	case FETCH_TIMEDOUT:
+		priv->fetch = NULL;
+		priv->cur_req = NULL;
+		xhr_retire_req(priv, req);
+		xhr_fail(priv, "timeout");
+		break;
+
+	case FETCH_ERROR:
+	case FETCH_AUTH:
+	case FETCH_CERT_ERR:
+	case FETCH_SSL_ERR:
+		priv->fetch = NULL;
+		priv->cur_req = NULL;
+		xhr_retire_req(priv, req);
+		xhr_fail(priv, "error");
+		break;
+
+	case FETCH_PROGRESS:
+	case FETCH_CERTS:
+	default:
+		break;
+	}
+}
+
+/* Case-insensitive lookup in the accumulated CRLF-separated header block. */
+/* The charset parameter of a MIME type, lower-cased into `out`; false when
+ * there is none. Good enough for `text/plain; charset=x-user-defined` and
+ * the quoted form, which is all a Content-Type carries. */
+static bool xhr_mime_charset(const char *mime, size_t mime_len,
+			     char *out, size_t out_len)
+{
+	const char *p = mime, *end = mime + mime_len;
+	size_t n = 0;
+
+	while (p < end) {
+		const char *semi = memchr(p, ';', end - p);
+		const char *param_end = (semi == NULL) ? end : semi;
+		const char *q = p;
+
+		while (q < param_end && (*q == ' ' || *q == '\t')) q++;
+		if (param_end - q > 8 && strncasecmp(q, "charset=", 8) == 0) {
+			q += 8;
+			if (q < param_end && *q == '"') q++;
+			while (q < param_end && *q != '"' && *q != ' ' &&
+			       *q != '\t' && n + 1 < out_len) {
+				out[n++] = (char)tolower((unsigned char)*q);
+				q++;
+			}
+			out[n] = '\0';
+			return n > 0;
+		}
+		if (semi == NULL) break;
+		p = semi + 1;
+	}
+	return false;
+}
+
+/* Push the response body as the string responseText is defined to be.
+ *
+ * The body is bytes; the string is made by decoding them in the charset
+ * named by overrideMimeType() or, failing that, the response's
+ * Content-Type, with UTF-8 as the default. Until now every body went
+ * straight into a UTF-8 JS string, which silently turned every byte >= 0x80
+ * of a binary body into U+FFFD. The classic binary-over-XHR trick --
+ * `charset=x-user-defined`, read back with charCodeAt(i) & 255 -- is what
+ * Google Maps' vector tiles use: its tile stream arrives as
+ * application/vnd.google.octet-stream-compressible; charset=x-user-defined
+ * and is parsed out of responseText. Every byte over 0x7f came back as
+ * 0xFD, the tile protobufs decoded to garbage, and every vector tile was
+ * rejected with TileError -- which is why the map painted itself out when
+ * it switched from raster tiles to vector ones. x-user-defined maps byte b
+ * >= 0x80 to U+F700+b, which is exactly what `& 255` undoes. Other named
+ * charsets go through iconv; anything that fails falls back to UTF-8. */
+static const char *xhr_find_header(xml_http_request_private_t *priv,
+				   const char *name, size_t *value_len)
+{
+	const char *p = priv->resp_headers;
+	size_t name_len = strlen(name);
+
+	while (p != NULL && *p != '\0') {
+		const char *eol = strstr(p, "\r\n");
+		size_t line_len = (eol == NULL) ? strlen(p) : (size_t)(eol - p);
+
+		if (line_len > name_len && p[name_len] == ':' &&
+		    strncasecmp(p, name, name_len) == 0) {
+			const char *v = p + name_len + 1;
+
+			while (*v == ' ' || *v == '\t') {
+				v++;
+			}
+			*value_len = line_len - (v - p);
+			return v;
+		}
+		if (eol == NULL) {
+			break;
+		}
+		p = eol + 2;
+	}
+	return NULL;
+}
+
+/* The body as text. x-user-defined and named charsets as above; everything
+ * else, and anything that fails to convert, as UTF-8. */
+static JSValue xhr_text(JSContext *ctx, xml_http_request_private_t *priv)
+{
+	char charset[40];
+	bool have = false;
+
+	if (priv->resp_buf == NULL || priv->resp_len == 0) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+
+	if (priv->override_mime != NULL) {
+		have = xhr_mime_charset(priv->override_mime,
+					strlen(priv->override_mime),
+					charset, sizeof(charset));
+	}
+	if (!have) {
+		size_t ct_len = 0;
+		const char *ct = xhr_find_header(priv, "content-type", &ct_len);
+
+		if (ct != NULL) {
+			have = xhr_mime_charset(ct, ct_len, charset,
+						sizeof(charset));
+		}
+	}
+
+	if (have && strcmp(charset, "x-user-defined") == 0) {
+		/* Each byte becomes one UTF-16 unit: b < 0x80 as itself, else
+		 * U+F700+b, three bytes of UTF-8 apiece. */
+		size_t i, n = 0;
+		uint8_t *out = malloc(priv->resp_len * 3 + 1);
+		JSValue r;
+
+		if (out == NULL) {
+			return JS_ThrowOutOfMemory(ctx);
+		}
+		for (i = 0; i < priv->resp_len; i++) {
+			unsigned b = priv->resp_buf[i];
+
+			if (b < 0x80) {
+				out[n++] = (uint8_t)b;
+			} else {
+				unsigned cp = 0xF700 + b;
+
+				out[n++] = (uint8_t)(0xE0 | (cp >> 12));
+				out[n++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+				out[n++] = (uint8_t)(0x80 | (cp & 0x3F));
+			}
+		}
+		r = JS_NewStringLen(ctx, (const char *)out, n);
+		free(out);
+		return r;
+	}
+
+	if (have && strcmp(charset, "utf-8") != 0 &&
+	    strcmp(charset, "utf8") != 0) {
+		char *conv = NULL;
+		size_t conv_len = 0;
+
+		if (utf8_from_enc((const char *)priv->resp_buf, charset,
+				  priv->resp_len, &conv, &conv_len) == NSERROR_OK &&
+		    conv != NULL) {
+			JSValue r = JS_NewStringLen(ctx, conv, conv_len);
+
+			free(conv);
+			return r;
+		}
+	}
+
+	return JS_NewStringLen(ctx, (const char *)priv->resp_buf,
+			       priv->resp_len);
+}
+
+/* responseType "json": the body as UTF-8 (a BOM dropped), parsed; null when
+ * it is not JSON, as the spec has it, and no exception left behind. The
+ * buffer is NUL-terminated by xhr_append(), which JS_ParseJSON needs. */
+static JSValue xhr_json(JSContext *ctx, xml_http_request_private_t *priv)
+{
+	const char *s = (const char *)priv->resp_buf;
+	size_t len = priv->resp_len;
+	JSValue r;
+
+	if (s == NULL) {
+		return JS_NULL;
+	}
+	if (len >= 3 && memcmp(s, "\xEF\xBB\xBF", 3) == 0) {
+		s += 3;
+		len -= 3;
+	}
+	r = JS_ParseJSON(ctx, s, len, "<xhr response>");
+	if (JS_IsException(r)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_NULL;
+	}
+	return r;
+}
+
+/* responseType "blob": the bytes in the page's Blob, typed with the
+ * response's MIME type (parameters stripped).
+ *
+ * Null here is not the harmless "unsupported" it looks like: the caller has
+ * no other way to ask for the bytes, because responseText on a blob request
+ * is an error. docs.google.com fetches an image placed IN A CELL with
+ * `responseType = "blob"` and draws it from that Blob.
+ *
+ * The global Blob is the polyfill's, and every consumer of a blob in this
+ * port reads its contents, so it is built through that constructor; the
+ * part is a Uint8Array, which is what its ArrayBuffer.isView() test takes. */
+static JSValue xhr_blob(JSContext *ctx, xml_http_request_private_t *priv)
+{
+	JSValue global, ctor, args[2], r;
+	size_t ct_len = 0, n = 0;
+	const char *ct = xhr_find_header(priv, "content-type", &ct_len);
+	char mime[80];
+
+	global = JS_GetGlobalObject(ctx);
+	ctor = JS_GetPropertyStr(ctx, global, "Blob");
+	JS_FreeValue(ctx, global);
+	if (!JS_IsConstructor(ctx, ctor)) {
+		JS_FreeValue(ctx, ctor);
+		return JS_NULL;
+	}
+
+	if (ct != NULL) {
+		while (n < ct_len && n < sizeof(mime) - 1 && ct[n] != ';') {
+			n++;
+		}
+		while (n > 0 && (ct[n - 1] == ' ' || ct[n - 1] == '\t')) {
+			n--;
+		}
+		memcpy(mime, ct, n);
+	}
+	mime[n] = '\0';
+
+	args[0] = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, args[0], 0,
+		JS_NewUint8ArrayCopy(ctx, priv->resp_buf != NULL ?
+				     priv->resp_buf : (const uint8_t *)"",
+				     priv->resp_len));
+	args[1] = JS_NewObject(ctx);
+	JS_SetPropertyStr(ctx, args[1], "type", JS_NewString(ctx, mime));
+	r = JS_CallConstructor(ctx, ctor, 2, (JSValueConst *)args);
+	JS_FreeValue(ctx, args[0]);
+	JS_FreeValue(ctx, args[1]);
+	JS_FreeValue(ctx, ctor);
+	return r;
+}
+
+/* An HTTP token (RFC 9110 tchar): what a method and a header name are. */
+static bool xhr_is_token(const char *s, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+
+		if (!(isalnum(c) || strchr("!#$%&'*+-.^_`|~", c) != NULL) ||
+		    c == '\0') {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* The request headers a script may not set (Fetch, "forbidden request-
+ * header"): the browser writes these itself. */
+static bool xhr_forbidden_header(const char *name, size_t len)
+{
+	static const char *const names[] = {
+		"accept-charset", "accept-encoding",
+		"access-control-request-headers",
+		"access-control-request-method", "connection",
+		"content-length", "cookie", "cookie2", "date", "dnt",
+		"expect", "host", "keep-alive", "origin", "referer",
+		"set-cookie", "te", "trailer", "transfer-encoding",
+		"upgrade", "via", NULL
+	};
+	size_t i;
+
+	if ((len >= 6 && strncasecmp(name, "proxy-", 6) == 0) ||
+	    (len >= 4 && strncasecmp(name, "sec-", 4) == 0)) {
+		return true;
+	}
+	for (i = 0; names[i] != NULL; i++) {
+		if (strlen(names[i]) == len &&
+		    strncasecmp(names[i], name, len) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* One response header line, split: name and value (value trimmed). */
+static bool xhr_resp_line(const char *p, size_t line_len,
+			  const char **name, size_t *name_len,
+			  const char **value, size_t *value_len)
+{
+	const char *colon = memchr(p, ':', line_len);
+	const char *v, *end = p + line_len;
+
+	if (colon == NULL || colon == p) {
+		return false;
+	}
+	*name = p;
+	*name_len = colon - p;
+	v = colon + 1;
+	while (v < end && (*v == ' ' || *v == '\t')) {
+		v++;
+	}
+	while (end > v && (end[-1] == ' ' || end[-1] == '\t')) {
+		end--;
+	}
+	*value = v;
+	*value_len = end - v;
+	return true;
+}
+
+/* Every value of the named response header, joined with ", "; NULL when
+ * there is none. malloc()ed. */
+static char *xhr_header_combined(xml_http_request_private_t *priv,
+				 const char *want, size_t want_len)
+{
+	const char *p = priv->resp_headers;
+	char *out = NULL;
+	size_t out_len = 0;
+
+	while (p != NULL && *p != '\0') {
+		const char *eol = strstr(p, "\r\n");
+		size_t line_len = (eol == NULL) ? strlen(p) : (size_t)(eol - p);
+		const char *name, *value;
+		size_t name_len, value_len;
+
+		if (xhr_resp_line(p, line_len, &name, &name_len, &value,
+				  &value_len) &&
+		    name_len == want_len &&
+		    strncasecmp(name, want, want_len) == 0) {
+			char *grown = realloc(out, out_len + 2 + value_len + 1);
+
+			if (grown == NULL) {
+				break;
+			}
+			out = grown;
+			if (out_len > 0) {
+				memcpy(out + out_len, ", ", 2);
+				out_len += 2;
+			}
+			memcpy(out + out_len, value, value_len);
+			out_len += value_len;
+			out[out_len] = '\0';
+		}
+		if (eol == NULL) {
+			break;
+		}
+		p = eol + 2;
+	}
+	return out;
+}
+
+static int xhr_cmp_names(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* getAllResponseHeaders(): lower-cased names, sorted, repeats combined,
+ * each "name: value\r\n". malloc()ed; NULL for none. */
+static char *xhr_headers_all(xml_http_request_private_t *priv)
+{
+	const char *p = priv->resp_headers;
+	char **names = NULL;
+	size_t n = 0, i, total = 0;
+	char *out, *o;
+
+	/* the distinct names, lower-cased */
+	while (p != NULL && *p != '\0') {
+		const char *eol = strstr(p, "\r\n");
+		size_t line_len = (eol == NULL) ? strlen(p) : (size_t)(eol - p);
+		const char *name, *value;
+		size_t name_len, value_len, k;
+
+		if (xhr_resp_line(p, line_len, &name, &name_len, &value,
+				  &value_len)) {
+			char *lc = strndup(name, name_len);
+			bool seen = false;
+
+			if (lc == NULL) {
+				break;
+			}
+			for (k = 0; k < name_len; k++) {
+				lc[k] = (char)tolower((unsigned char)lc[k]);
+			}
+			for (k = 0; k < n; k++) {
+				if (strcmp(names[k], lc) == 0) {
+					seen = true;
+					break;
+				}
+			}
+			if (seen) {
+				free(lc);
+			} else {
+				char **grown = realloc(names,
+						       (n + 1) * sizeof(*names));
+
+				if (grown == NULL) {
+					free(lc);
+					break;
+				}
+				names = grown;
+				names[n++] = lc;
+			}
+		}
+		if (eol == NULL) {
+			break;
+		}
+		p = eol + 2;
+	}
+	if (n == 0) {
+		free(names);
+		return NULL;
+	}
+	qsort(names, n, sizeof(*names), xhr_cmp_names);
+
+	/* every value fits in the raw block, so it bounds the output */
+	total = priv->resp_headers_len + n * 4 + 1;
+	out = malloc(total);
+	o = out;
+	for (i = 0; i < n; i++) {
+		char *v = (out != NULL) ?
+			xhr_header_combined(priv, names[i], strlen(names[i])) :
+			NULL;
+
+		if (v != NULL) {
+			size_t need = strlen(names[i]) + 2 + strlen(v) + 2;
+
+			if ((size_t)(o - out) + need < total) {
+				o += sprintf(o, "%s: %s\r\n", names[i], v);
+			}
+			free(v);
+		}
+		free(names[i]);
+	}
+	free(names);
+	if (out != NULL) {
+		*o = '\0';
+	}
+	return out;
+}
+	%};
+};
+
+init XMLHttpRequest()
+%{
+	priv->ctx = ctx;
+	priv->self = JS_VALUE_GET_PTR(obj);
+	priv->ready_state = XHR_UNSENT;
+	priv->response_type = strdup("");
+
+	/* If the page's thread dies while this XHR is pinned (in-flight
+	 * fetch), its finaliser -- and the timer/fetch cancellation in it --
+	 * would never run. The registry runs the cancellation at thread
+	 * teardown instead. */
+	nsq_register_cleanup(ctx, xhr_thread_cleanup, priv);
+%}
+
+/* new XMLHttpRequest(): everything is in init. */
+constructor XMLHttpRequest()
+%{
+%}
+
+fini XMLHttpRequest()
+%{
+	/* ctx is cleared by the cleanup when the thread went first; while it
+	 * is set the thread, and its registry, are still there. */
+	if (priv->ctx != NULL) {
+		nsq_unregister_cleanup(rt, xhr_thread_cleanup, priv);
+	}
+	/* A pinned object is not collected, so reaching here means nothing
+	 * is in flight -- but be defensive: a dangling fetcher pointer would
+	 * be a use-after-free. */
+	xhr_stop_fetch(priv);
+
+	/* Nothing of this object's can deliver any more, so the parked nodes
+	 * are ours to release. */
+	while (priv->retired_reqs != NULL) {
+		struct xhr_req *dead = priv->retired_reqs;
+
+		priv->retired_reqs = dead->next_retired;
+		xhr_req_free(dead);
+	}
+
+	xhr_hdrlist_free(priv->req_headers);
+	free(priv->req_method);
+	free(priv->req_body);
+	fetch_multipart_data_destroy(priv->req_multipart);
+	free(priv->resp_buf);
+	free(priv->resp_headers);
+	free(priv->status_text);
+	free(priv->response_type);
+	free(priv->override_mime);
+	if (priv->url != NULL) {
+		nsurl_unref(priv->url);
+	}
+	if (priv->resp_url != NULL) {
+		nsurl_unref(priv->resp_url);
+	}
+%}
+
+/* XMLHttpRequestEventTarget's handler attributes. The interface is the
+ * common ancestor of the request and its upload object, and these are
+ * EventTarget handlers like any other: one place in the listener list. */
+getter XMLHttpRequestEventTarget::onloadstart()
+%{
+	return nsq_event_handler_get(ctx, priv, nsk_xhr_event_type("loadstart"));
+%}
+setter XMLHttpRequestEventTarget::onloadstart()
+%{
+	return nsq_event_handler_set(ctx, priv, nsk_xhr_event_type("loadstart"), val);
+%}
+getter XMLHttpRequestEventTarget::onprogress()
+%{
+	return nsq_event_handler_get(ctx, priv, nsk_xhr_event_type("progress"));
+%}
+setter XMLHttpRequestEventTarget::onprogress()
+%{
+	return nsq_event_handler_set(ctx, priv, nsk_xhr_event_type("progress"), val);
+%}
+getter XMLHttpRequestEventTarget::onabort()
+%{
+	return nsq_event_handler_get(ctx, priv, nsk_xhr_event_type("abort"));
+%}
+setter XMLHttpRequestEventTarget::onabort()
+%{
+	return nsq_event_handler_set(ctx, priv, nsk_xhr_event_type("abort"), val);
+%}
+getter XMLHttpRequestEventTarget::onerror()
+%{
+	return nsq_event_handler_get(ctx, priv, nsk_xhr_event_type("error"));
+%}
+setter XMLHttpRequestEventTarget::onerror()
+%{
+	return nsq_event_handler_set(ctx, priv, nsk_xhr_event_type("error"), val);
+%}
+getter XMLHttpRequestEventTarget::onload()
+%{
+	return nsq_event_handler_get(ctx, priv, nsk_xhr_event_type("load"));
+%}
+setter XMLHttpRequestEventTarget::onload()
+%{
+	return nsq_event_handler_set(ctx, priv, nsk_xhr_event_type("load"), val);
+%}
+getter XMLHttpRequestEventTarget::ontimeout()
+%{
+	return nsq_event_handler_get(ctx, priv, nsk_xhr_event_type("timeout"));
+%}
+setter XMLHttpRequestEventTarget::ontimeout()
+%{
+	return nsq_event_handler_set(ctx, priv, nsk_xhr_event_type("timeout"), val);
+%}
+getter XMLHttpRequestEventTarget::onloadend()
+%{
+	return nsq_event_handler_get(ctx, priv, nsk_xhr_event_type("loadend"));
+%}
+setter XMLHttpRequestEventTarget::onloadend()
+%{
+	return nsq_event_handler_set(ctx, priv, nsk_xhr_event_type("loadend"), val);
+%}
+
+getter XMLHttpRequest::onreadystatechange()
+%{
+	return nsq_event_handler_get(ctx, priv,
+			nsk_xhr_event_type("readystatechange"));
+%}
+setter XMLHttpRequest::onreadystatechange()
+%{
+	return nsq_event_handler_set(ctx, priv,
+			nsk_xhr_event_type("readystatechange"), val);
+%}
+
+/* open(method, url[, async[, user[, password]]]) -- XHR 3.5.1. */
+method XMLHttpRequest::open()
+%{
+	NSQ_CSTR(method_c) = nsq_cstr(ctx, argv[0]);
+	NSQ_CSTR(url_c) = nsq_cstr(ctx, argv[1]);
+	const char *method = method_c.s;
+	const char *url_s = url_c.s;
+	size_t method_len = method_c.len;
+	nsurl *joined = NULL;
+	nsurl *base = NULL;
+	bool sync;
+	size_t i;
+
+	if (method == NULL || url_s == NULL) {
+		return JS_EXCEPTION;
+	}
+	/* The method is a token, and three are forbidden outright. */
+	if (method_len == 0 || !xhr_is_token(method, method_len)) {
+		return nsq_throw_dom_named(ctx, "SyntaxError",
+				"'open' method is not a valid HTTP method");
+	}
+	if (strcasecmp(method, "CONNECT") == 0 ||
+	    strcasecmp(method, "TRACE") == 0 ||
+	    strcasecmp(method, "TRACK") == 0) {
+		return nsq_throw_dom_named(ctx, "SecurityError",
+				"'open' method is forbidden");
+	}
+
+	/* Resolve against the document's BASE url, so relative API paths work
+	 * -- including from an about:blank frame, whose base is its creator's
+	 * (see xhr_window_document_url). */
+	{
+		window_private_t *priv_win = xhr_window_private(ctx);
+
+		if (priv_win != NULL && priv_win->htmlc != NULL) {
+			base = priv_win->htmlc->base_url;
+			if (base == NULL ||
+			    !nsurl_has_component(base, NSURL_HOST)) {
+				nsurl *doc = xhr_window_document_url(priv_win);
+
+				if (doc != NULL &&
+				    nsurl_has_component(doc, NSURL_HOST)) {
+					base = doc;
+				} else if (base == NULL) {
+					base = doc;
+				}
+			}
+		}
+	}
+	if (base != NULL) {
+		if (nsurl_join(base, url_s, &joined) != NSERROR_OK) {
+			joined = NULL;
+		}
+	}
+	if (joined == NULL && nsurl_create(url_s, &joined) != NSERROR_OK) {
+		/* Name the URL, and say whether there was a base to resolve it
+		 * against: a bare "invalid URL" from inside a fetch() some
+		 * framework issued identifies neither the request that died
+		 * nor whether the document context was the thing missing. */
+		NSLOG(netsurf, WARNING, "XHR open: invalid URL '%s' (base %s)",
+		      url_s, (base != NULL) ? nsurl_access(base) : "(none)");
+		return nsq_throw_dom_named(ctx, "SyntaxError",
+				"'open' URL is invalid");
+	}
+
+	/* Only an explicit false is synchronous: open(m, url) and
+	 * open(m, url, undefined) are async. A synchronous request from a
+	 * window may not carry a timeout or a responseType. */
+	sync = argc >= 3 && !JS_IsUndefined(argv[2]) &&
+	       JS_ToBool(ctx, argv[2]) == 0;
+	if (sync && xhr_window_private(ctx) != NULL &&
+	    (priv->timeout_ms != 0 ||
+	     (priv->response_type != NULL && priv->response_type[0] != 0))) {
+		nsurl_unref(joined);
+		return nsq_throw_dom_named(ctx, "InvalidAccessError",
+				"synchronous requests cannot have a timeout "
+				"or a responseType");
+	}
+
+	/* Re-opening an XHR abandons whatever the last one was doing, its
+	 * headers and its response. */
+	xhr_stop_fetch(priv);
+	free(priv->req_body);
+	priv->req_body = NULL;
+	fetch_multipart_data_destroy(priv->req_multipart);
+	priv->req_multipart = NULL;
+	xhr_hdrlist_free(priv->req_headers);
+	priv->req_headers = NULL;
+	xhr_drop_resp_body(priv);
+	free(priv->resp_headers);
+	priv->resp_headers = NULL;
+	priv->resp_headers_len = 0;
+	priv->status = 0;
+	free(priv->status_text);
+	priv->status_text = NULL;
+	priv->redirects = 0;
+	priv->timed_out = false;
+	JS_FreeValue(ctx, priv->response_obj);
+	priv->response_obj = JS_UNDEFINED;
+
+	/* The six standard methods are normalised to upper case; any other
+	 * goes out exactly as given. */
+	free(priv->req_method);
+	priv->req_method = strndup(method, method_len);
+	if (priv->req_method == NULL) {
+		nsurl_unref(joined);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	{
+		static const char *const std[] = { "DELETE", "GET", "HEAD",
+				"OPTIONS", "POST", "PUT", NULL };
+
+		for (i = 0; std[i] != NULL; i++) {
+			if (strcasecmp(priv->req_method, std[i]) == 0) {
+				strcpy(priv->req_method, std[i]);
+				break;
+			}
+		}
+	}
+
+	/* GET and HEAD are the fetcher's GET; everything else carries a body
+	 * the way a POST does, and its own name via X-NSK-Method. See the
+	 * note at the top of the file. */
+	priv->post = !(strcmp(priv->req_method, "GET") == 0 ||
+		       strcmp(priv->req_method, "HEAD") == 0);
+
+	if (priv->url != NULL) {
+		nsurl_unref(priv->url);
+	}
+	priv->url = joined;
+	priv->sync = sync;
+
+	xhr_set_ready_state(priv, XHR_OPENED);
+
+	return JS_UNDEFINED;
+%}
+
+/* setRequestHeader(name, value) -- XHR 3.5.2. A forbidden name is dropped
+ * without a word, as the spec says: the browser owns those. */
+method XMLHttpRequest::setRequestHeader()
+%{
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	NSQ_CSTR(value_c) = nsq_cstr(ctx, argv[1]);
+	const char *value;
+	size_t value_len, i;
+
+	if (name_c.s == NULL || value_c.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (priv->ready_state != XHR_OPENED || priv->cur_req != NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+				"setRequestHeader: the object's state must "
+				"be OPENED");
+	}
+	if (name_c.len == 0 || !xhr_is_token(name_c.s, name_c.len)) {
+		return nsq_throw_dom_named(ctx, "SyntaxError",
+				"setRequestHeader: invalid header name");
+	}
+
+	/* Normalise: no leading or trailing HTTP whitespace. */
+	value = value_c.s;
+	value_len = value_c.len;
+	while (value_len > 0 && strchr(" \t\r\n", value[0]) != NULL) {
+		value++;
+		value_len--;
+	}
+	while (value_len > 0 &&
+	       strchr(" \t\r\n", value[value_len - 1]) != NULL) {
+		value_len--;
+	}
+	for (i = 0; i < value_len; i++) {
+		if (value[i] == '\0' || value[i] == '\r' || value[i] == '\n') {
+			return nsq_throw_dom_named(ctx, "SyntaxError",
+					"setRequestHeader: invalid header "
+					"value");
+		}
+	}
+
+	if (xhr_forbidden_header(name_c.s, name_c.len)) {
+		return JS_UNDEFINED;
+	}
+	if (!xhr_hdrlist_set(&priv->req_headers, name_c.s, name_c.len,
+			     value, value_len)) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	return JS_UNDEFINED;
+%}
+
+method XMLHttpRequest::send()
+%{
+	JSValueConst body = argc > 0 ? argv[0] : JS_UNDEFINED;
+	const uint8_t *bytes;
+	size_t bytes_len = 0;
+
+	if (priv->ready_state != XHR_OPENED || priv->url == NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+				"send: the object's state must be OPENED");
+	}
+	if (priv->cur_req != NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+				"send: the request has already been sent");
+	}
+	/* GET and HEAD carry no body, whatever they were handed. */
+	if (!priv->post) {
+		body = JS_UNDEFINED;
+	}
+
+	fetch_multipart_data_destroy(priv->req_multipart);
+	priv->req_multipart = NULL;
+	free(priv->req_body);
+	priv->req_body = NULL;
+	JS_FreeValue(ctx, priv->response_obj);
+	priv->response_obj = JS_UNDEFINED;
+
+	/* A BufferSource -- ArrayBuffer, typed array or DataView -- goes out
+	 * as its bytes, verbatim: one in-memory part (NSK_MP_RAW_MEM), which
+	 * the encoder writes with no framing and no Content-Type of its own.
+	 * A protobuf posted to /youtubei/v1/player is the case that needs
+	 * every byte, NULs included. */
+	if (JS_IsObject(body) && (JS_IsArrayBuffer(body) ||
+				  JS_GetTypedArrayType(body) >= 0 ||
+				  JS_IsDataView(body))) {
+		/* An empty or detached buffer is an empty body. */
+		bytes = nsq_bytes(ctx, body, &bytes_len);
+		if (bytes == NULL) {
+			bytes_len = 0;
+		}
+		priv->req_multipart = xhr_raw_mem_part(bytes, bytes_len);
+		if (priv->req_multipart == NULL) {
+			return JS_ThrowOutOfMemory(ctx);
+		}
+	} else if (JS_IsObject(body)) {
+		JSValue v;
+		/* A file upload. The parts arrive described rather than
+		 * encoded (see fdNativeParts() in polyfill.js): a body built
+		 * in JS would hold every file in memory as a string. The
+		 * fetcher encodes instead, reading each file from the path
+		 * named here. */
+		v = JS_GetPropertyStr(ctx, body, "__nsMultipart");
+		if (JS_IsException(v)) {
+			return JS_EXCEPTION;
+		}
+		if (JS_IsObject(v)) {
+			priv->req_multipart = xhr_build_multipart(ctx, v);
+		}
+		JS_FreeValue(ctx, v);
+
+		/* The same trick for a file posted as the whole body, with no
+		 * multipart wrapper around it: an image host takes the picked
+		 * file raw, under its own Content-Type (compressor.io does).
+		 * One part carrying only a path, which the encoder recognises
+		 * by its name and writes out with no boundaries at all. */
+		/* Bytes the polyfill wrapped as base64 (_nsBytes): decoded
+		 * into the same single in-memory part. */
+		v = JS_GetPropertyStr(ctx, body, "__nsRawBytes");
+		if (JS_IsException(v)) {
+			return JS_EXCEPTION;
+		}
+		if (priv->req_multipart == NULL && JS_IsString(v)) {
+			NSQ_CSTR(b64) = nsq_cstr(ctx, v);
+			size_t raw_len = 0;
+			uint8_t *raw = (b64.s != NULL) ?
+				xhr_base64_decode(b64.s, b64.len, &raw_len) :
+				NULL;
+
+			if (raw != NULL) {
+				priv->req_multipart =
+					xhr_raw_mem_part(raw, raw_len);
+				free(raw);
+			}
+		}
+		JS_FreeValue(ctx, v);
+
+		/* A byte string: one JS char per byte, 0..255 (a Blob built
+		 * from an ArrayBuffer, or a typed array posted directly --
+		 * see _nsBytes / nsLatin1 in polyfill.js). It comes out as
+		 * UTF-8, so bytes 0x80..0xff arrive as two-byte sequences;
+		 * fold them back. Anything else (a 3-byte sequence, a lone
+		 * continuation) is copied verbatim so a mislabelled text body
+		 * still goes out as its UTF-8. The length is explicit, so NUL
+		 * bytes survive. */
+		v = JS_GetPropertyStr(ctx, body, "__nsRawLatin1");
+		if (JS_IsException(v)) {
+			return JS_EXCEPTION;
+		}
+		if (priv->req_multipart == NULL && JS_IsString(v)) {
+			NSQ_CSTR(l1) = nsq_cstr(ctx, v);
+			size_t u8_len = l1.len;
+			const unsigned char *u8 = (const unsigned char *)l1.s;
+			uint8_t *raw = (u8 != NULL) ? malloc(u8_len + 1) : NULL;
+			struct fetch_multipart_data *part;
+
+			if (raw != NULL) {
+				size_t i = 0, n = 0;
+
+				while (i < u8_len) {
+					unsigned char c = u8[i];
+
+					if ((c == 0xC2 || c == 0xC3) &&
+					    i + 1 < u8_len &&
+					    (u8[i + 1] & 0xC0) == 0x80) {
+						raw[n++] = (uint8_t)
+							(((c & 0x1F) << 6) |
+							 (u8[i + 1] & 0x3F));
+						i += 2;
+					} else {
+						raw[n++] = c;
+						i++;
+					}
+				}
+				part = calloc(1, sizeof(*part));
+				if (part != NULL) {
+					part->name = strdup(NSK_MP_RAW_MEM);
+					part->value = (char *)raw;
+					part->value_len = n;
+					if (part->name == NULL) {
+						free(part->value);
+						free(part);
+					} else {
+						priv->req_multipart = part;
+					}
+				} else {
+					free(raw);
+				}
+			}
+		}
+		JS_FreeValue(ctx, v);
+
+		v = JS_GetPropertyStr(ctx, body, "__nsRawFile");
+		if (JS_IsException(v)) {
+			return JS_EXCEPTION;
+		}
+		if (priv->req_multipart == NULL && JS_IsString(v)) {
+			NSQ_CSTR(path) = nsq_cstr(ctx, v);
+			struct fetch_multipart_data *part = (path.s != NULL) ?
+				calloc(1, sizeof(*part)) : NULL;
+
+			if (part != NULL) {
+				part->file = true;
+				part->name = strdup(NSK_MP_RAW_BODY);
+				part->value = strdup("");
+				part->rawfile = strdup(path.s);
+				if (part->name == NULL || part->value == NULL ||
+				    part->rawfile == NULL) {
+					free(part->name);
+					free(part->value);
+					free(part->rawfile);
+					free(part);
+				} else {
+					priv->req_multipart = part;
+				}
+			}
+		}
+		JS_FreeValue(ctx, v);
+	}
+
+	/* Anything else is a string body (USVString, as UTF-8); null and
+	 * undefined are no body at all. */
+	if (priv->req_multipart == NULL && !nsq_is_nullish(body)) {
+		NSQ_CSTR(text) = nsq_cstr(ctx, body);
+
+		if (text.s == NULL) {
+			return JS_EXCEPTION;
+		}
+		priv->req_body = malloc(text.len + 1);
+		if (priv->req_body == NULL) {
+			return JS_ThrowOutOfMemory(ctx);
+		}
+		memcpy(priv->req_body, text.s, text.len);
+		priv->req_body[text.len] = '\0';
+	}
+
+	/* Diagnostic: what a page actually posts is otherwise invisible. The
+	 * fetch log names the URL and reports the status, so a request that
+	 * comes back 400 tells us the server disliked the body without ever
+	 * showing what the body was -- which is exactly the case that needs
+	 * looking at, and it cost a full round trip on techpowerup.com's bot
+	 * wall (the beacon carries the step its check stalled at).
+	 *
+	 * A prefix only, with non-printables replaced. This lands in NSDBG.TXT
+	 * on disk, so logging a body in full would leave a login form's
+	 * password sitting in a file; 200 bytes is enough to recognise the
+	 * JSON envelope an API or error reporter sends and stops well short of
+	 * a whole form. A full dump was worth one round trip on
+	 * techpowerup.com's bot wall, whose 2.4 KB payload hides its
+	 * interesting fields past the prefix -- but that is a change to make
+	 * deliberately and take straight back out, not to leave here. */
+	if (priv->req_multipart != NULL) {
+		const struct fetch_multipart_data *p;
+
+		for (p = priv->req_multipart; p != NULL; p = p->next) {
+			if (!p->file && p->value_len > 0) {
+				/* Binary: a length, not the bytes. */
+				NSLOG(netsurf, WARNING,
+				      "XHRPART %s name=[%s] bytes=%lu",
+				      nsurl_access(priv->url), p->name,
+				      (unsigned long)p->value_len);
+				xhr_sabr_log_request(priv, p->value,
+						     p->value_len);
+				continue;
+			}
+			NSLOG(netsurf, WARNING,
+			      "XHRPART %s name=[%s] %s=[%s]",
+			      nsurl_access(priv->url), p->name,
+			      p->file ? "file" : "value",
+			      p->file ? p->rawfile : p->value);
+		}
+	}
+
+	if (priv->req_body != NULL) {
+		char preview[201];
+		size_t len = strlen(priv->req_body);
+		size_t shown = (len > sizeof(preview) - 1) ?
+				sizeof(preview) - 1 : len;
+		size_t i;
+
+		for (i = 0; i < shown; i++) {
+			unsigned char c = (unsigned char)priv->req_body[i];
+
+			preview[i] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
+		}
+		preview[shown] = '\0';
+
+		NSLOG(netsurf, WARNING, "XHRBODY %s len=%lu [%s]",
+		      nsurl_access(priv->url), (unsigned long)len, preview);
+		if (strstr(nsurl_access(priv->url), "/api/jnn/") != NULL) {
+			xhr_sabr_log_clock("jnn", NULL, 0);
+		}
+
+		/* A crash reporter's payload, from the part that says what
+		 * broke. The 200-byte preview above never reaches it: an
+		 * error report opens with a couple of hundred bytes of SDK
+		 * and release metadata, and the exception is several hundred
+		 * bytes further in.
+		 *
+		 * A page whose widget swallows its own exception and posts it
+		 * to Sentry leaves NO other trace: tomshardware.com's video
+		 * carousel rendered its frame, reported `fw:widget:ready`,
+		 * built no tiles, and the only difference from the runs that
+		 * worked was one of these envelopes. Reading it is the
+		 * difference between "the re-box lost the tiles" and "the
+		 * tiles were never made".
+		 *
+		 * Keyed on the payload, not the host, so a self-hosted
+		 * reporter (Sentry, Bugsnag and Rollbar all use the same
+		 * `exception` shape) is covered too. */
+		{
+			const char *e = strstr(priv->req_body, "\"exception\"");
+			char win[601];
+
+			if (e != NULL) {
+				size_t n = strlen(e);
+				size_t k;
+
+				if (n > sizeof(win) - 1)
+					n = sizeof(win) - 1;
+				for (k = 0; k < n; k++) {
+					unsigned char c = (unsigned char) e[k];
+
+					win[k] = (c >= 0x20 && c < 0x7f) ?
+							(char) c : '.';
+				}
+				win[n] = '\0';
+
+				NSLOG(netsurf, WARNING, "XHRERR %s", win);
+
+				/* Sentry orders `frames` oldest-first, so the
+				 * frame that actually threw is the LAST one --
+				 * past the window above on any recursive
+				 * stack. `mechanism` is the key that follows
+				 * the frame array, so the bytes before it are
+				 * the innermost frames. Without this the log
+				 * showed Preact's diff/diffChildren recursing
+				 * and never the line that raised the
+				 * TypeError. */
+				e = strstr(priv->req_body, "\"mechanism\"");
+				if (e != NULL) {
+					size_t back = sizeof(win) - 1;
+					const char *b0;
+
+					if ((size_t) (e - priv->req_body) <
+							back)
+						back = e - priv->req_body;
+					b0 = e - back;
+
+					for (k = 0; k < back; k++) {
+						unsigned char c =
+							(unsigned char) b0[k];
+
+						win[k] = (c >= 0x20 &&
+								c < 0x7f) ?
+							(char) c : '.';
+					}
+					win[back] = '\0';
+
+					NSLOG(netsurf, WARNING,
+					      "XHRERRTOP %s", win);
+				}
+			}
+		}
+	}
+
+	/* How big the body is, for the upload progress events. The multipart
+	 * case is measured part by part because the body does not exist yet --
+	 * the fetcher encodes it, reading each file straight off disk -- so
+	 * this counts the payload bytes and not the boundaries around them. */
+	priv->upload_total = 0;
+	if (priv->req_multipart != NULL) {
+		const struct fetch_multipart_data *p;
+
+		for (p = priv->req_multipart; p != NULL; p = p->next) {
+			if (p->file) {
+				FILE *fp = fopen(p->rawfile, "rb");
+
+				if (fp != NULL) {
+					if (fseek(fp, 0, SEEK_END) == 0) {
+						long n = ftell(fp);
+
+						if (n > 0)
+							priv->upload_total +=
+								(unsigned long)n;
+					}
+					fclose(fp);
+				}
+			} else if (p->value_len > 0) {
+				/* A binary part (NSK_MP_RAW_MEM): strlen()
+				 * would stop at its first NUL. */
+				priv->upload_total += p->value_len;
+			} else if (p->value != NULL) {
+				priv->upload_total += strlen(p->value);
+			}
+		}
+	} else if (priv->req_body != NULL) {
+		priv->upload_total = strlen(priv->req_body);
+	}
+	priv->upload_active = (priv->upload_total > 0);
+
+	if (priv->cur_req == NULL) {
+		priv->cur_req = calloc(1, sizeof(*priv->cur_req));
+		if (priv->cur_req == NULL) {
+			return JS_ThrowOutOfMemory(ctx);
+		}
+		priv->cur_req->xhr = priv;
+	}
+
+	/* Pin before starting: fetch_start() can fail straight into the
+	 * callback, which dispatches, and the object must outlive the call
+	 * whatever the page holds. The caller's `this` keeps it alive until
+	 * send() returns, so a release inside does not free priv under us. */
+	xhr_retain(priv);
+
+	if (!xhr_dispatch_request(priv)) {
+		free(priv->cur_req);
+		priv->cur_req = NULL;
+		xhr_fail(priv, "error");
+		return JS_UNDEFINED;
+	}
+
+	if (priv->timeout_ms > 0) {
+		guit->misc->schedule((int)priv->timeout_ms, xhr_timeout_cb,
+				     priv);
+	}
+
+	xhr_dispatch(priv, "loadstart");
+	xhr_upload_dispatch(priv, "loadstart", 0);
+
+	/* A synchronous request: crank the fetchers here until it is done.
+	 * thepiratebay.org builds its whole torrent list from
+	 * JSON.parse(Get(apibay...)) with open(..., false), inside a
+	 * document.write() script -- treated as async, send() returned at
+	 * once, responseText was "", the parse threw and the list stayed
+	 * empty under its header row.
+	 *
+	 * fetch_sync_poll() runs the fetchers and nothing else, so no page
+	 * timer can re-enter this script; the fetch callback marks DONE
+	 * directly, and only the events wait for the scheduler, where they
+	 * fire late but balanced (the DONE beat carries xhr_release). A
+	 * cache hit is delivered now instead of on its scheduled beat. */
+	if (priv->sync) {
+		uint64_t t0 = 0, now = 0;
+		uint64_t limit = (priv->timeout_ms > 0) ?
+			priv->timeout_ms : 30000;
+
+		nsu_getmonotonic_ms(&t0);
+		while (priv->ready_state != XHR_DONE) {
+			if (priv->cur_req != NULL &&
+			    priv->cur_req->from_cache) {
+				struct xhr_req *req = priv->cur_req;
+
+				guit->misc->schedule(-1, xhr_cache_deliver,
+						     req);
+				xhr_cache_deliver_inner(req, priv);
+				break;
+			}
+			fetch_sync_poll();
+			if (priv->ready_state == XHR_DONE) {
+				break;
+			}
+			nsu_getmonotonic_ms(&now);
+			if (now - t0 >= limit) {
+				priv->timed_out = true;
+				xhr_fail(priv, "timeout");
+				break;
+			}
+			/* sysfn 5: sleep 10 ms, the fetchers' own poll beat. */
+			__asm__ __volatile__("int $0x40" : : "a"(5), "b"(1));
+			/* Time on the wire is not script time. */
+			nsq_restart_timeout(ctx);
+		}
+		nsu_getmonotonic_ms(&now);
+		NSLOG(netsurf, WARNING, "XHRSYNC %s status=%ld len=%lu ms=%lu",
+		      nsurl_access(priv->url), priv->status,
+		      (unsigned long)priv->resp_len,
+		      (unsigned long)(now - t0));
+	}
+
+	return JS_UNDEFINED;
+%}
+
+method XMLHttpRequest::abort()
+%{
+	bool was_active = (priv->fetch != NULL);
+
+	/* A completion already queued is a completion that HAPPENED. The
+	 * transfer ended, the body is here, and only its task is outstanding:
+	 * the readystatechange/load/loadend walk runs from a 0ms callback
+	 * rather than from inside the fetcher poll (see xhr_deliver_cb).
+	 * abort() used to cancel that task -- xhr_stop_fetch() clears
+	 * pend_events -- and then fire nothing at all, because `was_active` is
+	 * already false once FETCH_FINISHED has dropped priv->fetch. The
+	 * response simply vanished: no load, no error, no abort, and a
+	 * fetch() promise built on this XHR never settled for the life of the
+	 * document.
+	 *
+	 * That window is not narrow on a busy page. ibm.com's Adobe image
+	 * component asks for each card's crop list with
+	 * `fetch(url, {signal: AbortSignal.timeout(8000)})`. The requests
+	 * answer in about 3 s -- but the page is busy enough that the delivery
+	 * beat can wait past the 8 s mark, and the timeout then ate the
+	 * answer. Six to twelve of the thirteen cards sat on their 1x1
+	 * placeholder GIF for ever: the "Recommended for you" and "Training
+	 * for what's next" images, which is what this looks like from outside.
+	 *
+	 * So deliver it instead. Had the task run at its proper time -- which
+	 * is what a single task queue would have done -- this abort() would
+	 * have found state DONE and been a no-op by spec. */
+	if (priv->deliver_armed && (priv->pend_events & XHR_PEND_DONE) != 0) {
+		guit->misc->schedule(-1, xhr_deliver_cb, priv);
+		xhr_deliver_cb(priv);
+		return JS_UNDEFINED;
+	}
+
+	xhr_stop_fetch(priv);
+	/* Drop the request body now, not at GC: abort() is terminal (no
+	 * redirect re-issue follows), and a Blob upload arrives here as a
+	 * decoded 25 MB in-memory part. speedtest.net aborts every upload
+	 * stream when its timer runs out, so without this each aborted stream
+	 * left its blob pinned on the XHR until collection -- three runs of
+	 * the test reached mem=875 MB and the browser fell over. The DONE and
+	 * xhr_fail paths already do this; abort was the missing one. */
+	xhr_drop_req_body(priv);
+	xhr_drop_resp_body(priv);
+
+	if (was_active) {
+		priv->ready_state = XHR_DONE;
+		xhr_dispatch(priv, "readystatechange");
+		xhr_dispatch(priv, "abort");
+		xhr_dispatch(priv, "loadend");
+	}
+	priv->ready_state = XHR_UNSENT;
+	/* `this` keeps the object alive across the call. */
+	xhr_release(priv);
+
+	return JS_UNDEFINED;
+%}
+
+method XMLHttpRequest::getResponseHeader()
+%{
+	NSQ_CSTR(name_c) = nsq_cstr(ctx, argv[0]);
+	char *combined;
+	JSValue r;
+
+	if (name_c.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	combined = xhr_header_combined(priv, name_c.s, name_c.len);
+	if (combined == NULL) {
+		return JS_NULL;
+	}
+	r = JS_NewString(ctx, combined);
+	free(combined);
+	return r;
+%}
+
+/* "name: value\r\n" per header, names lower-cased and sorted, repeats
+ * combined -- the spec's sort-and-combine, which is what a page splitting
+ * on CRLF and comparing names expects. */
+method XMLHttpRequest::getAllResponseHeaders()
+%{
+	char *all = xhr_headers_all(priv);
+	JSValue r;
+
+	if (all == NULL) {
+		return JS_NewString(ctx, "");
+	}
+	r = JS_NewString(ctx, all);
+	free(all);
+	return r;
+%}
+
+/* xhr.upload -- [SameObject]: made on first read and kept. */
+getter XMLHttpRequest::upload()
+%{
+	return xhr_upload_obj(ctx, priv);
+%}
+
+getter XMLHttpRequest::readyState()
+%{
+	return JS_NewUint32(ctx, (uint32_t)priv->ready_state);
+%}
+
+getter XMLHttpRequest::status()
+%{
+	return JS_NewUint32(ctx, (uint32_t)priv->status);
+%}
+
+getter XMLHttpRequest::statusText()
+%{
+	return JS_NewString(ctx, priv->status_text ? priv->status_text : "");
+%}
+
+/* The URL of the *response*, so it is empty until one has arrived -- and
+ * after a redirect it is the URL that finally answered, which is the whole
+ * point of the attribute. Without its fragment, as the spec serialises it. */
+getter XMLHttpRequest::responseURL()
+%{
+	const char *u;
+	const char *hash;
+
+	if (priv->url == NULL || priv->ready_state < XHR_HEADERS_RECEIVED) {
+		return JS_NewString(ctx, "");
+	}
+	u = nsurl_access(priv->url);
+	hash = strchr(u, '#');
+	return JS_NewStringLen(ctx, u, hash != NULL ? (size_t)(hash - u) :
+						     strlen(u));
+%}
+
+/* Only a text response has a responseText: asking another kind for it is
+ * an InvalidStateError, as the spec has it. */
+getter XMLHttpRequest::responseText()
+%{
+	const char *type = priv->response_type ? priv->response_type : "";
+
+	xhr_trace_read(priv, "responseText");
+	if (*type != '\0' && strcmp(type, "text") != 0) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+				"responseText is only available if "
+				"responseType is '' or 'text'");
+	}
+	if (priv->ready_state != XHR_LOADING &&
+	    priv->ready_state != XHR_DONE) {
+		return JS_NewString(ctx, "");
+	}
+	return xhr_text(ctx, priv);
+%}
+
+/* The MIME type (and charset) to decode the body with, in place of the
+ * response's own Content-Type. Only the charset matters here: there is no
+ * responseXML to steer. Too late once the body is on its way. */
+method XMLHttpRequest::overrideMimeType()
+%{
+	NSQ_CSTR(mime) = nsq_cstr(ctx, argv[0]);
+
+	if (mime.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (priv->ready_state == XHR_LOADING || priv->ready_state == XHR_DONE) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+				"overrideMimeType: the response is already "
+				"being read");
+	}
+	free(priv->override_mime);
+	priv->override_mime = (mime.len > 0) ? strndup(mime.s, mime.len) :
+					       NULL;
+	return JS_UNDEFINED;
+%}
+
+/* The response body as an ArrayBuffer, whatever responseType says. See
+ * xhr.idl for why this exists outside the spec. Always a buffer, never
+ * null: a body-less response gives an empty one, which is what a caller
+ * doing `new Uint8Array(buf)` expects. */
+getter XMLHttpRequest::nsRawResponseBuffer()
+%{
+	return JS_NewArrayBufferCopy(ctx, priv->resp_buf, priv->resp_len);
+%}
+
+/* Bytes received so far, and nothing else: the "did anything arrive?"
+ * question the EventSource polyfill asks four times a second, answered
+ * without decoding the body into a fresh string first (see xhr.idl). */
+getter XMLHttpRequest::nsResponseLength()
+%{
+	return JS_NewUint32(ctx, (uint32_t) priv->resp_len);
+%}
+
+/* text, json, arraybuffer and blob are backed; "document" has no parser to
+ * give it and answers null. A non-text response is null until DONE -- not a
+ * snapshot of what has arrived: a reader that polls response from a
+ * progress event (google maps' tile fetches do) would otherwise parse a
+ * partial body as the whole thing -- and then the SAME object on every read,
+ * which is the spec's "response object". */
+getter XMLHttpRequest::response()
+%{
+	const char *type = priv->response_type ? priv->response_type : "";
+	JSValue r;
+
+	xhr_trace_read(priv, "response");
+
+	if (*type == '\0' || strcmp(type, "text") == 0) {
+		if (priv->ready_state != XHR_LOADING &&
+		    priv->ready_state != XHR_DONE) {
+			return JS_NewString(ctx, "");
+		}
+		return xhr_text(ctx, priv);
+	}
+	if (priv->ready_state != XHR_DONE) {
+		return JS_NULL;
+	}
+	if (!JS_IsUndefined(priv->response_obj)) {
+		return JS_DupValue(ctx, priv->response_obj);
+	}
+
+	if (strcmp(type, "arraybuffer") == 0) {
+		r = JS_NewArrayBufferCopy(ctx, priv->resp_buf, priv->resp_len);
+	} else if (strcmp(type, "blob") == 0) {
+		r = xhr_blob(ctx, priv);
+	} else if (strcmp(type, "json") == 0) {
+		r = xhr_json(ctx, priv);
+	} else {
+		r = JS_NULL;
+	}
+	if (JS_IsException(r)) {
+		return r;
+	}
+	priv->response_obj = JS_DupValue(ctx, r);
+	return r;
+%}
+
+getter XMLHttpRequest::responseType()
+%{
+	return JS_NewString(ctx, priv->response_type ? priv->response_type : "");
+%}
+
+/* An unknown type is ignored; a known one is refused once the response is
+ * being read, and for a synchronous request from a window. */
+setter XMLHttpRequest::responseType()
+%{
+	static const char *const known[] = { "", "arraybuffer", "blob",
+			"document", "json", "text", NULL };
+	NSQ_CSTR(type) = nsq_cstr(ctx, val);
+	size_t i;
+
+	if (type.s == NULL) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; known[i] != NULL; i++) {
+		if (strcmp(type.s, known[i]) == 0) {
+			break;
+		}
+	}
+	if (known[i] == NULL) {
+		return JS_UNDEFINED;
+	}
+	if (priv->ready_state == XHR_LOADING || priv->ready_state == XHR_DONE) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+				"responseType cannot be set once the "
+				"response is being read");
+	}
+	if (priv->sync && xhr_window_private(ctx) != NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidAccessError",
+				"responseType cannot be set for a "
+				"synchronous request");
+	}
+
+	free(priv->response_type);
+	priv->response_type = strdup(known[i]);
+	return JS_UNDEFINED;
+%}
+
+getter XMLHttpRequest::timeout()
+%{
+	return JS_NewUint32(ctx, priv->timeout_ms);
+%}
+
+setter XMLHttpRequest::timeout()
+%{
+	uint32_t ms;
+
+	if (JS_ToUint32(ctx, &ms, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (priv->sync && xhr_window_private(ctx) != NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidAccessError",
+				"timeout cannot be set for a synchronous "
+				"request");
+	}
+	priv->timeout_ms = ms;
+	return JS_UNDEFINED;
+%}
+
+/* The fetcher attaches this origin's cookies to every request it makes, so
+ * the flag only steers the CORS decisions (the preflight cache, and what a
+ * preflight answer must grant). Settable until the request is sent. */
+getter XMLHttpRequest::withCredentials()
+%{
+	return JS_NewBool(ctx, priv->with_credentials);
+%}
+
+setter XMLHttpRequest::withCredentials()
+%{
+	int b = JS_ToBool(ctx, val);
+
+	if (b < 0) {
+		return JS_EXCEPTION;
+	}
+	if ((priv->ready_state != XHR_UNSENT &&
+	     priv->ready_state != XHR_OPENED) || priv->cur_req != NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidStateError",
+				"withCredentials cannot be set once the "
+				"request has been sent");
+	}
+	priv->with_credentials = (b == 1);
+	return JS_UNDEFINED;
+%}

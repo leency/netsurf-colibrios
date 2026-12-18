@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>inline-flex background inside a stretched grid item</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { font: 14px sans-serif; background: #fff; color: #111; margin: 16px; }
+h1 { font-size: 18px; }
+p { max-width: 60em; }
+
+/* The airbnb "Guest favorite" badge, reduced to its bones: a grid whose row
+ * is taller than the pill, so the item stretches and the pill does not. The
+ * pill's background must cover the PILL (border box), not the item. */
+.plate { background: #204060; padding: 12px; width: 152px; margin: 0 0 20px 0; }
+.row   { display: grid; grid-template-columns: auto 28px; }
+.cell  { }
+.tall  { height: 52px; background: rgba(255, 0, 0, .25); }
+
+.pill {
+	display: inline-flex;
+	box-sizing: border-box;
+	background: rgba(255, 255, 255, .8);
+	border: 1px solid rgba(255, 255, 255, .5);
+	padding: 0 9.5px;
+	max-width: 100%;
+	font-size: 10px;
+	line-height: 12px;
+}
+
+/* Same pill, but the item is NOT stretched: the control. */
+.row2 { display: grid; grid-template-columns: auto 28px; align-items: start; }
+
+/* And the same pill in an ordinary block, no grid at all. */
+.plain { }
+
+.note { font-size: 12px; color: #555; }
+code { background: #eee; padding: 0 3px; }
+</style>
+</head>
+<body>
+<h1>inline-flex background inside a stretched grid item</h1>
+
+<p>Three copies of the same pill on a dark plate. The white rectangle you can
+see must be the pill's own border box in every case &mdash; text height plus
+its 0 padding top/bottom plus 1px borders. If a copy paints a taller white
+rectangle, the background is being drawn over the box that CONTAINS the pill
+rather than over the pill.</p>
+
+<p class="note">The grid row is 52px tall because of the second column, so with
+the default <code>align-items: stretch</code> the first item is 52px tall while
+the pill inside it is not.</p>
+
+<div class="plate">
+  <div class="row">
+    <div class="cell"><span class="pill">Guest favorite</span></div>
+    <div class="tall"></div>
+  </div>
+</div>
+<p class="note">1. stretched grid item (airbnb's case)</p>
+
+<div class="plate">
+  <div class="row2">
+    <div class="cell"><span class="pill">Guest favorite</span></div>
+    <div class="tall"></div>
+  </div>
+</div>
+<p class="note">2. same, <code>align-items: start</code> &mdash; item not stretched</p>
+
+<div class="plate">
+  <div class="plain"><span class="pill">Guest favorite</span></div>
+</div>
+<p class="note">3. no grid at all</p>
+
+<div id="out" class="note">measuring&hellip;</div>
+<script>
+window.addEventListener('load', function () {
+	var pills = document.querySelectorAll('.pill');
+	var cells = document.querySelectorAll('.cell, .plain');
+	var out = [];
+	var i;
+
+	for (i = 0; i < pills.length; i++) {
+		var p = pills[i].getBoundingClientRect();
+		var c = cells[i].getBoundingClientRect();
+
+		out.push((i + 1) + ': pill ' + Math.round(p.width) + 'x' +
+			 Math.round(p.height) + ', container ' +
+			 Math.round(c.width) + 'x' + Math.round(c.height));
+	}
+	document.getElementById('out').textContent = out.join(' | ');
+});
+</script>
+</body>
+</html>

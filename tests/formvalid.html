@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<!-- the point is that nothing happens until the user edits a control -->
+<meta name="ns-sweep" content="visual">
+<title>:valid / :invalid on forms, fieldsets, step and length</title>
+<!--
+  The second half of constraint validation, which formstates.html does not
+  reach: a <form> or <fieldset> taking the state of the controls inside it,
+  the `step` grid, and `minlength`/`maxlength`.
+
+  Every row holds a .probe, which SHOULD match the pseudo-class named on the
+  left, and a .bad, which should NOT. A .want-valid row tests `:valid` and a
+  .want-invalid row tests `:invalid`. A matching probe is painted green and a
+  matching .bad red, so the correct rendering is "left green, right black" all
+  the way down: any red is a false positive, any black on the left is a false
+  negative.
+
+  minlength/maxlength only constrain a DIRTY value -- one the user has edited
+  -- so those rows are set up by script rather than by markup. The script runs
+  during parse, before the first style pass, which is what makes the state
+  visible without any restyle-on-input.
+
+  Expectations were read out of Chrome on this exact markup.
+-->
+<style>
+html, body { margin: 0; font: 14px/20px sans-serif; }
+h2 { font-size: 14px; margin: 12px 0 4px; }
+.row { display: flex; gap: 10px; align-items: flex-start; margin: 3px 0; }
+.sel { font-family: monospace; width: 210px; flex: none; }
+form, fieldset { border: 2px solid #000; padding: 2px 4px; margin: 0; }
+input { font: inherit; width: 80px; }
+.probe, .bad { color: #000; }
+
+/* Green: the probe is in the state its row is about. */
+.want-valid   .probe:valid   { color: green; border-color: green; }
+.want-invalid .probe:invalid { color: green; border-color: green; }
+
+/* Red: the control that should have stayed out of it did not. */
+.want-valid   .bad:valid     { color: red; border-color: red; font-weight: bold; }
+.want-invalid .bad:invalid   { color: red; border-color: red; font-weight: bold; }
+</style>
+
+<h2>form / fieldset take the state of their controls</h2>
+
+<div class="row want-valid"><span class="sel">form:valid</span>
+  <form class="probe"><input value="ok"></form>
+  <form class="bad"><input required></form>
+</div>
+
+<div class="row want-valid"><span class="sel">form:valid, no controls</span>
+  <form class="probe"></form>
+  <span>&mdash; an empty form is valid &mdash;</span>
+</div>
+
+<div class="row want-valid"><span class="sel">form:valid, barred control</span>
+  <form class="probe"><input required disabled></form>
+  <form class="bad"><input required></form>
+</div>
+
+<div class="row want-valid"><span class="sel">fieldset:valid</span>
+  <fieldset class="probe"><input value="ok"></fieldset>
+  <fieldset class="bad"><input type="email" value="not an address"></fieldset>
+</div>
+
+<div class="row want-invalid"><span class="sel">form:invalid</span>
+  <form class="probe"><span>x</span><input required></form>
+  <form class="bad"><input value="ok"></form>
+</div>
+
+<div class="row want-invalid"><span class="sel">fieldset:invalid, nested</span>
+  <fieldset class="probe"><div><span><input type="number" min="0" max="9"
+    value="42"></span></div></fieldset>
+  <fieldset class="bad"><div><input type="number" min="0" max="9"
+    value="4"></div></fieldset>
+</div>
+
+<h2>step</h2>
+
+<div class="row want-invalid"><span class="sel">step=2, off the grid</span>
+  <input class="probe" type="number" min="0" step="2" value="3">
+  <input class="bad" type="number" min="0" step="2" value="4">
+</div>
+
+<div class="row want-invalid"><span class="sel">step base is min</span>
+  <input class="probe" type="number" min="1" step="2" value="4">
+  <input class="bad" type="number" min="1" step="2" value="5">
+</div>
+
+<div class="row want-valid"><span class="sel">step base is the value attr</span>
+  <input class="probe" type="number" step="2" value="3">
+  <input class="bad" type="number" min="0" step="2" value="3">
+</div>
+
+<div class="row want-valid"><span class="sel">step=any</span>
+  <input class="probe" type="number" min="0" step="any" value="3.7">
+  <input class="bad" type="number" min="0" step="1" value="3.7">
+</div>
+
+<div class="row want-valid"><span class="sel">step=0.1, decimal exactness</span>
+  <input class="probe" type="number" min="0" step="0.1" value="0.3">
+  <input class="bad" type="number" min="0" step="0.1" value="0.35">
+</div>
+
+<div class="row want-valid"><span class="sel">step, no value</span>
+  <input class="probe" type="number" step="2" value="">
+  <span>&mdash; an empty field has nothing to snap &mdash;</span>
+</div>
+
+<h2>pattern</h2>
+
+<div class="row want-invalid"><span class="sel">pattern, plain</span>
+  <input class="probe" pattern="[0-9]{5}" value="12x45">
+  <input class="bad" pattern="[0-9]{5}" value="12345">
+</div>
+
+<div class="row want-invalid"><span class="sel">pattern is anchored</span>
+  <input class="probe" pattern="[0-9]{3}" value="1234">
+  <input class="bad" pattern="[0-9]{3}" value="123">
+</div>
+
+<div class="row want-valid"><span class="sel">alternation binds whole</span>
+  <input class="probe" pattern="cat|dog" value="dog">
+  <input class="bad" pattern="cat|dog" value="dogs">
+</div>
+
+<div class="row want-valid"><span class="sel">empty value, no pattern test</span>
+  <input class="probe" pattern="[0-9]{5}" value="">
+  <span>&mdash; that is `required`'s job &mdash;</span>
+</div>
+
+<div class="row want-valid"><span class="sel">a pattern that will not compile</span>
+  <input class="probe" pattern="[unterminated" value="anything">
+  <span>&mdash; the constraint does not apply &mdash;</span>
+</div>
+
+<h2>minlength / maxlength (dirty values only)</h2>
+
+<div class="row want-valid"><span class="sel">maxlength, from markup</span>
+  <input class="probe" maxlength="3" value="abcdef">
+  <span>&mdash; markup alone never overflows &mdash;</span>
+</div>
+
+<div class="row want-valid"><span class="sel">maxlength, set by script</span>
+  <input class="probe" id="m1" maxlength="3">
+  <span>&mdash; nor does an assignment to .value &mdash;</span>
+</div>
+
+<div class="row want-valid"><span class="sel">minlength, set by script</span>
+  <input class="probe" id="n1" minlength="4">
+  <span>&mdash; the same, the other way round &mdash;</span>
+</div>
+
+<p><b>By hand:</b> type <code>abcd</code> into the first field below (limit 3)
+and <code>ab</code> into the second (minimum 4). Both should turn red as you
+type; leaving them untouched must leave them black.
+<span class="row want-invalid" style="display:inline-flex">
+  <input class="probe" maxlength="3"> <input class="probe" minlength="4">
+</span>
+
+<h2>:user-valid / :user-invalid, and restyling as you type</h2>
+
+<p>These three are all <b>by hand</b> -- the whole point of them is that
+nothing happens until the user edits the control, and that the page then
+restyles without any script.
+
+<div class="row"><span class="sel">:user-invalid</span>
+  <input class="uv" type="email" placeholder="type xyz here">
+  <span>red once you type something that is not an address, black before</span>
+</div>
+
+<div class="row"><span class="sel">:user-valid</span>
+  <input class="uv" type="email" placeholder="type a@b.c here">
+  <span>green once you type a real address, black before</span>
+</div>
+
+<div class="row"><span class="sel">:invalid, live</span>
+  <input class="live" required placeholder="required">
+  <span>red while empty, green as soon as a character lands</span>
+</div>
+
+<style>
+/* Deliberately in a second block: these paint on their own terms, not by the
+   probe/bad convention above. */
+.uv:user-invalid  { color: red; font-weight: bold; }
+.uv:user-valid    { color: green; }
+.live:invalid     { color: red; font-weight: bold; }
+.live:valid       { color: green; }
+</style>
+
+<script>
+/* A script writing .value must not make the field too long or too short: the
+   constraint is on a value the USER edited. */
+document.getElementById("m1").value = "abcdef";
+document.getElementById("n1").value = "ab";
+</script>

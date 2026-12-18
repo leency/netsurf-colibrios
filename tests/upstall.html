@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>upload zero-window fixture</title>
+<meta name="ns-sweep" content="manual">
+<style>body{font:14px monospace;padding:12px} #out{white-space:pre}</style>
+<h3>upstall: 8 MB XHR POST to the host sink</h3>
+<p>Host: <code>python tools/upsink.py</code> (stalls 12 s after 1 MB). Boot with
+<code>run-netsurf311.bat pcap</code> to get net.pcap. Every line below also lands
+in NSDBG.TXT as JSLOG.</p>
+<div id="out">running...</div>
+<script>
+(function () {
+	var out = document.getElementById('out');
+	var lines = [];
+	function log(s) {
+		lines.push(s);
+		out.textContent = lines.join('\n');
+		console.log('UPSTALL ' + s);
+	}
+	var SIZE = 8 * 1024 * 1024;
+	var buf = new Uint8Array(SIZE);
+	for (var i = 0; i < SIZE; i++) buf[i] = (i * 7) & 0xff;
+	var blob = new Blob([buf], { type: 'application/octet-stream' });
+	var t0 = performance.now();
+	var last = t0, lastLoaded = 0;
+	var xhr = new XMLHttpRequest();
+	xhr.open('POST', 'http://10.0.2.2:8090/sink?nocache=' + Math.random());
+	xhr.timeout = 90000;
+	xhr.upload.onprogress = function (e) {
+		var now = performance.now();
+		var dt = (now - last) / 1000;
+		var mbps = dt > 0 ? ((e.loaded - lastLoaded) * 8 / dt / 1e6) : 0;
+		log('progress ' + e.loaded + '/' + e.total + ' t=' + ((now - t0) / 1000).toFixed(2) + 's ' + mbps.toFixed(2) + ' Mbps');
+		last = now; lastLoaded = e.loaded;
+	};
+	xhr.onload = function () {
+		var t = (performance.now() - t0) / 1000;
+		log('DONE status=' + xhr.status + ' t=' + t.toFixed(2) + 's avg=' + (SIZE * 8 / t / 1e6).toFixed(2) + ' Mbps');
+		log('server: ' + xhr.responseText);
+	};
+	xhr.onerror = function () { log('ERROR t=' + ((performance.now() - t0) / 1000).toFixed(2) + 's'); };
+	xhr.ontimeout = function () { log('TIMEOUT t=' + ((performance.now() - t0) / 1000).toFixed(2) + 's'); };
+	xhr.onabort = function () { log('ABORT'); };
+	log('send ' + SIZE + ' bytes');
+	xhr.send(blob);
+})();
+</script>

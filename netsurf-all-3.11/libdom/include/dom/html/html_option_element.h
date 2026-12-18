@@ -48,6 +48,11 @@ dom_exception dom_html_option_element_get_selected(
 dom_exception dom_html_option_element_set_selected(
 	dom_html_option_element *option, bool selected);
 
+/* Drop the dirtiness of the selectedness, so that it follows the `selected`
+ * content attribute again -- what a form reset does. */
+dom_exception dom_html_option_element_reset_selected(
+	dom_html_option_element *option);
+
 dom_exception dom_html_option_element_get_value(
 	dom_html_option_element *option, dom_string **value);
 

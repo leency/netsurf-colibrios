@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>background-clip</title>
+<!-- Visual fixture for `background-clip`, including the `text` value that
+     ships as `-webkit-background-clip`.
+
+     The ColibriOS plotter has no alpha mask, so `background-clip: text`
+     cannot be done the way a compositing engine does it (paint the
+     background, mask it with the glyph coverage). Instead the box's
+     background layer is SUPPRESSED and its paint is handed to the text
+     below: each run is drawn once per band along the gradient's axis, with
+     the band clipped and filled in the colour the background would have had
+     there (redraw.c, struct nsk_textclip). A solid colour collapses to one
+     ordinary text draw.
+
+     Consequences visible below:
+       - a gradient that is not axis-aligned is already flattened to its
+         first stop by the gradient rewrite pass (NSK_DIR_FLAT), so its text
+         comes out in one flat colour, not a ramp;
+       - `padding-box` and `content-box` are a plain clip inset, so sections
+         7-9 differ only where the translucent border and the padding are;
+       - a background *image* cannot be sampled, so section 10 keeps the
+         cascaded text colour rather than blanking the element.
+
+     Every heading below states what the section should look like. -->
+<style>
+body { background: #ffffff; color: #111; font: 14px sans-serif;
+       margin: 16px; max-width: 760px; }
+h2 { font-size: 14px; font-weight: bold; color: #036; margin: 26px 0 6px; }
+.note { color: #666; font-size: 12px; margin: 4px 0 0; }
+.big { font: bold 34px/1.25 sans-serif; }
+
+/* The reported case, verbatim: both stops the same colour, off-axis angle. */
+.reported .common-text {
+	background: linear-gradient(125deg, #2c17a3 0, #2c17a3 100%);
+	-webkit-background-clip: text;
+	background-clip: text;
+}
+
+.vgrad {
+	background: linear-gradient(to bottom, #d81b60, #1e88e5);
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+}
+.hgrad {
+	background: linear-gradient(to right, #e65100, #2e7d32);
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+}
+.solid {
+	background-color: #b8860b;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+}
+.wkonly {
+	background: linear-gradient(to right, #6a1b9a, #00838f);
+	-webkit-background-clip: text;
+	color: transparent;
+}
+.control {
+	background: linear-gradient(to right, #6a1b9a, #00838f);
+	color: #fff;
+}
+.boxdemo {
+	width: 320px;
+	background: #3d6fd8;
+	border: 10px solid rgba(200, 0, 0, 0.45);
+	padding: 10px;
+	color: #fff;
+	margin-bottom: 6px;
+}
+.imgclip {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%23ffd54f'/%3E%3Ccircle cx='20' cy='20' r='12' fill='%23ef6c00'/%3E%3C/svg%3E");
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: #c62828;
+}
+.padded {
+	background: linear-gradient(to right, #00695c, #4527a0);
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	border: 8px solid rgba(0, 0, 0, 0.2);
+	padding: 12px;
+	width: 420px;
+}
+</style>
+</head>
+<body>
+
+<h2>1. the reported case &mdash; blue text on the page background, no slab</h2>
+<div class="reported">
+  <div class="common-text big">Gradient headline</div>
+</div>
+<p class="note">Both stops are #2c17a3, so this must come out as plain
+#2c17a3 lettering. Before background-clip existed it was black text on a
+solid blue rectangle.</p>
+
+<h2>2. vertical gradient text &mdash; pink at the top fading to blue</h2>
+<div class="vgrad big">Vertical ramp across the glyphs</div>
+<p class="note">`color: transparent` is deliberately in the rule: it is what
+the paint replaces. If the value were ignored the line would vanish.</p>
+
+<h2>3. horizontal gradient text &mdash; orange on the left, green on the right</h2>
+<div class="hgrad big">Horizontal ramp across the line</div>
+
+<h2>4. two lines &mdash; the ramp spans the whole element, not each line</h2>
+<div class="vgrad big">First line of the heading<br>second line of the heading</div>
+<p class="note">The gradient is measured over the element's border box, so
+line one starts pink and line two ends blue.</p>
+
+<h2>5. solid colour + clip &mdash; dark goldenrod text, no rectangle</h2>
+<div class="solid big">Solid colour through the glyphs</div>
+
+<h2>6. `-webkit-` spelling alone &mdash; same as section 3</h2>
+<div class="wkonly big">Prefixed spelling only</div>
+<p class="note">Below is the control: the same gradient with no clip at all,
+which must still paint as a filled band with white text on it.</p>
+<div class="control big">No clip (control)</div>
+
+<h2>7. background-clip: border-box &mdash; fill under the whole border</h2>
+<div class="boxdemo" style="background-clip: border-box">border-box</div>
+
+<h2>8. background-clip: padding-box &mdash; fill stops at the border</h2>
+<div class="boxdemo" style="background-clip: padding-box">padding-box</div>
+
+<h2>9. background-clip: content-box &mdash; fill stops at the padding</h2>
+<div class="boxdemo" style="background-clip: content-box">content-box</div>
+<p class="note">The 10px border is `rgba(200,0,0,0.45)`, so it reads purple
+where the blue fill is under it (7) and pink where it is not (8, 9). In 9 the
+fill retreats a further 10px of padding on every side, leaving a white frame
+inside the border.</p>
+
+<h2>10. image background + clip:text &mdash; image painted, red text over it</h2>
+<div class="imgclip big">Image background, unsampleable</div>
+<p class="note">There is no way to sample an image background per band, so
+the clip is declined outright: the element paints exactly as it would with
+no `background-clip` at all, keeping its cascaded `color` (#c62828). A
+compositing browser would show the tiles only inside the glyphs. Suppressing
+the background here would be strictly worse -- with `color: transparent` it
+would leave a blank line.</p>
+
+<h2>11. borders and padding &mdash; ramp measured over the border box</h2>
+<div class="padded big">Teal to indigo</div>
+<p class="note">The border box includes the 8px border and 12px padding, so
+neither end of the ramp is fully reached by the first and last glyph.</p>
+
+<h2>12. nested inline &mdash; the paint reaches descendants</h2>
+<div class="hgrad big">outer <span style="font-style: italic">and nested
+span</span></div>
+<p class="note">`background-clip` is not inherited in CSS, but its effect on
+descendant text is; the nested span must be part of the same ramp.</p>
+
+</body>
+</html>

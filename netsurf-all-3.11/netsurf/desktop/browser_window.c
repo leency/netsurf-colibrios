@@ -49,6 +49,7 @@
 #include "content/content_debug.h"
 
 #include "html/html.h"
+#include "html/box.h"
 #include "html/form_internal.h"
 #include "javascript/js.h"
 
@@ -63,6 +64,12 @@
 #include "desktop/knockout.h"
 #include "desktop/browser_history.h"
 #include "desktop/theme.h"
+#include "desktop/post_message.h"
+
+#include "kolibrios/kolibri_prof.h"
+#ifdef _KOLIBRIOS
+#include "kolibrios/kolibri_adblock.h"
+#endif
 
 #ifdef WITH_THEME_INSTALL
 #include "desktop/theme.h"
@@ -86,6 +93,10 @@
 /* Forward declare internal navigation function */
 static nserror browser_window__navigate_internal(
 	struct browser_window *bw, struct browser_fetch_parameters *params);
+
+/* Forward declare the handle table's teardown side; see
+ * browser_window_get_id(). */
+static void browser_window__forget_id(struct browser_window *bw);
 
 
 /**
@@ -379,12 +390,126 @@ static bool browser_window_check_throbber(struct browser_window *bw)
 
 	if (bw->iframes) {
 		for (index = 0; index < bw->iframe_count; index++) {
-			if (browser_window_check_throbber(&bw->iframes[index]))
+			if (bw->iframes[index] != NULL &&
+			    browser_window_check_throbber(bw->iframes[index]))
 				return true;
 		}
 	}
 
 	return false;
+}
+
+
+/**
+ * Is a document at \a url same-origin with this frame's parent?
+ *
+ * `about:blank` and `about:srcdoc` have no origin of their own and inherit
+ * the one that created them, which is what makes a scripted frame usable at
+ * all: the standard "give me untouched globals" idiom appends a srcless
+ * <iframe> and reaches straight into contentWindow. Every other about: page
+ * is the browser's own and stays walled off.
+ */
+static bool
+browser_window__frame_same_origin(struct browser_window *bw, struct nsurl *url)
+{
+	struct nsurl *parent_url;
+
+	if (bw->parent == NULL || url == NULL) {
+		return false;
+	}
+
+	if (nsurl_has_component(url, NSURL_HOST) == false) {
+		lwc_string *path = nsurl_get_component(url, NSURL_PATH);
+		bool inherits = false;
+
+		if (path != NULL) {
+			const char *p = lwc_string_data(path);
+
+			inherits = strcmp(p, "blank") == 0 ||
+				   strcmp(p, "srcdoc") == 0;
+			lwc_string_unref(path);
+		}
+		return inherits;
+	}
+
+	parent_url = browser_window_access_document_url(bw->parent);
+	if (parent_url == NULL) {
+		return false;
+	}
+
+	return nsurl_compare(url, parent_url,
+			     NSURL_SCHEME | NSURL_HOST | NSURL_PORT);
+}
+
+
+/**
+ * Put this window's document on the right JS heap before its context is made.
+ *
+ * Same-origin frames share the parent's heap so that their globals are real
+ * objects to each other (see browser_window::jsheap_borrowed); anything else
+ * gets a heap to itself. A frame can move between the two by navigating, so
+ * this runs per document rather than once per window.
+ */
+static void
+browser_window__settle_jsheap(struct browser_window *bw, struct nsurl *url)
+{
+	struct jsheap *share;
+
+	if (bw->parent == NULL) {
+		return;		/* a tab always owns its heap */
+	}
+
+	if (browser_window__frame_same_origin(bw, url) &&
+	    bw->parent->jsheap != NULL) {
+		share = bw->parent->jsheap;
+
+		if (bw->jsheap == share) {
+			return;
+		}
+		if (bw->jsheap != NULL && !bw->jsheap_borrowed) {
+			/* Its own heap, now redundant. Destruction is
+			 * deferred while any of its threads is still live, so
+			 * a document being replaced is not pulled out from
+			 * under itself. */
+			js_destroyheap(bw->jsheap);
+		}
+		bw->jsheap = share;
+		bw->jsheap_borrowed = true;
+		return;
+	}
+
+	if (bw->jsheap_borrowed) {
+		/* Navigated off the parent's origin: nothing of this
+		 * document's may be reachable from the parent's heap, so it
+		 * needs one of its own again. */
+		bw->jsheap = NULL;
+		bw->jsheap_borrowed = false;
+		if (js_newheap(nsoption_int(script_timeout),
+			       &bw->jsheap) != NSERROR_OK) {
+			bw->jsheap = NULL;
+		}
+	}
+}
+
+
+/* Exported interface, documented in desktop/browser_private.h */
+void browser_window_settle_throbber(struct browser_window *bw)
+{
+	if (bw == NULL) {
+		return;
+	}
+
+	while (bw->parent != NULL) {
+		bw = bw->parent;
+	}
+
+	if (bw->window == NULL) {
+		return;
+	}
+
+	if (!browser_window_check_throbber(bw)) {
+		guit->window->event(bw->window, GW_EVENT_STOP_THROBBER);
+	}
 }
 
 
@@ -405,6 +530,159 @@ static nserror browser_window_start_throbber(struct browser_window *bw)
 
 
 /**
+ * Name every browser window in the tree that is still throbbing.
+ *
+ * The throbber only clears once nothing under the root is loading, so one
+ * frame that never finishes keeps the whole window saying "Connecting..."
+ * with nothing left to show for it -- and from the outside there is no way
+ * to tell which frame owes the completion. soundcloud.com's sign-in
+ * (2026-08-28) is that shape: the front page finished, the web-auth iframe
+ * did not, and the status bar sat on "Connecting..." for good.
+ *
+ * `st` is content_get_status() of whatever the frame is showing: it answers
+ * CONTENT_STATUS_ERROR for a handle with no content bound yet, so treat that
+ * as "nothing yet", not as a failure.
+ */
+static void browser_window__log_throbbers(struct browser_window *bw, int depth)
+{
+	extern void nsk_log(const char *);
+	int children, index;
+
+	if (bw->throbbing) {
+		hlcache_handle *c = bw->loading_content != NULL ?
+			bw->loading_content : bw->current_content;
+		nsurl *url = c != NULL ? hlcache_handle_get_url(c) : NULL;
+		char b[220];
+
+		snprintf(b, sizeof(b),
+			 "THROBWHO depth=%d frame=%d loading=%d st=%d %.150s\n",
+			 depth, bw->parent != NULL ? 1 : 0,
+			 bw->loading_content != NULL ? 1 : 0,
+			 c != NULL ? (int) content_get_status(c) : -1,
+			 url != NULL ? nsurl_access(url) : "(no content)");
+		nsk_log(b);
+
+		/* st=READY with nothing loading is the wedged shape: the
+		 * frame converted and drew, but one entry in its base.active
+		 * tally was never refunded, so it can never reach DONE. The
+		 * counter alone does not say what it is owed -- name it. */
+		if (c != NULL &&
+		    content_get_status(c) == CONTENT_STATUS_READY) {
+			html_log_debt(hlcache_handle_get_content(c));
+		}
+	}
+
+	if (bw->children) {
+		children = bw->rows * bw->cols;
+		for (index = 0; index < children; index++)
+			browser_window__log_throbbers(&bw->children[index],
+						      depth + 1);
+	}
+
+	if (bw->iframes) {
+		for (index = 0; index < bw->iframe_count; index++) {
+			if (bw->iframes[index] != NULL)
+				browser_window__log_throbbers(
+					bw->iframes[index], depth + 1);
+		}
+	}
+}
+
+
+/**
+ * Name the frames still loading under \a bw's root.
+ *
+ * Exported for the frontend: the throbber is only stopped from a completion,
+ * so a load that never completes never reaches the report in
+ * browser_window_stop_throbber() below. The status-bar tick calls this once
+ * a load has been running long enough to be wedged rather than slow.
+ */
+void browser_window_log_throbbers(struct browser_window *bw)
+{
+	if (bw == NULL)
+		return;
+	while (bw->parent)
+		bw = bw->parent;
+	browser_window__log_throbbers(bw, 0);
+}
+
+
+/**
+ * Drop the throbbing flag of every frame under \a bw.
+ *
+ * \return the number of frames that were still throbbing
+ */
+static int browser_window__abandon_frames(struct browser_window *bw)
+{
+	int children, index, n = 0;
+
+	if (bw->parent != NULL && bw->throbbing) {
+		extern void nsk_log(const char *);
+		hlcache_handle *c = bw->loading_content != NULL ?
+			bw->loading_content : bw->current_content;
+		nsurl *url = c != NULL ? hlcache_handle_get_url(c) : NULL;
+		char b[220];
+
+		bw->throbbing = false;
+		n++;
+
+		snprintf(b, sizeof(b), "THROBGIVEUP %.180s\n",
+			 url != NULL ? nsurl_access(url) : "(no content)");
+		nsk_log(b);
+	}
+
+	if (bw->children) {
+		children = bw->rows * bw->cols;
+		for (index = 0; index < children; index++)
+			n += browser_window__abandon_frames(
+					&bw->children[index]);
+	}
+
+	if (bw->iframes) {
+		for (index = 0; index < bw->iframe_count; index++) {
+			if (bw->iframes[index] != NULL)
+				n += browser_window__abandon_frames(
+						bw->iframes[index]);
+		}
+	}
+
+	return n;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+bool browser_window_give_up_throbber(struct browser_window *bw)
+{
+	if (bw == NULL) {
+		return false;
+	}
+
+	while (bw->parent != NULL) {
+		bw = bw->parent;
+	}
+
+	/* Only ever give up on FRAMES. While the top-level document is still
+	 * loading the throbber is telling the truth, however long it takes,
+	 * and killing it there would lie about the page the user is waiting
+	 * for. */
+	if (bw->throbbing || bw->window == NULL) {
+		return false;
+	}
+
+	if (browser_window__abandon_frames(bw) == 0) {
+		return false;
+	}
+
+	/* The frames themselves are left alone: their fetches, if any, carry
+	 * on, and a frame that does complete later stops its own throbber
+	 * again through the ordinary path. Only the indicator is settled. */
+	guit->window->event(bw->window, GW_EVENT_STOP_THROBBER);
+
+	return true;
+}
+
+
+/**
  * Stop the busy indicator.
  *
  * \param bw browser window
@@ -415,12 +693,29 @@ static nserror browser_window_stop_throbber(struct browser_window *bw)
 
 	bw->throbbing = false;
 
+	/* While throbbing, browser_window_refresh_url_bar() shows
+	 * loading_parameters.url -- the URL the user typed -- and every
+	 * refresh during the load (including the one when the content became
+	 * current) ran in that state. After a transparent llcache redirect
+	 * chain (http://twitter.com/ -> ... -> https://x.com/) the typed URL
+	 * is not what is displayed, and nothing refreshed the bar after the
+	 * throbber cleared, so it kept the stale URL forever. Refresh now
+	 * that throbbing is off: the current content's real URL wins. */
+	if (bw->window != NULL && bw->current_content != NULL) {
+		browser_window_refresh_url_bar(bw);
+	}
+
 	while (bw->parent) {
 		bw = bw->parent;
 	}
 
 	if (!browser_window_check_throbber(bw)) {
 		res = guit->window->event(bw->window, GW_EVENT_STOP_THROBBER);
+	} else {
+		/* Somebody under the root is still loading. Say who, so an
+		 * endless "Connecting..." names the frame that owes the
+		 * completion instead of just sitting there. */
+		browser_window__log_throbbers(bw, 0);
 	}
 	return res;
 }
@@ -667,6 +962,66 @@ static void browser_window_refresh(void *p)
 
 
 /**
+ * Let a window's held-back Turnstile frame go (browser_window_iframe_defer()).
+ *
+ * Scheduled: activation is noted inside mouse and key dispatch, and the sync
+ * may destroy and create frame windows.
+ */
+static void browser_window_unpark_frames(void *p)
+{
+	struct browser_window *bw = p;
+
+	bw->nsk_ts_parked = false;
+	browser_window_sync_iframes(bw);
+}
+
+
+/* exported interface documented in desktop/browser_private.h */
+void browser_window_note_activation(struct browser_window *bw)
+{
+	for (; bw != NULL; bw = bw->parent) {
+		if (bw->nsk_activated) {
+			continue;
+		}
+		bw->nsk_activated = true;
+		if (bw->nsk_ts_parked) {
+			NSLOG(netsurf, INFO, "TSPARK release bw %p", bw);
+			guit->misc->schedule(0, browser_window_unpark_frames,
+					     bw);
+		}
+	}
+}
+
+
+/**
+ * Put the empty document back into a frame a download left holding none.
+ *
+ * Scheduled rather than done on the spot: the conversion below runs inside an
+ * hlcache retrieval callback, and starting a second retrieval from there
+ * reenters the ring that call is still unwinding.
+ */
+static void browser_window_blank_frame(void *p)
+{
+	struct browser_window *bw = p;
+	nsurl *blank;
+
+	/* Something arrived in the meantime -- a second navigation, or the
+	 * blank load this is replacing finally landing. Leave it alone. */
+	if (bw->current_content != NULL || bw->loading_content != NULL) {
+		return;
+	}
+
+	if (nsurl_create("about:blank", &blank) != NSERROR_OK) {
+		return;
+	}
+
+	browser_window_navigate(bw, blank, NULL, BW_NAVIGATE_UNVERIFIABLE,
+				NULL, NULL, NULL);
+	nsurl_unref(blank);
+}
+
+
+/**
  * Transfer the loading_content to a new download window.
  */
 static void
@@ -685,10 +1040,31 @@ browser_window_convert_to_download(struct browser_window *bw,
 	}
 
 	/* remove content from browser window */
+	browser_window_iframes_drop_page(bw, bw->loading_content);
 	hlcache_handle_release(bw->loading_content);
 	bw->loading_content = NULL;
+	browser_window_history_abandon(bw);
 
 	browser_window_stop_throbber(bw);
+
+	/* Every in-tree <iframe> holds a document -- the initial about:blank
+	 * if nothing was ever loaded -- and that is exactly what a page reads
+	 * to find out how the download it just started went.
+	 *
+	 * This frame can be left holding none. A downloader creates the
+	 * frame, points it at about:blank and submits the export into it in
+	 * the same task, so the blank load is aborted by the submission
+	 * before it ever became current, and the submission then turns into
+	 * a download that puts nothing in its place. Google Sheets reads
+	 * contentDocument on its exporter frame after every later export and
+	 * called a method on undefined: from the first PDF export onwards
+	 * every download still arrived, with "Сталася помилка" over it.
+	 *
+	 * Only frames: a top-level window that downloads keeps whatever page
+	 * it was showing, and has nothing to restore. */
+	if (bw->parent != NULL && bw->current_content == NULL) {
+		guit->misc->schedule(0, browser_window_blank_frame, bw);
+	}
 }
 
 
@@ -770,7 +1146,21 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 	case BROWSER_WINDOW_IFRAME:
 		/* Internal iframe browser window */
 		assert(bw->parent != NULL);
-		assert(bw->parent->current_content != NULL);
+
+		/* The parent may still be LOADING: browser_window_sync_iframes()
+		 * now builds a frame's context off the loading document too, so
+		 * that a script creating an <iframe> during its own parse gets
+		 * one (see the comment there). Everything below wants the
+		 * parent's LAYOUT -- extent, scroll, invalidation -- and there
+		 * is none until that document is converted. The frame keeps its
+		 * content and gets drawn by the parent's first reformat; this
+		 * update simply has nothing to do yet.
+		 *
+		 * Was an assert, and dailymotion.com tripped it the moment the
+		 * sync above started answering during the parse. */
+		if (bw->parent->current_content == NULL) {
+			break;
+		}
 
 		browser_window_update_extent(bw);
 
@@ -826,12 +1216,20 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 
 	/* close and release the current window content */
 	if (bw->current_content != NULL) {
+		/* Its iframe windows go now, with their descriptors severed:
+		 * the sync below would destroy them anyway, but by then this
+		 * content is neither current nor loading, so nothing would
+		 * clear the back-pointers -- and the content may live on in
+		 * the cache with a script still holding its nodes (the nike
+		 * shape, see browser_window_iframe_forget_window()). */
+		browser_window_iframes_drop_page(bw, bw->current_content);
 		content_close(bw->current_content);
 		hlcache_handle_release(bw->current_content);
 	}
 
 	bw->current_content = bw->loading_content;
 	bw->loading_content = NULL;
+	bw->kos_painted_content = NULL;
 
 	if (!bw->internal_nav) {
 		/* Transfer the fetch parameters */
@@ -848,7 +1246,11 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 	browser_window_get_dimensions(bw, &width, &height);
 	width /= bw->scale;
 	height /= bw->scale;
-	content_reformat(bw->current_content, false, width, height);
+	{
+		uint64_t prof_t0 = nsk_prof_begin();
+		content_reformat(bw->current_content, false, width, height);
+		nsk_prof_end(NSK_PROF_RFL_WINDOW, prof_t0);
+	}
 
 	/* history */
 	if (bw->history_add && bw->history && !bw->internal_nav) {
@@ -887,7 +1289,41 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 		 *  thumbnail (content_redraw), we need to do it after
 		 *  content_reformat.
 		 */
-		browser_window_history_add(bw, bw->current_content, bw->frag_id);
+		if (browser_window_history_has_provisional(bw)) {
+			/* The entry was opened when this document's scripts
+			 * came up; only the title and thumbnail were missing. */
+			browser_window_history_commit(bw, bw->current_content);
+		} else {
+			browser_window_history_add(bw, bw->current_content,
+						   bw->frag_id);
+		}
+	} else if (browser_window_history_has_provisional(bw)) {
+		/* A reload or a traversal: this navigation adds no entry, so
+		 * there is nothing here but to finish the one its scripts
+		 * adopted. Leaving it provisional would wedge every later
+		 * history update, which refuses to run while one is open. */
+		browser_window_history_commit(bw, bw->current_content);
+	}
+
+	/* A document loaded into a FRAME counts as visited, so `:visited`
+	 * matches a link to it. The block above cannot do this: it is gated on
+	 * the window having a history, and a frame window has none -- so a URL
+	 * the user demonstrably reached still came back `:link`, which is why
+	 * Acid3 paints "YOU SHOULD NOT SEE THIS AT ALL" in red instead of the
+	 * white its `#linktest:visited` rule asks for.
+	 *
+	 * The visit only, not the rest of the block's bookkeeping: no title, no
+	 * thumbnail, and deliberately no global_history_add(). Every advert
+	 * iframe on every page would otherwise land in the history the user
+	 * reads and in the address bar's completions, which is a different
+	 * thing from a URL being visited. */
+	if (bw->browser_window_type == BROWSER_WINDOW_IFRAME &&
+	    !bw->internal_nav) {
+		nsurl *url = hlcache_handle_get_url(bw->current_content);
+
+		if (url != NULL && urldb_add_url(url)) {
+			urldb_update_url_visit_data(url);
+		}
 	}
 
 	browser_window_remove_caret(bw, false);
@@ -906,8 +1342,9 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 	/* frames */
 	res = browser_window_create_frameset(bw);
 
-	/* iframes */
-	res = browser_window_create_iframes(bw);
+	/* iframes -- sync rather than create, since a reformat during the
+	 * layout above may already have brought them into being. */
+	res = browser_window_sync_iframes(bw);
 
 	/* Indicate page status may have changed */
 	if (res == NSERROR_OK) {
@@ -945,14 +1382,29 @@ browser_window_content_done(struct browser_window *bw)
 	browser_window_update_favicon(bw->current_content, bw, NULL);
 
 	if (browser_window_history_get_scroll(bw, &sx, &sy) == NSERROR_OK) {
-		scrollx = (int)((float)content_get_width(bw->current_content) * sx);
-		scrolly = (int)((float)content_get_height(bw->current_content) * sy);
-		rect.x0 = rect.x1 = scrollx;
-		rect.y0 = rect.y1 = scrolly;
-		if (browser_window_set_scroll(bw, &rect) != NSERROR_OK) {
-			NSLOG(netsurf, WARNING,
-			      "Unable to set browser scroll offsets to %d by %d",
-			      scrollx, scrolly);
+		/* Restoring the history scroll offsets here is meant for
+		 * back/forward navigation. On a fresh load the history entry
+		 * holds 0,0 — and DONE can arrive long after the user has
+		 * already scrolled down (late images / slow subresources),
+		 * yanking the view back to the top. If the user has scrolled
+		 * meanwhile, keep their position. */
+		int cur_x = 0, cur_y = 0;
+		bool user_scrolled = (bw->window != NULL &&
+				guit->window->get_scroll != NULL &&
+				guit->window->get_scroll(bw->window,
+						&cur_x, &cur_y) &&
+				(cur_x != 0 || cur_y != 0));
+
+		if (!user_scrolled) {
+			scrollx = (int)((float)content_get_width(bw->current_content) * sx);
+			scrolly = (int)((float)content_get_height(bw->current_content) * sy);
+			rect.x0 = rect.x1 = scrollx;
+			rect.y0 = rect.y1 = scrolly;
+			if (browser_window_set_scroll(bw, &rect) != NSERROR_OK) {
+				NSLOG(netsurf, WARNING,
+				      "Unable to set browser scroll offsets to %d by %d",
+				      scrollx, scrolly);
+			}
 		}
 	}
 
@@ -964,6 +1416,29 @@ browser_window_content_done(struct browser_window *bw)
 	if (bw->refresh_interval != -1) {
 		guit->misc->schedule(bw->refresh_interval * 10,
 				     browser_window_refresh, bw);
+	}
+
+	/* The iframe element in the parent document gets a load event
+	 * once per completed navigation, whatever the child's content
+	 * type -- images and XML included, and an internally navigated
+	 * error page counts as a completion too (firing here rather than
+	 * from the fetch-error handler keeps it to one event on that
+	 * path). Acid3 test 69 counts these. Last: the handler is page
+	 * script and can take this bw down with the box tree. */
+	if (bw->browser_window_type == BROWSER_WINDOW_IFRAME &&
+	    bw->parent != NULL) {
+		/* Through the descriptor, not bw->box: a frame nothing paints
+		 * has no box, and those are exactly the frames whose load
+		 * event a page is waiting on before it starts talking to
+		 * them. */
+		/* The parent can still be LOADING now that a frame gets its
+		 * context during the parse; the descriptors are on that
+		 * document either way. */
+		html_iframe_fire_load_event(
+			(bw->parent->current_content != NULL) ?
+				bw->parent->current_content :
+				bw->parent->loading_content,
+			bw);
 	}
 
 	return NSERROR_OK;
@@ -1392,9 +1867,14 @@ browser_window__handle_error(struct browser_window *bw,
 	}
 
 	if (c == bw->loading_content) {
+		browser_window_iframes_drop_page(bw, c);
 		bw->loading_content = NULL;
+		/* The document is not going to arrive, so neither is anything
+		 * its scripts asked to be remembered. */
+		browser_window_history_abandon(bw);
 	} else if (c == bw->current_content) {
 		bw->current_content = NULL;
+		bw->kos_painted_content = NULL;
 		browser_window_remove_caret(bw, false);
 	}
 
@@ -1411,6 +1891,31 @@ browser_window__handle_error(struct browser_window *bw,
 
 	case NSERROR_TIMEOUT:
 		res = browser_window__handle_timeout(bw, url);
+		break;
+
+	case NSERROR_NO_CONTENT:
+		/* 204/205: the navigation is abandoned and whatever is on
+		 * screen stays there (HTML "navigate": if the response status
+		 * is 204 or 205, return). A form posting to a "record this and
+		 * stay put" endpoint used to leave the window loading forever.
+		 * The handle has already been released and the history entry
+		 * abandoned above; all that is left is to stop looking busy. */
+		{
+			extern void nsk_log(const char *);
+			char b[200];
+
+			snprintf(b, sizeof(b),
+				 "NAV no-content: abandoned %.150s\n",
+				 nsurl_access(url));
+			nsk_log(b);
+		}
+		browser_window_stop_throbber(bw);
+		if (bw->current_content != NULL) {
+			browser_window_refresh_url_bar(bw);
+			browser_window_set_status(bw,
+				content_get_status_message(bw->current_content));
+		}
+		res = NSERROR_OK;
 		break;
 
 	default:
@@ -1452,6 +1957,23 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 	struct browser_window *bw = pw;
 	nserror res = NSERROR_OK;
 
+	/* A handle that outlived its window (see browser_window_is_live()).
+	 * Nothing here may touch bw; a GETTHREAD simply gets no thread. */
+	if (!browser_window_is_live(bw)) {
+		extern void nsk_log(const char *);
+		static int budget = 20;
+
+		if (budget > 0) {
+			char b[96];
+
+			budget--;
+			snprintf(b, sizeof(b), "BWSTALE bw=%p msg=%d h=%p\n",
+				 pw, (int) event->type, (void *) c);
+			nsk_log(b);
+		}
+		return NSERROR_OK;
+	}
+
 	switch (event->type) {
 	case CONTENT_MSG_SSL_CERTS:
 		/* SSL certificate information has arrived, store it */
@@ -1480,10 +2002,38 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 	case CONTENT_MSG_LOADING:
 		assert(bw->loading_content == c);
 
+		/* Tell the content which window it is loading into, well
+		 * before content_open() does.
+		 *
+		 * html_content::bw is set by html_open(), which runs at READY
+		 * -- i.e. after the parse, after the scripts. Everything a
+		 * script does before then sees a content with no window, and
+		 * one thing that needs one is <iframe>: a frame cannot get a
+		 * browsing context without browser_window_sync_iframes(), and
+		 * that takes the PARENT's window.
+		 *
+		 * So a frame created by a script in a document that is itself
+		 * still loading never got a context at all -- and, being an
+		 * iframe inside an iframe, that is most of the advertising and
+		 * measurement web. dailymotion.com's player document builds
+		 * its IMA frame that way and got the stand-in document back
+		 * (`IFRAMEWHY no-bw`, eight times), so the write into it went
+		 * nowhere and the whole page stayed blank.
+		 *
+		 * A separate field rather than an early html_open(): opening
+		 * is much more than this pointer (selection, objects) and is
+		 * not safe here, and code that reads ::bw to mean "on display"
+		 * must go on meaning that. */
+		if (content_get_type(c) == CONTENT_HTML) {
+			html_kos_note_owner_window(
+				hlcache_handle_get_content(c), bw);
+		}
+
 #ifdef WITH_THEME_INSTALL
 		if (content_get_type(c) == CONTENT_THEME) {
 			theme_install_start(c);
 			bw->loading_content = NULL;
+			browser_window_history_abandon(bw);
 			browser_window_stop_throbber(bw);
 		} else
 #endif
@@ -1546,8 +2096,10 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			/* recompute frameset */
 			browser_window_recalculate_frameset(bw);
 
-			/* recompute iframe positions, sizes and scrollbars */
-			browser_window_recalculate_iframes(bw);
+			/* Re-link, add or drop iframes to match the (possibly
+			 * rebuilt) box tree, then recompute their positions,
+			 * sizes and scrollbars. */
+			browser_window_sync_iframes(bw);
 		}
 
 		/* Hide any caret, but don't remove it */
@@ -1556,6 +2108,19 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 		if (!(event->data.background)) {
 			/* Reformatted content should be redrawn */
 			browser_window_update(bw, false);
+		} else if (c == bw->current_content && bw->window != NULL) {
+			/* `background` suppresses the blanket repaint, not
+			 * the document's new size. An incremental re-box
+			 * passes it (html_kos_reconvert paints its own narrow
+			 * band instead), and browser_window_update() is the
+			 * only thing that tells the front end the extent
+			 * changed -- so a page that builds itself from script
+			 * kept the scrollbar of its first layout. html5test.co
+			 * grew 1516 -> 6524 px through two incremental
+			 * re-boxes: the thumb still spanned 1516, hit the
+			 * bottom of its track a fifth of the way down the
+			 * page, and the wheel went on scrolling past it. */
+			browser_window_update_extent(bw);
 		}
 		break;
 
@@ -1602,17 +2167,54 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			 * window requires a new javascript thread object
 			 */
 			jsthread *thread;
-			assert(bw->loading_content == c);
+			/* The current content may ask too: an about:blank
+			 * frame that nsk_iframe_spin_blank() finished from
+			 * inside a script is already current, and has no
+			 * thread until something is inserted into it --
+			 * worldometers' Cloudflare stub put a <script> there
+			 * and died on this assert (2026-09-11). */
+			bool loading = (bw->loading_content == c);
+			assert(loading || bw->current_content == c);
+
+			/* Settle which heap this document belongs on before
+			 * making its context -- see browser_window__settle_
+			 * jsheap(). Done here rather than at window creation
+			 * because the answer is the document's origin, and
+			 * that is not known until its URL is. */
+			browser_window__settle_jsheap(bw,
+					hlcache_handle_get_url(c));
 
 			if (js_newthread(bw->jsheap,
 					 bw,
 					 hlcache_handle_get_content(c),
+					 bw->jsheap_borrowed,
 					 &thread) == NSERROR_OK) {
 				/* The content which is requesting the thread
 				 * is required to keep hold of it and
 				 * to destroy it when it is finished with it.
 				 */
 				*(event->data.jsthread) = thread;
+
+				/* Scripts are about to run in a document that
+				 * will not become current until it has been
+				 * parsed, so settle its history entry now:
+				 * pushState and location from an inline script
+				 * would otherwise act on the entry of the page
+				 * being replaced.
+				 *
+				 * history_add says whether this navigation adds
+				 * an entry. A reload does not, and neither does
+				 * a traversal -- which has already pre-moved
+				 * the current entry to its target -- so those
+				 * adopt the entry that is there instead. A
+				 * current document already has its entry. */
+				if (loading && bw->history != NULL &&
+				    !bw->internal_nav) {
+					browser_window_history_begin(bw,
+						hlcache_handle_get_url(c),
+						bw->frag_id,
+						bw->history_add);
+				}
 			}
 		}
 		break;
@@ -1829,9 +2431,89 @@ static void scheduled_reformat(void *vbw)
 }
 
 /* exported interface documented in desktop/browser_private.h */
+/* ------------------------------------------------------------------ *
+ * Live windows.
+ *
+ * Every browser_window between browser_window_initialise_common() and
+ * browser_window_destroy_internal(). Raw bw pointers outlive their window in
+ * more places than can be chased one by one: forbes.com (2026-09-21) had an
+ * iframe torn down while its document was still loading, and a GETTHREAD for
+ * that document still arrived at the freed bw -- a JS realm was built on it,
+ * and its first localStorage read walked the dead window's content handle.
+ * The callback and the storage-origin walk ask here first.
+ * ------------------------------------------------------------------ */
+static struct browser_window **bw_live;
+static unsigned int bw_live_n, bw_live_cap;
+
+static void browser_window__live_add(struct browser_window *bw)
+{
+	unsigned int i;
+
+	for (i = 0; i < bw_live_n; i++) {
+		if (bw_live[i] == bw) {
+			return;
+		}
+	}
+	if (bw_live_n == bw_live_cap) {
+		unsigned int cap = bw_live_cap ? bw_live_cap * 2 : 32;
+		struct browser_window **grown =
+			realloc(bw_live, cap * sizeof(*grown));
+
+		if (grown == NULL) {
+			return;
+		}
+		bw_live = grown;
+		bw_live_cap = cap;
+	}
+	bw_live[bw_live_n++] = bw;
+}
+
+static void browser_window__live_remove(struct browser_window *bw)
+{
+	unsigned int i;
+
+	for (i = 0; i < bw_live_n; i++) {
+		if (bw_live[i] == bw) {
+			bw_live[i] = bw_live[--bw_live_n];
+			return;
+		}
+	}
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
+bool browser_window_is_live(const struct browser_window *bw)
+{
+	unsigned int i;
+
+	if (bw == NULL) {
+		return false;
+	}
+	for (i = 0; i < bw_live_n; i++) {
+		if (bw_live[i] == bw) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
 nserror browser_window_destroy_internal(struct browser_window *bw)
 {
 	assert(bw);
+
+	browser_window__live_remove(bw);
+
+	/* Before anything else: a script in another heap may be holding this
+	 * window's handle, and must stop resolving it from here on. */
+	browser_window__forget_id(bw);
+	browser_window_post_message_drop(bw);
+	/* Windows whose closedown hook never ran (a frame torn down while
+	 * still loading) must not keep this bw either. Window.bnd. */
+	{
+		extern void js_window_forget_bw(struct browser_window *);
+
+		js_window_forget_bw(bw);
+	}
 
 	browser_window_destroy_children(bw);
 	browser_window_destroy_iframes(bw);
@@ -1850,6 +2532,8 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 	NSLOG(netsurf, INFO,
 	      "Clearing reformat schedule for browser window %p", bw);
 	guit->misc->schedule(-1, scheduled_reformat, bw);
+	guit->misc->schedule(-1, browser_window_blank_frame, bw);
+	guit->misc->schedule(-1, browser_window_unpark_frames, bw);
 
 	/* If this brower window is not the root window, and has focus, unset
 	 * the root browser window's focus pointer. */
@@ -1885,6 +2569,7 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 		hlcache_handle_release(bw->current_content);
 		bw->current_content = NULL;
 	}
+	bw->kos_painted_content = NULL;
 
 	if (bw->favicon.loading != NULL) {
 		hlcache_handle_abort(bw->favicon.loading);
@@ -1898,10 +2583,11 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 		bw->favicon.current = NULL;
 	}
 
-	if (bw->jsheap != NULL) {
+	if (bw->jsheap != NULL && !bw->jsheap_borrowed) {
 		js_destroyheap(bw->jsheap);
-		bw->jsheap = NULL;
 	}
+	bw->jsheap = NULL;
+	bw->jsheap_borrowed = false;
 
 	/* These simply free memory, so are safe here */
 
@@ -1962,7 +2648,10 @@ browser_window_set_scale_internal(struct browser_window *bw, float scale)
 
 	/* scale iframes */
 	for (i = 0; i < bw->iframe_count; i++) {
-		res = browser_window_set_scale_internal(&bw->iframes[i], scale);
+		if (bw->iframes[i] == NULL) {
+			continue;
+		}
+		res = browser_window_set_scale_internal(bw->iframes[i], scale);
 	}
 
 	return res;
@@ -2022,7 +2711,10 @@ browser_window_find_target_internal(struct browser_window *bw,
 
 	if (bw->iframes != NULL) {
 		for (i = 0; i < bw->iframe_count; i++) {
-			browser_window_find_target_internal(&bw->iframes[i],
+			if (bw->iframes[i] == NULL) {
+				continue;
+			}
+			browser_window_find_target_internal(bw->iframes[i],
 							    target,
 							    depth,
 							    page,
@@ -2104,6 +2796,11 @@ browser_window_mouse_click_internal(struct browser_window *bw,
 	hlcache_handle *c = bw->current_content;
 	const char *status = NULL;
 	browser_pointer_shape pointer = BROWSER_POINTER_DEFAULT;
+
+	if (mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_PRESS_2 |
+		     BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) {
+		browser_window_note_activation(bw);
+	}
 
 	if (bw->children) {
 		/* Browser window has children (frames) */
@@ -2217,6 +2914,9 @@ browser_window_mouse_click_internal(struct browser_window *bw,
 				    BROWSER_MOUSE_DRAG_2)) {
 			browser_window_page_drag_start(bw, x, y);
 			browser_window_set_pointer(bw, BROWSER_POINTER_MOVE);
+		} else {
+			/* An mp3 opened as the page: its player bar. */
+			content_mouse_action(c, bw, mouse, x, y);
 		}
 		break;
 	}
@@ -2239,6 +2939,11 @@ browser_window_mouse_track_internal(struct browser_window *bw,
 	hlcache_handle *c = bw->current_content;
 	const char *status = NULL;
 	browser_pointer_shape pointer = BROWSER_POINTER_DEFAULT;
+
+	/* a press reaches a frame through here, not mouse_click */
+	if (mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_PRESS_2)) {
+		browser_window_note_activation(bw);
+	}
 
 	if (bw->window != NULL && bw->drag.window && bw != bw->drag.window) {
 		/* This is the root browser window and there's an active drag
@@ -2603,6 +3308,8 @@ browser_window_redraw(struct browser_window *bw,
 	struct content_redraw_data data;
 	struct rect content_clip;
 	nserror res;
+	hlcache_handle *paint;
+	bool paint_loading;
 
 	if (bw == NULL) {
 		NSLOG(netsurf, INFO, "NULL browser window");
@@ -2612,7 +3319,34 @@ browser_window_redraw(struct browser_window *bw,
 	x /= bw->scale;
 	y /= bw->scale;
 
-	if ((bw->current_content == NULL) &&
+	/* ColibriOS: a document that is still LOADING but already has a
+	 * layout is the one to show. A real browser paints the page as
+	 * soon as it has first content; here the content only becomes
+	 * current at READY, which a deferred script of 50 s (worldometers,
+	 * an in-browser type compiler; bbc/expedia/fidelity, bot sensors)
+	 * pushes past the reader's patience -- the window showed white or
+	 * the previous page for the whole of it. The layout comes from
+	 * html_kos_ensure_layout(), which the front end asks for from the
+	 * script engine's interrupt tick once a run has gone long. */
+	paint = browser_window_kos_paint_content(bw);
+	paint_loading = (paint != NULL && paint != bw->current_content);
+	{
+		extern void nsk_log(const char *);
+		static int budget = 60;
+
+		if (paint_loading && budget > 0) {
+			char b[128];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "BWPAINT loading st=%d x=%d y=%d clip=%d,%d,%d,%d\n",
+				 (int) content_get_status(paint), x, y,
+				 clip->x0, clip->y0, clip->x1, clip->y1);
+			nsk_log(b);
+		}
+	}
+
+	if ((paint == NULL) &&
 	    (bw->children == NULL)) {
 		/* Browser window has no content, render blank fill */
 		ctx->plot->clip(ctx, clip);
@@ -2690,11 +3424,11 @@ browser_window_redraw(struct browser_window *bw,
 
 	/* Handle browser windows with content to redraw */
 
-	content_type = content_get_type(bw->current_content);
+	content_type = content_get_type(paint);
 	if (content_type != CONTENT_HTML && content_type != CONTENT_TEXTPLAIN) {
 		/* Set render area according to scale */
-		width = content_get_width(bw->current_content) * bw->scale;
-		height = content_get_height(bw->current_content) * bw->scale;
+		width = content_get_width(paint) * bw->scale;
+		height = content_get_height(paint) * bw->scale;
 
 		/* Non-HTML may not fill viewport to extents, so plot white
 		 * background fill */
@@ -2709,7 +3443,44 @@ browser_window_redraw(struct browser_window *bw,
 	data.width = width;
 	data.height = height;
 
-	data.background_colour = 0xFFFFFF;
+	/* Where this viewport is scrolled to, so the content can put its
+	 * `position: fixed` boxes back on the viewport rather than leaving
+	 * them at the document origin they were laid out at. The offset the
+	 * front end owns (the framebuffer window scrolls itself, and already
+	 * subtracted it from `x`/`y` above) is invisible to the scrollbars,
+	 * so ask the browser window rather than reading them again. */
+	{
+		int sx = 0, sy = 0;
+
+		(void) browser_window_get_scroll(bw, &sx, &sy);
+		data.scroll_x = sx;
+		data.scroll_y = sy;
+	}
+
+	/* The scroll position belongs to the current content; the loading
+	 * one starts at its origin. */
+	if (paint_loading) {
+		data.x = x;
+		data.y = y;
+		data.scroll_x = 0;
+		data.scroll_y = 0;
+	}
+
+	/* An IFRAME's canvas is only opaque if the document inside it paints
+	 * one: with no background on :root or <body> the parent page shows
+	 * straight through, which is what every overlay served in an iframe
+	 * relies on. bbc.com's consent dialog is one -- Sourcepoint's
+	 * `sp_message_container` is a fixed, full-viewport iframe laid over
+	 * the BBC's own `rgba(0,0,0,.95)` backdrop -- and filling it white
+	 * painted the backdrop out entirely (the knockout plotter drops a
+	 * rectangle a later opaque one covers), leaving a white frame around
+	 * the dialog wherever the iframe's canvas reached past the document's
+	 * own laid-out viewport. html_redraw() skips the fill for
+	 * NS_TRANSPARENT and paints the document's own background if it has
+	 * one, so an ordinary opaque page in an iframe is unaffected. */
+	data.background_colour =
+			(bw->browser_window_type == BROWSER_WINDOW_IFRAME) ?
+			NS_TRANSPARENT : 0xFFFFFF;
 	data.scale = bw->scale;
 	data.repeat_x = false;
 	data.repeat_y = false;
@@ -2730,9 +3501,16 @@ browser_window_redraw(struct browser_window *bw,
 		if (y1 < content_clip.y1) content_clip.y1 = y1;
 	}
 
-	/* Render the content */
-	plot_ok &= content_redraw(bw->current_content, &data,
-				  &content_clip, &new_ctx);
+	/* Render the content. The loading document is still `locked`
+	 * (content_convert set it and only READY clears it), and
+	 * content_redraw() draws nothing for a locked content. */
+	if (paint_loading) {
+		plot_ok &= content_kos_redraw_loading(paint, &data,
+						      &content_clip, &new_ctx);
+	} else {
+		plot_ok &= content_redraw(paint, &data,
+					  &content_clip, &new_ctx);
+	}
 
 	/* Back to full clip rect */
 	new_ctx.plot->clip(&new_ctx, clip);
@@ -2740,6 +3518,20 @@ browser_window_redraw(struct browser_window *bw,
 	if (!bw->window) {
 		/* Render scrollbars */
 		int off_x, off_y;
+		colour sb_thumb = 0, sb_track = 0;
+		bool sb_custom = false;
+
+		/* scrollbar-color on the document's root element */
+		if (content_get_type(paint) == CONTENT_HTML) {
+			sb_custom = html_scrollbar_colours(
+					hlcache_handle_get_content(paint),
+					&sb_thumb, &sb_track);
+		}
+		scrollbar_set_colours(bw->scroll_x, sb_custom, sb_thumb,
+				sb_track);
+		scrollbar_set_colours(bw->scroll_y, sb_custom, sb_thumb,
+				sb_track);
+
 		if (bw->scroll_x != NULL) {
 			browser_window_get_scrollbar_pos(bw, true,
 							 &off_x, &off_y);
@@ -2955,12 +3747,25 @@ bool browser_window_can_select(struct browser_window *bw)
 /* exported interface, documented in netsurf/browser_window.h */
 char * browser_window_get_selection(struct browser_window *bw)
 {
-	assert(bw->window);
-	assert(bw->parent == NULL);
+	if (bw == NULL) {
+		return NULL;
+	}
+
+	/* The selection belongs to the tab, not to whichever frame asked for
+	 * it. window.getSelection() called from inside an iframe arrives here
+	 * with that iframe's browser_window -- which has no gui window and no
+	 * parent-less root -- and both assertions then killed the process
+	 * outright. chatgpt.com reaches this on an ordinary keystroke in its
+	 * composer, so the browser died on the page rather than the page
+	 * misbehaving. Climb to the tab and answer for it. */
+	while (bw->parent != NULL) {
+		bw = bw->parent;
+	}
 
 	if (bw->selection.bw == NULL ||
-	    bw->selection.bw->current_content == NULL)
+	    bw->selection.bw->current_content == NULL) {
 		return NULL;
+	}
 
 	return content_get_selection(bw->selection.bw->current_content);
 }
@@ -3066,10 +3871,58 @@ browser_window_debug_dump(struct browser_window *bw,
 			  FILE *f,
 			  enum content_debug op)
 {
+	nserror res = NSERROR_OK;
+	int i;
+
 	if (bw->current_content != NULL) {
-		return content_debug_dump(bw->current_content, f, op);
+		res = content_debug_dump(bw->current_content, f, op);
 	}
-	return NSERROR_OK;
+
+	/* An IFRAME's document has its own box tree, and nothing outside this
+	 * process can produce it: the markup is usually built by script inside
+	 * the frame (Sourcepoint's consent dialog is one), so a dump that stops
+	 * at the <IFRAME> box leaves the boxes that actually went wrong
+	 * unreadable. Dump each of them under a header naming the geometry the
+	 * frame was laid out with -- the box it fills, the viewport left after
+	 * its scrollbars, and the extent the content reported, which is what
+	 * decided whether those scrollbars exist at all. */
+	for (i = 0; i < bw->iframe_count; i++) {
+		struct browser_window *ifr = bw->iframes[i];
+		nserror ires;
+
+		if (ifr == NULL) {
+			continue;
+		}
+
+		fprintf(f, "\n=== IFRAME %d/%d bw=%p box=%p box_wh=%dx%d "
+			"bw_wh=%dx%d "
+			"viewport=%dx%d scroll_x=%d scroll_y=%d "
+			"content_wh=%dx%d %s\n",
+			i + 1, bw->iframe_count, (void *) ifr,
+			(void *) ifr->box,
+			ifr->box != NULL ? ifr->box->width : -1,
+			ifr->box != NULL ? ifr->box->height : -1,
+			ifr->width, ifr->height,
+			ifr->width - (ifr->scroll_y != NULL ?
+					SCROLLBAR_WIDTH : 0),
+			ifr->height - (ifr->scroll_x != NULL ?
+					SCROLLBAR_WIDTH : 0),
+			ifr->scroll_x != NULL, ifr->scroll_y != NULL,
+			ifr->current_content != NULL ?
+				content_get_width(ifr->current_content) : -1,
+			ifr->current_content != NULL ?
+				content_get_height(ifr->current_content) : -1,
+			ifr->current_content != NULL ?
+				nsurl_access(hlcache_handle_get_url(
+					ifr->current_content)) : "(no content)");
+
+		ires = browser_window_debug_dump(ifr, f, op);
+		if (ires != NSERROR_OK && res == NSERROR_OK) {
+			res = ires;
+		}
+	}
+
+	return res;
 }
 
 
@@ -3190,6 +4043,8 @@ browser_window_initialise_common(enum browser_window_create_flags flags,
 	nserror err;
 	assert(bw);
 
+	browser_window__live_add(bw);
+
 	/* new javascript context for each window/(i)frame */
 	err = js_newheap(nsoption_int(script_timeout), &bw->jsheap);
 	if (err != NSERROR_OK)
@@ -3267,6 +4122,16 @@ nserror browser_window_refresh_url_bar(struct browser_window *bw)
 		/* Throbbing and we have loading parameters, use those */
 		url = bw->loading_parameters.url;
 		ret = browser_window_refresh_url_bar_internal(bw, url);
+	} else if (bw->internal_nav == false && bw->history != NULL &&
+		   bw->history->current != NULL &&
+		   nsurl_compare(bw->history->current->page.url,
+				 hlcache_handle_get_url(bw->current_content),
+				 NSURL_WITH_FRAGMENT) == false) {
+		/* pushState has moved the address away from the fetched URL.
+		 * It carries its own fragment, so bw->frag_id -- which
+		 * describes the fetch -- must not be recombined onto it. */
+		ret = browser_window_refresh_url_bar_internal(bw,
+					bw->history->current->page.url);
 	} else if (bw->frag_id == NULL) {
 		if (bw->internal_nav) {
 			url = bw->loading_parameters.url;
@@ -3295,6 +4160,93 @@ nserror browser_window_refresh_url_bar(struct browser_window *bw)
 }
 
 
+/**
+ * Did the document fragment change between \a old and \a new?
+ *
+ * Either side may be NULL, meaning "no fragment"; going from no fragment to one
+ * (and back) counts as a change. Interned strings, so identity is equality.
+ */
+static bool browser_window_frag_changed(lwc_string *old_frag,
+					lwc_string *new_frag)
+{
+	bool same = false;
+
+	if (old_frag == new_frag) {
+		return false;
+	}
+	if (old_frag == NULL || new_frag == NULL) {
+		return true;
+	}
+	if (lwc_string_isequal(old_frag, new_frag, &same) != lwc_error_ok) {
+		return true;
+	}
+
+	return !same;
+}
+
+/**
+ * Build the {"oldURL":...,"newURL":...} a hashchange carries.
+ *
+ * The window-event channel takes one JSON string, which is how the two members
+ * reach the JS side without desktop/ having to know what a JS value is.
+ *
+ * \return false if it would not fit, in which case the event is fired without
+ *         its URLs rather than with truncated ones.
+ */
+static bool browser_window_hash_json(const char *old_url, const char *new_url,
+				     char *buf, size_t len)
+{
+	static const char *const key[2] = { "{\"oldURL\":\"", "\",\"newURL\":\"" };
+	const char *const val[2] = { old_url, new_url };
+	size_t o = 0;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		const char *p;
+		size_t klen = strlen(key[i]);
+
+		if (o + klen >= len) {
+			return false;
+		}
+		memcpy(buf + o, key[i], klen);
+		o += klen;
+
+		/* A URL can hold a quote or a backslash (both legal in a path,
+		 * and percent-decoding is not our business here); unescaped
+		 * they would end the JSON string early and the whole object
+		 * would fail to parse, losing the event's members. */
+		for (p = val[i]; p != NULL && *p != '\0'; p++) {
+			if (*p == '"' || *p == '\\') {
+				if (o + 2 >= len) {
+					return false;
+				}
+				buf[o++] = '\\';
+				buf[o++] = *p;
+			} else if ((unsigned char) *p < 0x20) {
+				if (o + 6 >= len) {
+					return false;
+				}
+				o += snprintf(buf + o, len - o, "\\u%04x",
+					      (unsigned) (unsigned char) *p);
+			} else {
+				if (o + 1 >= len) {
+					return false;
+				}
+				buf[o++] = *p;
+			}
+		}
+	}
+
+	if (o + 3 >= len) {
+		return false;
+	}
+	buf[o++] = '"';
+	buf[o++] = '}';
+	buf[o] = '\0';
+
+	return true;
+}
+
 /* exported interface documented in netsurf/browser_window.h */
 nserror
 browser_window_navigate(struct browser_window *bw,
@@ -3314,6 +4266,7 @@ browser_window_navigate(struct browser_window *bw,
 	nserror error;
 	bool is_internal = false;
 	struct browser_fetch_parameters params, *pass_params = NULL;
+	lwc_string *old_frag_id = NULL;
 
 	assert(bw);
 	assert(url);
@@ -3407,15 +4360,41 @@ browser_window_navigate(struct browser_window *bw,
 		return error;
 	}
 
-	if (bw->frag_id != NULL) {
-		lwc_string_unref(bw->frag_id);
-	}
+	/* Kept over the fragment branch below: hashchange is only raised when
+	 * the fragment actually changes, and by then bw->frag_id is the new
+	 * one. Owned here, released on both exits. */
+	old_frag_id = bw->frag_id;
 	bw->frag_id = NULL;
 
-	if (nsurl_has_component(url, NSURL_FRAGMENT)) {
+	/* Navigation trace. Session log only -- the debug board is a small
+	 * shared ring and costs one int-0x40 per character. */
+	{
+		extern void nsk_log(const char *);
+		/* live= is the allocator's own in-use total, which is the only
+		 * honest retention number here: the process footprint (mem=)
+		 * never falls, because dlmalloc hands almost nothing back to
+		 * the kernel. Per navigation is the granularity that matters --
+		 * what a visited page leaves behind is what eventually meets
+		 * `free=4K`. */
+		extern unsigned int nsk_live_kb(void);
+		extern unsigned int nsk_used_ram_kb(void);
+		extern unsigned int nsk_free_ram_kb(void);
+		char b[340];
+		snprintf(b, sizeof(b),
+			 "NSDBG navigate flags=%x live=%uK mem=%uK free=%uK "
+			 "url=%s\n",
+			 (unsigned)flags, nsk_live_kb(), nsk_used_ram_kb(),
+			 nsk_free_ram_kb(), nsurl_access(url));
+		nsk_log(b);
+	}
+
+	if (nsurl_has_component(url, NSURL_FRAGMENT) ||
+	    (flags & BW_NAVIGATE_FRAGMENT) != 0) {
 		bool same_url = false;
 
-		bw->frag_id = nsurl_get_component(url, NSURL_FRAGMENT);
+		if (nsurl_has_component(url, NSURL_FRAGMENT)) {
+			bw->frag_id = nsurl_get_component(url, NSURL_FRAGMENT);
+		}
 
 		/* Compare new URL with existing one (ignoring fragments) */
 		if ((bw->current_content != NULL) &&
@@ -3426,12 +4405,71 @@ browser_window_navigate(struct browser_window *bw,
 				NSURL_COMPLETE);
 		}
 
+		/* Clicked while its own document still loads: that document is
+		 * loading_content, current_content is the page it replaces.
+		 * Stay put; frag_id is applied when it becomes current. */
+		if (same_url == false &&
+		    fetch_is_post == false &&
+		    (nsurl_has_component(url, NSURL_QUERY) == false ||
+		     (flags & BW_NAVIGATE_FRAGMENT) != 0) &&
+		    bw->loading_content != NULL &&
+		    hlcache_handle_get_url(bw->loading_content) != NULL &&
+		    nsurl_compare(url,
+				  hlcache_handle_get_url(bw->loading_content),
+				  NSURL_COMPLETE)) {
+			extern void nsk_log(const char *);
+
+			nsurl_unref(url);
+			if (referrer != NULL) {
+				nsurl_unref(referrer);
+			}
+			if (old_frag_id != NULL) {
+				lwc_string_unref(old_frag_id);
+			}
+			nsk_log("NSDBG same-document while loading, no refetch\n");
+			return NSERROR_OK;
+		}
+
 		/* if we're simply moving to another ID on the same page,
 		 * don't bother to fetch, just update the window.
 		 */
+		/* The query test keeps a GET form with action="#" submitting;
+		 * a fragment-only href is same-document on a ?query page too. */
 		if ((same_url) &&
 		    (fetch_is_post == false) &&
-		    (nsurl_has_component(url, NSURL_QUERY) == false)) {
+		    (nsurl_has_component(url, NSURL_QUERY) == false ||
+		     (flags & BW_NAVIGATE_FRAGMENT) != 0)) {
+			char hash_json[1024];
+			bool hash_fire;
+			bool hash_urls = false;
+
+			hash_fire = browser_window_frag_changed(old_frag_id,
+								bw->frag_id) &&
+					bw->current_content != NULL;
+
+			/* Both URLs while `url` is still alive: it is released
+			 * immediately below, and the event goes out later. */
+			if (hash_fire) {
+				nsurl *doc = hlcache_handle_get_url(
+						bw->current_content);
+				nsurl *old_url = NULL;
+				const char *old_s = nsurl_access(doc);
+
+				if (old_frag_id != NULL &&
+				    nsurl_refragment(doc, old_frag_id,
+						     &old_url) == NSERROR_OK) {
+					old_s = nsurl_access(old_url);
+				}
+
+				hash_urls = browser_window_hash_json(old_s,
+						nsurl_access(url), hash_json,
+						sizeof(hash_json));
+
+				if (old_url != NULL) {
+					nsurl_unref(old_url);
+				}
+			}
+
 			nsurl_unref(url);
 
 			if (referrer != NULL) {
@@ -3449,8 +4487,58 @@ browser_window_navigate(struct browser_window *bw,
 			if (bw->current_content != NULL) {
 				browser_window_refresh_url_bar(bw);
 			}
+			{
+				extern void nsk_log(const char *);
+				nsk_log("NSDBG same-document, no refetch\n");
+			}
+
+			/* HTML 7.11.5: a same-document navigation that changes
+			 * the fragment raises hashchange at the window. Nothing
+			 * used to raise it at all, so the common menu fallback
+			 *
+			 *   window.onhashchange = () => openPage()
+			 *
+			 * never ran and pages that switch panes on the hash
+			 * stayed on whatever pane loaded first. Not fired when
+			 * the fragment is unchanged (re-clicking the same
+			 * anchor), which is also what the spec asks for. */
+			if (hash_fire) {
+				content_fire_window_event(bw->current_content,
+						"hashchange",
+						hash_urls ? hash_json : NULL);
+			}
+
+			if (old_frag_id != NULL) {
+				lwc_string_unref(old_frag_id);
+			}
+
 			return NSERROR_OK;
 		}
+	}
+
+	if (old_frag_id != NULL) {
+		lwc_string_unref(old_frag_id);
+		old_frag_id = NULL;
+	}
+
+	{
+		extern void nsk_log(const char *);
+		nsk_log("NSDBG FULL REFETCH (document reloads)\n");
+	}
+
+	/* A replace-style navigation (location.replace, a meta refresh) out of
+	 * a document that is still loading and has opened a NEW entry of its
+	 * own replaces that entry -- which the stop below is about to throw
+	 * away, leaving the parent current. Without the flag the replacement
+	 * would adopt the parent and overwrite it: DuckDuckGo's /l/ redirect
+	 * page calls location.replace from an inline script, and the search
+	 * results page it was clicked from vanished from Back. */
+	if ((flags & BW_NAVIGATE_HISTORY) == 0 &&
+	    bw->loading_content != NULL &&
+	    bw->history != NULL &&
+	    bw->history->provisional != NULL &&
+	    bw->history->provisional_adopted == false) {
+		flags |= BW_NAVIGATE_HISTORY;
 	}
 
 	browser_window_stop(bw);
@@ -3553,10 +4641,17 @@ navigate_internal_real(struct browser_window *bw,
 	browser_window_set_status(bw, messages_get("Loading"));
 	bw->history_add = (params->flags & BW_NAVIGATE_HISTORY);
 
-	/* Verifiable fetches may trigger a download */
-	if (!(params->flags & BW_NAVIGATE_UNVERIFIABLE)) {
-		fetch_flags |= HLCACHE_RETRIEVE_MAY_DOWNLOAD;
-	}
+	/* Any navigation may end in a download, an iframe's included.
+	 *
+	 * This used to be gated on the fetch being verifiable, which in
+	 * practice meant "not an iframe or frame". Every site that downloads
+	 * a generated file does it by pointing a hidden iframe at the export
+	 * URL -- Google Docs/Sheets "Download as ..." is exactly that shape --
+	 * so the one navigation that must be allowed to become a download was
+	 * the one that never could. The zip came down whole (3 MB, 200,
+	 * application/zip) and then died in hlcache as an unacceptable type,
+	 * and the user got an error page instead of a file. */
+	fetch_flags |= HLCACHE_RETRIEVE_MAY_DOWNLOAD;
 
 	res = hlcache_handle_retrieve(params->url,
 				      fetch_flags | HLCACHE_RETRIEVE_SNIFF_TYPE,
@@ -3917,6 +5012,131 @@ nsurl* browser_window_access_url(const struct browser_window *bw)
 
 
 /* Exported interface, documented in include/netsurf/browser_window.h */
+nsurl *browser_window_access_document_url(const struct browser_window *bw)
+{
+	assert(bw != NULL);
+
+	/* pushState moves the document's address without refetching, so the
+	 * content's URL is no longer what the page should be told it is. The
+	 * current history entry is: after a real navigation it holds the same
+	 * URL as the content, and after a push or a same-document traversal it
+	 * holds the pushed one.
+	 *
+	 * While throbbing the entry usually still describes the page being
+	 * replaced, so it is not to be trusted -- unless the loading document
+	 * has already opened an entry of its own, in which case the current
+	 * entry is precisely the loading document's address. Internal
+	 * navigations have no entry at all.
+	 */
+	if (bw->internal_nav == false &&
+	    bw->history != NULL &&
+	    bw->history->current != NULL &&
+	    ((bw->throbbing == false && bw->current_content != NULL) ||
+	     bw->history->provisional != NULL)) {
+		/* With the fragment: this is what the page is told its address
+		 * is, and an anchor click leaves the fragment on the entry
+		 * rather than in the URL. */
+		return browser_window_history_entry_url_full(
+				bw->history->current);
+	}
+
+	return browser_window_access_url(bw);
+}
+
+
+/* Exported interface, documented in include/netsurf/browser_window.h */
+bool browser_window_nav_blocked(struct browser_window *bw, struct nsurl *url)
+{
+#ifdef _KOLIBRIOS
+	struct nsurl *doc;
+	lwc_string *th, *dh;
+	bool blocked = false;
+
+	if (bw == NULL || url == NULL || !nsk_adblock_enabled()) {
+		return false;
+	}
+
+	/* The address the SCRIPT belongs to, so a third-party frame is judged
+	 * against its own document rather than the tab's. */
+	doc = browser_window_access_document_url(bw);
+	if (doc == NULL) {
+		return false;
+	}
+
+	th = nsurl_get_component(url, NSURL_HOST);
+	dh = nsurl_get_component(doc, NSURL_HOST);
+	if (th != NULL && dh != NULL) {
+		blocked = nsk_adblock_check(lwc_string_data(th),
+					    lwc_string_length(th),
+					    lwc_string_data(dh),
+					    lwc_string_length(dh));
+	}
+	if (th != NULL) {
+		lwc_string_unref(th);
+	}
+	if (dh != NULL) {
+		lwc_string_unref(dh);
+	}
+
+	if (blocked) {
+		extern void nsk_log(const char *);
+		char b[300];
+
+		snprintf(b, sizeof(b), "ADBLOCK nav %.240s\n",
+			 nsurl_access(url));
+		nsk_log(b);
+	}
+
+	return blocked;
+#else
+	(void) bw;
+	(void) url;
+	return false;
+#endif
+}
+
+
+/* Exported interface, documented in include/netsurf/browser_window.h */
+bool browser_window_is_current_document(const struct browser_window *bw,
+					struct content *c)
+{
+	if (bw == NULL || c == NULL) {
+		return false;
+	}
+
+	if (bw->current_content != NULL &&
+	    hlcache_handle_get_content(bw->current_content) == c) {
+		return true;
+	}
+
+	/* A document that is still parsing speaks for the window as soon as it
+	 * has opened its own history entry: from that point the window's
+	 * address and history describe it rather than the page on display. */
+	if (bw->loading_content != NULL &&
+	    bw->history != NULL &&
+	    bw->history->provisional != NULL &&
+	    hlcache_handle_get_content(bw->loading_content) == c) {
+		return true;
+	}
+
+	return false;
+}
+
+
+/* Exported interface, documented in include/netsurf/browser_window.h */
+nsurl *browser_window_access_referrer(const struct browser_window *bw)
+{
+	assert(bw != NULL);
+
+	/* The referrer is recorded with the fetch parameters, which move from
+	 * loading_ to current_ when the navigation commits. Reading the
+	 * current set is what a document should see: the loading set belongs
+	 * to a page that has not replaced this one yet. */
+	return bw->current_parameters.referrer;
+}
+
+
+/* Exported interface, documented in include/netsurf/browser_window.h */
 nserror
 browser_window_get_url(struct browser_window *bw, bool fragment,nsurl** url_out)
 {
@@ -3942,6 +5162,19 @@ browser_window_get_url(struct browser_window *bw, bool fragment,nsurl** url_out)
 
 	*url_out = url;
 	return NSERROR_OK;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+void browser_window_refresh_title(struct browser_window *bw)
+{
+	if (bw == NULL || bw->current_content == NULL ||
+	    bw->browser_window_type != BROWSER_WINDOW_NORMAL ||
+	    bw->window == NULL) {
+		return;
+	}
+	guit->window->set_title(bw->window,
+				content_get_title(bw->current_content));
 }
 
 
@@ -3989,19 +5222,290 @@ struct hlcache_handle *browser_window_get_content(struct browser_window *bw)
 
 
 /* Exported interface, documented in netsurf/browser_window.h */
+struct hlcache_handle *browser_window_get_loading_content(
+		struct browser_window *bw)
+{
+	return bw->loading_content;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+bool browser_window_is_replacing(struct browser_window *bw)
+{
+	struct browser_window *top = bw;
+
+	if (top == NULL)
+		return false;
+	while (top->parent != NULL)
+		top = top->parent;
+
+	return top->loading_content != NULL;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+struct browser_window *browser_window_get_parent(struct browser_window *bw)
+{
+	return bw != NULL ? bw->parent : NULL;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+int browser_window_get_child_count(struct browser_window *bw)
+{
+	return bw != NULL ? bw->iframe_count : 0;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+struct browser_window *
+browser_window_get_child(struct browser_window *bw, int index)
+{
+	if (bw == NULL || bw->iframes == NULL ||
+	    index < 0 || index >= bw->iframe_count) {
+		return NULL;
+	}
+
+	return bw->iframes[index];
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Window handles.
+ *
+ * A flat table of the live windows that have ever been asked for a handle.
+ * There are a handful of these at most -- one per frame on screen -- so a
+ * linear scan is not worth improving on, and it keeps the registry to two
+ * short functions with no allocation on the lookup path.
+ * ------------------------------------------------------------------ */
+
+static struct browser_window **bw_id_table;
+static uint32_t bw_id_table_len;
+static uint32_t bw_id_next = 1;
+
+/* A window handle that outlives its window is a use-after-free reachable from
+ * page script, and the crash it makes lands far away -- inside
+ * content_get_type(), on a garbage handle read out of the dead struct. The
+ * table's whole life fits in a few dozen lines, so trace it. Budgeted. */
+static void bw_id_trace(const char *what, struct browser_window *bw,
+			uint32_t id, uint32_t slot)
+{
+	extern void nsk_log(const char *);
+	static int budget = 60;
+	char b[128];
+
+	if (budget <= 0) {
+		return;
+	}
+	budget--;
+
+	snprintf(b, sizeof(b), "BWID %s id=%u bw=%p slot=%u\n",
+		 what, id, (void *) bw, slot);
+	nsk_log(b);
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
+uint32_t browser_window_get_id(struct browser_window *bw)
+{
+	uint32_t slot;
+
+	if (bw == NULL) {
+		return 0;
+	}
+	if (bw->id != 0) {
+		return bw->id;
+	}
+
+	for (slot = 0; slot < bw_id_table_len; slot++) {
+		if (bw_id_table[slot] == NULL) {
+			break;
+		}
+	}
+	if (slot == bw_id_table_len) {
+		struct browser_window **grown;
+		uint32_t want = bw_id_table_len ? bw_id_table_len * 2 : 8;
+
+		grown = realloc(bw_id_table, want * sizeof(*grown));
+		if (grown == NULL) {
+			return 0;
+		}
+		memset(grown + bw_id_table_len, 0,
+		       (want - bw_id_table_len) * sizeof(*grown));
+		bw_id_table = grown;
+		bw_id_table_len = want;
+	}
+
+	/* The counter is never rewound, so a handle held by a script that
+	 * outlives its window resolves to NULL rather than to whatever window
+	 * happened to take the slot next. */
+	bw->id = bw_id_next++;
+	bw_id_table[slot] = bw;
+	bw_id_trace("reg", bw, bw->id, slot);
+
+	return bw->id;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+struct browser_window *browser_window_from_id(uint32_t id)
+{
+	uint32_t slot;
+
+	if (id == 0) {
+		return NULL;
+	}
+
+	for (slot = 0; slot < bw_id_table_len; slot++) {
+		if (bw_id_table[slot] != NULL &&
+		    bw_id_table[slot]->id == id) {
+			return bw_id_table[slot];
+		}
+	}
+
+	return NULL;
+}
+
+
+/**
+ * Drop a window from the handle table as it is destroyed.
+ */
+static void browser_window__forget_id(struct browser_window *bw)
+{
+	uint32_t slot;
+
+	/* No `bw->id == 0` shortcut: the id is what a stale slot would be
+	 * found BY, and a window whose id was already cleared can still be
+	 * pointed at by one. The scan is over a handful of slots. */
+
+	/* Every slot, not just the first: a window that was re-registered
+	 * while it was being torn down (see browser_window_post_message_drop)
+	 * could appear twice, and leaving the second copy behind is exactly
+	 * the dangling entry this is here to prevent. */
+	for (slot = 0; slot < bw_id_table_len; slot++) {
+		if (bw_id_table[slot] == bw) {
+			bw_id_table[slot] = NULL;
+			bw_id_trace("forget", bw, bw->id, slot);
+		}
+	}
+	bw->id = 0;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+hlcache_handle *browser_window_kos_paint_content(struct browser_window *bw)
+{
+	if (bw == NULL) {
+		return NULL;
+	}
+	if (bw->loading_content != NULL &&
+	    html_kos_has_layout(bw->loading_content)) {
+		return bw->loading_content;
+	}
+	return bw->current_content;
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
+hlcache_handle *browser_window_kos_load_content(struct browser_window *bw)
+{
+	if (bw == NULL) {
+		return NULL;
+	}
+	return bw->loading_content != NULL ?
+			bw->loading_content : bw->current_content;
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
+struct hlcache_handle *browser_window_kos_navigating(struct browser_window *bw)
+{
+	if (bw == NULL) {
+		return NULL;
+	}
+	return bw->loading_content;
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
+bool browser_window_kos_first_paint_pending(struct browser_window *bw)
+{
+	hlcache_handle *paint;
+
+	if (bw == NULL) {
+		return false;
+	}
+
+	/* Only a NEWLY LOADING document counts. paint_content() returns the
+	 * old page until the loading one has a layout, so up to that moment
+	 * there is no first paint to be pending. */
+	paint = browser_window_kos_paint_content(bw);
+	if (paint == NULL || paint != bw->loading_content) {
+		return false;
+	}
+
+	/* Pending until a redraw has reached the screen with it -- which is
+	 * exactly what note_painted() records. */
+	return paint != bw->kos_painted_content;
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
+void browser_window_kos_note_painted(struct browser_window *bw)
+{
+	if (bw == NULL) {
+		return;
+	}
+	bw->kos_painted_content = browser_window_kos_paint_content(bw);
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
+bool browser_window_kos_longrun_wanted(struct browser_window *bw)
+{
+	if (bw == NULL) {
+		return false;
+	}
+
+	/* A load in flight: the document whose script is running is not
+	 * current yet, so the window shows white or the previous page --
+	 * exactly the case the long-run paint was written for. Note this
+	 * cannot be folded into browser_window_kos_paint_content(): that
+	 * one returns the OLD page until the loading content has a layout,
+	 * and making it one is what the long-run pass does. */
+	if (bw->loading_content != NULL) {
+		return true;
+	}
+
+	/* Nothing current, or something current that has never reached the
+	 * screen (READY makes a content current; the redraw only happens
+	 * back in the main loop, which a load handler running for seconds
+	 * never returns to). */
+	if (bw->current_content == NULL ||
+	    bw->current_content != bw->kos_painted_content) {
+		return true;
+	}
+
+	/* The script is running on the page the window already shows.
+	 * Real browsers paint between tasks, never inside one, and
+	 * painting inside one shows DOM states no one was meant to see:
+	 * acid3 test 26 inserts an <a>"iteration N at T", asserts on it
+	 * and removes it, thousands of times in one callback, and a paint
+	 * landing mid-loop drew that line across the <h1>. */
+	return false;
+}
+
+/* Exported interface, documented in netsurf/browser_window.h */
 nserror browser_window_get_extents(struct browser_window *bw, bool scaled,
 				   int *width, int *height)
 {
+	hlcache_handle *paint;
+
 	assert(bw != NULL);
 
-	if (bw->current_content == NULL) {
+	paint = browser_window_kos_paint_content(bw);
+	if (paint == NULL) {
 		*width = 0;
 		*height = 0;
 		return NSERROR_BAD_CONTENT;
 	}
 
-	*width = content_get_width(bw->current_content);
-	*height = content_get_height(bw->current_content);
+	*width = content_get_width(paint);
+	*height = content_get_height(paint);
 
 	if (scaled) {
 		*width *= bw->scale;
@@ -4035,6 +5539,60 @@ browser_window_get_dimensions(struct browser_window *bw,
 
 
 /* Exported interface, documented in netsurf/browser_window.h */
+nserror
+browser_window_get_scroll(struct browser_window *bw, int *sx, int *sy)
+{
+	assert(bw);
+
+	if (bw->window == NULL) {
+		/* Core managed browser window */
+		*sx = scrollbar_get_offset(bw->scroll_x);
+		*sy = scrollbar_get_offset(bw->scroll_y);
+		return NSERROR_OK;
+	}
+
+	/* Front end window. The scroll offset lives in the front end, so a
+	 * front end that does not implement get_scroll simply has no scroll
+	 * to report -- say zero rather than leave the caller with garbage. */
+	if ((guit->window->get_scroll == NULL) ||
+	    (guit->window->get_scroll(bw->window, sx, sy) == false)) {
+		*sx = 0;
+		*sy = 0;
+		return NSERROR_NOT_IMPLEMENTED;
+	}
+
+	return NSERROR_OK;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+nserror
+browser_window_set_scroll_offset(struct browser_window *bw, int sx, int sy)
+{
+	struct rect rect;
+
+	assert(bw);
+
+	/* Negative offsets are the common way for a script to mean "the top"
+	 * (scrollTo(0, -1), scrollTop = -100); clamping is the front end's job
+	 * at the far end, but it cannot see the intent at this one. */
+	if (sx < 0) {
+		sx = 0;
+	}
+	if (sy < 0) {
+		sy = 0;
+	}
+
+	/* set_scroll takes a rectangle to make visible; an empty one at the
+	 * target is how you ask for an absolute position. */
+	rect.x0 = rect.x1 = sx;
+	rect.y0 = rect.y1 = sy;
+
+	return browser_window_set_scroll(bw, &rect);
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
 void
 browser_window_set_dimensions(struct browser_window *bw, int width, int height)
 {
@@ -4042,8 +5600,35 @@ browser_window_set_dimensions(struct browser_window *bw, int width, int height)
 
 	if (bw->window == NULL) {
 		/* Core managed browser window */
+		bool resized = (bw->width != width || bw->height != height);
+
 		bw->width = width;
 		bw->height = height;
+
+		/* A resize is a viewport change for whatever is inside, and a
+		 * viewport change re-evaluates every @media query and every
+		 * vw/vh unit in it. Storing the numbers was not enough: the
+		 * content only re-measures from html_reformat(), so an iframe
+		 * that a script resized went on selecting for the size it had
+		 * when it loaded (Acid3 test 46 shrinks and grows its helper
+		 * frame and asks it which queries match).
+		 *
+		 * Only on a real change, only once there is something to lay
+		 * out, and only for HTML: this runs from
+		 * browser_window_sync_iframes() on every re-box of the parent,
+		 * and reformatting each frame every time would be its own
+		 * performance bug. HTML is also the only content type this can
+		 * help -- nothing else has media queries or viewport units --
+		 * while it demonstrably hurts the rest: an <iframe src=svg.xml>
+		 * re-parsed its SVG on every resize, and Acid3's test 69 found
+		 * the frame's contentDocument null in the middle of it.
+		 * layout_calculate_descendant_bboxes() picks up the other
+		 * content types, on a real size change only -- see the comment
+		 * there. */
+		if (resized && bw->current_content != NULL &&
+		    content_get_type(bw->current_content) == CONTENT_HTML) {
+			browser_window_reformat(bw, true, width, height);
+		}
 	} else {
 		NSLOG(netsurf, INFO,
 		      "Asked to set dimensions of front end window.");
@@ -4089,9 +5674,11 @@ void browser_window_stop(struct browser_window *bw)
 	int children, index;
 
 	if (bw->loading_content != NULL) {
+		browser_window_iframes_drop_page(bw, bw->loading_content);
 		hlcache_handle_abort(bw->loading_content);
 		hlcache_handle_release(bw->loading_content);
 		bw->loading_content = NULL;
+		browser_window_history_abandon(bw);
 	}
 
 	if (bw->current_content != NULL &&
@@ -4113,7 +5700,8 @@ void browser_window_stop(struct browser_window *bw)
 	if (bw->iframes) {
 		children = bw->iframe_count;
 		for (index = 0; index < children; index++)
-			browser_window_stop(&bw->iframes[index]);
+			if (bw->iframes[index] != NULL)
+				browser_window_stop(bw->iframes[index]);
 	}
 
 	if (bw->current_content != NULL) {
@@ -4287,7 +5875,11 @@ browser_window_reformat(struct browser_window *bw,
 		height = height > 0 ? height : 0;
 	}
 
-	content_reformat(c, background, width, height);
+	{
+		uint64_t prof_t0 = nsk_prof_begin();
+		content_reformat(c, background, width, height);
+		nsk_prof_end(NSK_PROF_RFL_WINDOW, prof_t0);
+	}
 }
 
 
@@ -4371,7 +5963,8 @@ browser_window_find_target(struct browser_window *bw,
 		/* not a mouse button 2 click
 		 * not a mouse button 1 click with ctrl pressed
 		 * configured to ignore target="_blank" */
-		if (!strcasecmp(target, "_blank"))
+		if (!strcasecmp(target, "_blank") ||
+		    !strcasecmp(target, "_new"))
 			return bw;
 	}
 
@@ -4502,6 +6095,48 @@ browser_window_mouse_click(struct browser_window *bw,
 					    mouse,
 					    x / bw->scale,
 					    y / bw->scale);
+}
+
+
+static bool
+browser_window_contextmenu_internal(struct browser_window *bw,
+				    bool press, int x, int y)
+{
+	if (bw->children) {
+		int i, n = bw->rows * bw->cols;
+
+		for (i = 0; i < n; i++) {
+			struct browser_window *child = &bw->children[i];
+
+			if (x < child->x || y < child->y ||
+			    child->x + child->width < x ||
+			    child->y + child->height < y)
+				continue;
+
+			return browser_window_contextmenu_internal(child, press,
+				x - child->x + scrollbar_get_offset(child->scroll_x),
+				y - child->y + scrollbar_get_offset(child->scroll_y));
+		}
+		return false;
+	}
+
+	if (bw->current_content == NULL ||
+	    content_get_type(bw->current_content) != CONTENT_HTML)
+		return false;
+
+	if (press)
+		browser_window_note_activation(bw);
+
+	return html_mouse_contextmenu(bw->current_content, bw, press, x, y);
+}
+
+/* exported interface documented in netsurf/browser_window.h */
+bool
+browser_window_contextmenu(struct browser_window *bw, bool press, int x, int y)
+{
+	return browser_window_contextmenu_internal(bw, press,
+						   x / bw->scale,
+						   y / bw->scale);
 }
 
 

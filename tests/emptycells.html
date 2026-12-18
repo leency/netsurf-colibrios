@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>empty-cells: hide edge cases</title>
+<meta name="ns-sweep" content="visual">
+<style>
+  /* What counts as "empty" for `empty-cells: hide` (CSS 2.1 17.6.1.1), and
+   * what hiding takes away. Every table is separate-borders with a 4px
+   * spacing unless it says otherwise; every cell has a navy border and a
+   * light-blue background, so a HIDDEN cell reads as a gap with nothing in
+   * it and a SHOWN one as a blue box. The middle cell is the one under test
+   * in each row; A and C are the control and must never move. */
+  body { font: 13px sans-serif; margin: 8px; }
+  table { border-collapse: separate; border-spacing: 4px; margin: 2px 0 10px; }
+  td { width: 60px; height: 22px; border: 2px solid #036; background: #cde;
+       text-align: center; }
+  .hide { empty-cells: hide; }
+  /* Rows 6-7: the cells are transparent so the ROW's orange is what shows
+   * in A and C -- and must not show in the hidden cell between them. */
+  .row { background: #f90; }
+  .row td { background: transparent; }
+  .collapse { border-collapse: collapse; }
+  p { margin: 6px 0 0; }
+</style>
+</head>
+<body>
+
+<p>1. <b>HIDDEN</b> &mdash; one space: <code>&lt;td&gt; &lt;/td&gt;</code></p>
+<table class="hide"><tr><td>A</td><td> </td><td>C</td></tr></table>
+
+<p>2. <b>HIDDEN</b> &mdash; newline and indent inside the cell</p>
+<table class="hide"><tr><td>A</td><td>
+    </td><td>C</td></tr></table>
+
+<p>3. <b>HIDDEN</b> &mdash; only a comment</p>
+<table class="hide"><tr><td>A</td><td><!-- nothing --></td><td>C</td></tr></table>
+
+<p>4. <b>SHOWN</b> &mdash; an empty &lt;span&gt; is an element, so the cell is not empty</p>
+<table class="hide"><tr><td>A</td><td><span></span></td><td>C</td></tr></table>
+
+<p>5. <b>SHOWN</b> &mdash; a single &amp;nbsp; is visible content</p>
+<table class="hide"><tr><td>A</td><td>&nbsp;</td><td>C</td></tr></table>
+
+<p>6. <b>A and C orange, middle HIDDEN with no orange</b> &mdash; transparent cells over an orange row</p>
+<table class="hide"><tr class="row"><td>A</td><td></td><td>C</td></tr></table>
+
+<p>7. <b>A and C orange, middle HIDDEN with no orange</b> &mdash; same, with border-spacing: 0</p>
+<table class="hide" style="border-spacing: 0"><tr class="row"><td>A</td><td></td><td>C</td></tr></table>
+
+<p>8. <b>SHOWN</b> &mdash; border-collapse: collapse ignores empty-cells</p>
+<table class="hide collapse"><tr><td>A</td><td></td><td>C</td></tr></table>
+
+<p>9. <b>HIDDEN</b> &mdash; empty-cells: hide set on the cell, not the table</p>
+<table><tr><td>A</td><td class="hide"></td><td>C</td></tr></table>
+
+<p>10. <b>SHOWN</b> &mdash; control: no empty-cells at all</p>
+<table><tr><td>A</td><td></td><td>C</td></tr></table>
+
+</body>
+</html>

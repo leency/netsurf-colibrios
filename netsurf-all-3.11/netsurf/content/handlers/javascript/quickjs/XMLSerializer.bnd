@@ -1,0 +1,53 @@
+/* XMLSerializer binding for browser using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * The interface existed as a prototype with a stub method: `new
+ * XMLSerializer()` threw "Bad constructor", and had it not, serializeToString
+ * returned undefined. Bundled libraries construct one at module top level and
+ * keep it for the life of the page, so the throw took the whole chunk with it
+ * -- which is what stopped Gitea's frontend from starting.
+ *
+ * The serialiser itself already existed for innerHTML/outerHTML. This is
+ * therefore mostly a matter of unwrapping the argument: the same HTML
+ * serialisation, `outer` set, since serializeToString includes the node's own
+ * tags.
+ *
+ * It is HTML serialisation, not XML: NetSurf parses everything through hubbub
+ * into an HTML DOM, so there is no XML infoset to round trip. For the markup
+ * scripts actually pass through it -- fragments they just built with
+ * createElement -- the two agree, except that void elements come back as
+ * `<br>` rather than `<br />`.
+ */
+
+class XMLSerializer {
+      prologue %{
+#include "javascript/htmlserialise.h"
+%};
+};
+
+method XMLSerializer::serializeToString()
+%{
+	dom_node *node;
+	size_t len = 0;
+	char *html;
+	JSValue ret;
+
+	node = nsq_arg_node(ctx, argv[0], "XMLSerializer",
+			    "serializeToString", 1);
+	if (node == NULL) {
+		return JS_EXCEPTION;
+	}
+	html = html_serialise(node, true, &len);
+	if (html == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	ret = JS_NewStringLen(ctx, html, len);
+	free(html);
+	return ret;
+%}

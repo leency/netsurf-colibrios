@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>border-radius backgrounds</title>
+<!-- Visual fixture for border-radius on backgrounds.
+
+     CURRENTLY EVERY BOX BELOW RENDERS SQUARE, on purpose: the rounded
+     painting is switched off (NSK_ROUND_BACKGROUNDS in redraw.c) because it
+     was too slow and did not look good enough. libcss still parses and
+     cascades the four corner longhands, so this fixture is kept for whoever
+     turns the flag back on.
+
+     With the flag at 1, both a solid fill and a linear-gradient() follow the
+     corner arcs. Not covered even then, and expected to look square:
+     borders, and a background *image* (only the colour and the gradient are
+     rounded). Inline (non-block) backgrounds are not rounded either, since
+     an inline fragments across line boxes. -->
+<style>
+body { background: #1b1b1b; color: #eee; font: 14px sans-serif;
+       margin: 16px; }
+h2 { font-size: 15px; font-weight: normal; color: #9ad; margin: 22px 0 8px; }
+.row { margin-bottom: 6px; }
+.note { color: #999; font-size: 12px; margin: 2px 0 0; }
+.b { display: block; width: 260px; height: 44px; background: #3d6fd8;
+     margin-bottom: 8px; }
+</style>
+</head>
+<body>
+
+<h2>1. plain px radius &mdash; corners cut, edges straight</h2>
+<div class="b" style="border-radius: 0"></div>
+<p class="note">above: square (control)</p>
+<div class="b" style="border-radius: 8px"></div>
+<div class="b" style="border-radius: 22px"></div>
+<p class="note">above: 8px, then 22px = half the height, so the ends are
+half-circles</p>
+
+<h2>2. per-corner and the 1-4 value expansion</h2>
+<div class="b" style="border-radius: 22px 0 0 0"></div>
+<p class="note">above: top-left only</p>
+<div class="b" style="border-radius: 22px 0"></div>
+<p class="note">above: top-left and bottom-right (the 2-value form)</p>
+<div class="b" style="border-radius: 0 22px 0 0"></div>
+<p class="note">above: top-right only</p>
+
+<h2>3. percentages resolve against the box, not the font</h2>
+<div class="b" style="border-radius: 50%"></div>
+<p class="note">above: an ellipse filling the whole 260&times;44 box</p>
+<div class="b" style="width: 80px; height: 80px; border-radius: 50%"></div>
+<p class="note">above: a circle (square box + 50%)</p>
+
+<h2>4. the slash form &mdash; an arc, not a rectangle</h2>
+<div class="b" style="height: 90px;
+     border-radius: 50% 50% 0 0 / 100% 100% 0 0"></div>
+<p class="note">above: a dome &mdash; flat bottom, the top is one continuous
+curve. This is the shape netflix.com uses under its hero; before this it
+painted as a full rectangle.</p>
+
+<h2>5. radii bigger than the box are scaled down together</h2>
+<div class="b" style="border-radius: 999px"></div>
+<p class="note">above: a pill. 999px cannot fit, so all four radii shrink by
+the same factor until they do &mdash; the result must be exactly the same as
+the 22px case in section 1, not a mangled shape.</p>
+
+<h2>6. a gradient background rounds too</h2>
+<div class="b" style="border-radius: 22px;
+     background: linear-gradient(to right, #5c32bf, #e50914)"></div>
+<p class="note">above: violet-to-red, with the same pill outline &mdash; the
+gradient must not spill into the corners.</p>
+<div class="b" style="height: 90px;
+     border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+     background: linear-gradient(to right, #5c32bf, #e50914)"></div>
+<p class="note">above: the dome again, gradient-filled.</p>
+
+<h2>7. known gaps (these are expected to look square)</h2>
+<div class="b" style="border-radius: 22px; background: none;
+     border: 6px solid #3d6fd8"></div>
+<p class="note">above: a border, not a background &mdash; borders are not
+rounded yet, so this stays a rectangle.</p>
+
+</body>
+</html>

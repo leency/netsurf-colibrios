@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CSSOM insertRule + class stamp in one tick</title>
+<style id="s">
+.wrap { position: relative; height: 200px; background: #eee; margin: 20px; }
+.host { width: 300px; margin: 0 auto; }
+body { font: 14px sans-serif; }
+</style>
+<p>The emotion/MUI commit shape: <code>insertRule(rule, cssRules.length)</code>
+for a freshly minted class, then the class is stamped on an element, all in
+one script tick, followed by a busy main loop. Each tick mints NEW class
+names, so each tick hits the race again. The teal bar must stay a 2px line
+300px wide inside the grey host. A full-height teal band across the grey
+wrap is the speedtest.net progress-bar bug (2026-09-03).</p>
+<div class="wrap"><div id="root" class="host"><span id="bar"></span></div></div>
+<pre id="out"></pre>
+<script>
+var sheet = document.getElementById('s').sheet;
+var out = document.getElementById('out');
+var n = 0, fails = 0;
+
+function log(s) {
+	out.textContent += s + '\n';
+	console.log(s);
+}
+
+function tick() {
+	var root = document.getElementById('root');
+	var bar = document.getElementById('bar');
+	var cls, bcls, t0, r, ok;
+
+	n++;
+	cls = 'r' + n;
+	bcls = 'b' + n;
+
+	/* emotion speedy path: a cssRules read, then the insert, per rule;
+	 * the last rule of the burst lives in the CSSOM model only until the
+	 * scheduled flush -- which the busy loop below holds off. */
+	sheet.insertRule('.' + cls + '{position:relative;overflow:hidden;' +
+			 'display:block;height:2px;background:#ccc}',
+			 sheet.cssRules.length);
+	sheet.insertRule('.' + bcls + '{position:absolute;left:0;top:0;' +
+			 'bottom:0;width:100%;background:#00c0b8}',
+			 sheet.cssRules.length);
+
+	/* Same tick: stamp the classes the rules were minted for. */
+	root.className = 'host ' + cls;
+	bar.className = bcls;
+	bar.style.transform = 'translateX(-' + (100 - (n * 20) % 100) + '%)';
+
+	/* Starve the main loop the way speedtest's worker traffic does. */
+	t0 = Date.now();
+	while (Date.now() - t0 < 1200) { /* spin */ }
+
+	r = bar.getBoundingClientRect();
+	ok = (Math.round(r.height) === 2 && Math.round(r.width) === 300);
+	if (!ok) {
+		fails++;
+	}
+	log('tick ' + n + ' bar ' + Math.round(r.width) + 'x' +
+	    Math.round(r.height) + (ok ? ' PASS' :
+	    ' FAIL (expected 300x2: the root span lost its rule)'));
+
+	if (n < 5) {
+		setTimeout(tick, 400);
+	} else {
+		log(fails === 0 ? 'ALL PASS' : 'FAILED ' + fails + '/5');
+	}
+}
+
+window.onload = function () { setTimeout(tick, 500); };
+</script>

@@ -145,6 +145,12 @@ dom_exception _dom_node_append_child(dom_node_internal *node,
 dom_exception _dom_node_has_child_nodes(dom_node_internal *node, bool *result);
 dom_exception _dom_node_clone_node(dom_node_internal *node, bool deep,
 		dom_node_internal **result);
+/* True while a DEEP clone is in progress. A DOM_NODE_CLONED user-data
+ * handler is told the source and the copy but not the depth, and a
+ * <template>'s content has to follow a deep clone and must not follow a
+ * shallow one -- see template_content_cleanup() in bindings/hubbub/parser.c.
+ * Single-threaded, and the flag is saved and restored around the walk. */
+bool _dom_node_cloning_deep(void);
 dom_exception _dom_node_normalize(dom_node_internal *node);
 dom_exception _dom_node_is_supported(dom_node_internal *node,
 		dom_string *feature, dom_string *version,
@@ -269,6 +275,9 @@ dom_exception _dom_node_copy_internal(dom_node_internal *old,
 
 #define dom_node_set_owner(n, d) ((dom_node_internal *) (n))->owner = \
 		(struct dom_document *) (d)
+
+/* Re-own a subtree, attribute nodes included */
+void _dom_node_reown(dom_node_internal *node, struct dom_document *doc);
 
 #define dom_node_get_parent(n) ((dom_node_internal *) (n))->parent
 

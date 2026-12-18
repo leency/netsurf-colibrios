@@ -1,0 +1,229 @@
+/* Event binding for browser using QuickJS and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ * Copyright 2015 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class Event {
+      private dom_event *evt;
+};
+
+init Event (struct dom_event *evt)
+%{
+	priv->evt = evt;
+	dom_event_ref(evt);
+	/* isTrusted is [LegacyUnforgeable]: an own accessor on every event
+	 * (google.com/search's BotGuard checks its descriptor) */
+	nsq_event_own_is_trusted(ctx, obj);
+%}
+
+fini Event ()
+%{
+	dom_event_unref(priv->evt);
+%}
+
+getter Event::type ()
+%{
+	dom_string *ret = NULL;
+
+	if (dom_event_get_type(priv->evt, &ret) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	return nsq_dom_string_take(ctx, ret, false);
+%}
+
+/* target, retargeted (DOM "retarget") against the listener's node: a
+ * listener outside a shadow tree sees the tree's host, not the node inside
+ * it that was hit -- a document listener asking closest() would otherwise be
+ * handed a node its light-DOM walk cannot place. */
+getter Event::target ()
+%{
+	return nsq_event_target_value(ctx, priv->evt, false);
+%}
+
+/* srcElement is target under its old name, kept in the DOM standard. */
+getter Event::srcElement ()
+%{
+	return nsq_event_target_value(ctx, priv->evt, false);
+%}
+
+/* The composed flag: from the constructor's init dictionary (the polyfill
+ * passes it as initEvent's fourth argument), and true for the UA events the
+ * DOM defines as composed. */
+getter Event::composed ()
+%{
+	bool ret = false;
+
+	dom_event_get_composed(priv->evt, &ret);
+	return JS_NewBool(ctx, ret);
+%}
+
+getter Event::currentTarget ()
+%{
+	return nsq_event_target_value(ctx, priv->evt, true);
+%}
+
+getter Event::eventPhase ()
+%{
+	dom_event_flow_phase phase;
+
+	if (dom_event_get_event_phase(priv->evt, &phase) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	return JS_NewUint32(ctx, phase);
+%}
+
+/* composedPath: the objects the event travels through, target first, then
+ * every ancestor up to the document and finally the Window.
+ *
+ * There are no shadow trees to retarget across here, so the composed path is
+ * just the propagation path -- which is also all any of the callers want. It
+ * is not an exotic API: Bootstrap 5's Dropdown.clearMenus() calls it on every
+ * document click while a menu is open, purely to ask "was the click inside
+ * me?", and without it the first click after a dropdown opens throws and the
+ * menu can never be closed again.
+ *
+ * The path is snapshotted from the current tree rather than recorded at
+ * dispatch, so it is only accurate while the event is being dispatched -- the
+ * same caveat the spec puts on calling it afterwards.
+ */
+method Event::composedPath ()
+%{
+	dom_node *node = NULL;
+	uint32_t i = 0;
+	JSValue arr = JS_NewArray(ctx);
+
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	if (dom_event_get_target(priv->evt, &node) != DOM_NO_ERR) {
+		return arr; /* an empty path beats throwing */
+	}
+
+	/* The same step libdom's dispatch takes (html/shadow.c): through
+	 * the slot a light node is assigned to, and out of a shadow tree
+	 * through its template and host. A shadow root's content fragment
+	 * is on that path but is not an object script can hold, so it is
+	 * skipped. */
+	{
+		dom_node *target = node;
+		unsigned int guard = 0;
+
+		dom_node_ref(target);
+		while (node != NULL && guard++ < 4096) {
+			dom_node *next;
+			dom_node_type type = DOM_ELEMENT_NODE;
+
+			if (dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
+			    type != DOM_DOCUMENT_FRAGMENT_NODE) {
+				JSValue v = nsq_node(ctx, node);
+				if (JS_IsException(v)) {
+					dom_node_unref(node);
+					dom_node_unref(target);
+					JS_FreeValue(ctx, arr);
+					return v;
+				}
+				JS_SetPropertyUint32(ctx, arr, i++, v);
+			}
+			next = html_shadow_event_next(node, target, priv->evt);
+			dom_node_unref(node);
+			node = next;
+		}
+		dom_node_unref(target);
+	}
+
+	/* The Window terminates the path, above the document. */
+	JS_SetPropertyUint32(ctx, arr, i, JS_GetGlobalObject(ctx));
+	return arr;
+%}
+
+method Event::stopPropagation ()
+%{
+	dom_event_stop_propagation(priv->evt);
+	return JS_UNDEFINED;
+%}
+
+method Event::stopImmediatePropagation ()
+%{
+	dom_event_stop_immediate_propagation(priv->evt);
+	return JS_UNDEFINED;
+%}
+
+getter Event::bubbles ()
+%{
+	bool ret = false;
+
+	dom_event_get_bubbles(priv->evt, &ret);
+	return JS_NewBool(ctx, ret);
+%}
+
+getter Event::cancelable ()
+%{
+	bool ret = false;
+
+	dom_event_get_cancelable(priv->evt, &ret);
+	return JS_NewBool(ctx, ret);
+%}
+
+method Event::preventDefault ()
+%{
+	dom_event_prevent_default(priv->evt);
+	return JS_UNDEFINED;
+%}
+
+getter Event::defaultPrevented ()
+%{
+	bool ret = false;
+
+	dom_event_is_default_prevented(priv->evt, &ret);
+	return JS_NewBool(ctx, ret);
+%}
+
+getter Event::isTrusted ()
+%{
+	bool ret = false;
+
+	dom_event_get_is_trusted(priv->evt, &ret);
+	return JS_NewBool(ctx, ret);
+%}
+
+method Event::initEvent ()
+%{
+	dom_string *type;
+	int bubbles, cancelable, composed;
+	dom_exception exc;
+
+	if (argc < 1) {
+		return nsq_throw_argc(ctx, "Event", "initEvent", 1, argc);
+	}
+	if (nsq_to_dom_string(ctx, argv[0], &type) < 0) {
+		return JS_EXCEPTION;
+	}
+	bubbles = JS_ToBool(ctx, argv[1]);
+	cancelable = JS_ToBool(ctx, argv[2]);
+	exc = dom_event_init(priv->evt, type, bubbles > 0, cancelable > 0);
+	dom_string_unref(type);
+	if (exc != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	/* A fourth argument is this port's: the constructor polyfill passes
+	 * `init.composed` through here, initEvent() having no slot for it. */
+	composed = argc > 3 ? JS_ToBool(ctx, argv[3]) : 0;
+	dom_event_set_composed(priv->evt, composed > 0);
+	return JS_UNDEFINED;
+%}
+
+getter Event::timeStamp()
+%{
+	unsigned int t = 0;
+
+	if (dom_event_get_timestamp(priv->evt, &t) != DOM_NO_ERR) {
+		t = 0;
+	}
+	return JS_NewUint32(ctx, t);
+%}

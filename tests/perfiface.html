@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<title>Performance as an interface, not just an object</title>
+<body style="font:13px monospace">
+<pre id="out">running...</pre>
+<script>
+/* duktape publishes the `performance` OBJECT (now(), timeOrigin) and no
+ * `Performance` interface, and polyfill.js used to write the timeline methods
+ * straight onto that object. Both halves matter to a wrapper:
+ *
+ *     const getEntries = Performance && Performance.prototype.getEntries;
+ *     ...
+ *     const nav = find(getEntries.call(performance),
+ *                      e => e.entryType === "navigation");
+ *
+ * -- transcend-cdn's airgap.js on vimeo.com, working out the page's own name.
+ * With no interface object that const was undefined and the .call() threw
+ * "undefined is not a function" from two `at call (native)` frames.
+ */
+var out = [], fails = 0;
+
+function log(t) {
+  try { console.log(t); } catch (e) { }
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+function ok(name, cond, got) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '   got: ' + got));
+}
+
+ok('Performance is defined', typeof Performance === 'function',
+   typeof Performance);
+
+var threw = null;
+try { new Performance(); } catch (e) { threw = e; }
+ok('new Performance() is an illegal constructor',
+   !!threw && threw.name === 'TypeError', String(threw));
+
+ok('performance is an instance of it', performance instanceof Performance,
+   'no');
+
+var getEntries = Performance && Performance.prototype.getEntries;
+
+ok('Performance.prototype.getEntries exists',
+   typeof getEntries === 'function', typeof getEntries);
+ok('and it works with the instance as receiver',
+   Object.prototype.toString.call(getEntries.call(performance)) ===
+     '[object Array]',
+   Object.prototype.toString.call(getEntries.call(performance)));
+
+ok('the rest of the timeline is on the prototype',
+   typeof Performance.prototype.getEntriesByType === 'function' &&
+   typeof Performance.prototype.getEntriesByName === 'function' &&
+   typeof Performance.prototype.mark === 'function' &&
+   typeof Performance.prototype.measure === 'function' &&
+   typeof Performance.prototype.clearMarks === 'function',
+   typeof Performance.prototype.mark);
+
+/* Splicing the prototype in must not have cost the engine's own members. */
+ok("the engine's now() still works",
+   typeof performance.now === 'function' && performance.now() >= 0,
+   String(performance.now && performance.now()));
+ok('timeOrigin survived', typeof performance.timeOrigin === 'number',
+   typeof performance.timeOrigin);
+ok('the interface has a now() as well',
+   typeof Performance.prototype.now === 'function' &&
+   Performance.prototype.now.call(performance) >= 0,
+   typeof Performance.prototype.now);
+
+performance.mark('probe');
+var marks = Performance.prototype.getEntriesByType.call(performance, 'mark');
+ok('a mark made on the instance is seen through the interface',
+   marks.length >= 1 && marks[marks.length - 1].name === 'probe',
+   JSON.stringify(marks));
+
+/* airgap's actual use: the navigation entry's name is the document URL. It
+ * is only built once the load event has been and gone. */
+window.addEventListener('load', function () {
+  var nav = null, all = getEntries.call(performance), i;
+
+  for (i = 0; i < all.length; i++) {
+    if (all[i].entryType === 'navigation') { nav = all[i]; break; }
+  }
+  ok('a navigation entry exists after load, and names the document',
+     !!nav && typeof nav.name === 'string' && nav.name.length > 0,
+     nav ? JSON.stringify(nav.name) : 'none');
+
+  log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+  document.title = fails ? (fails + ' FAILED') : 'all passed';
+});
+</script>
+</body>

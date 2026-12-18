@@ -16,7 +16,8 @@ values = {
     ('string', 'lwc_string*'),
     ('string_arr', 'lwc_string**'),
     ('counter_arr', 'css_computed_counter*'),
-    ('content_item', 'css_computed_content_item*')
+    ('content_item', 'css_computed_content_item*'),
+    ('grid_track_arr', 'css_computed_grid_track*')
 }
 
 # Configuration of property groups.
@@ -30,6 +31,8 @@ style = {
     ('align_self', 3),
     ('background_attachment', 2),
     ('background_repeat', 3),
+    ('background_size', 2, None, None, None, None, ('get', 'set')),
+    ('object_fit', 3),
     ('border_collapse', 2),
     ('border_top_style', 4),
     ('border_right_style', 4),
@@ -43,6 +46,7 @@ style = {
     ('empty_cells', 2),
     ('flex_direction', 3),
     ('flex_wrap', 2),
+    ('overflow_wrap', 2),
     ('float', 2),
     ('font_style', 2),
     ('font_variant', 2),
@@ -86,6 +90,7 @@ style = {
     ('height', 2, 'length', 'CSS_HEIGHT_SET'),
     ('line_height', 2, 'length', None, None, None, 'get'),
     ('list_style_image', 1, 'string'),
+    ('mask_image', 1, 'string'),
     ('margin_top', 2, 'length', 'CSS_MARGIN_SET'),
     ('margin_right', 2, 'length', 'CSS_MARGIN_SET'),
     ('margin_bottom', 2, 'length', 'CSS_MARGIN_SET'),
@@ -124,15 +129,58 @@ style = {
     # Uncommon group
     ('border_spacing', 1, (('length',), ('length',)), 'CSS_BORDER_SPACING_SET',
         'CSS_BORDER_SPACING_SET'),
+    # border-radius: horizontal then vertical radius per corner. Same shape as
+    # border-spacing -- two length+unit slots -- except percentages are legal
+    # here and are handed to the client unresolved, since they are relative to
+    # the border box, which the cascade does not know.
+    ('border_top_left_radius', 1, (('length',), ('length',)),
+        'CSS_BORDER_TOP_LEFT_RADIUS_SET', 'CSS_BORDER_TOP_LEFT_RADIUS_SET'),
+    ('border_top_right_radius', 1, (('length',), ('length',)),
+        'CSS_BORDER_TOP_RIGHT_RADIUS_SET', 'CSS_BORDER_TOP_RIGHT_RADIUS_SET'),
+    ('border_bottom_right_radius', 1, (('length',), ('length',)),
+        'CSS_BORDER_BOTTOM_RIGHT_RADIUS_SET',
+        'CSS_BORDER_BOTTOM_RIGHT_RADIUS_SET'),
+    ('border_bottom_left_radius', 1, (('length',), ('length',)),
+        'CSS_BORDER_BOTTOM_LEFT_RADIUS_SET',
+        'CSS_BORDER_BOTTOM_LEFT_RADIUS_SET'),
     ('break_after', 4, None, None, 'CSS_BREAK_AFTER_AUTO'),
     ('break_before', 4, None, None, 'CSS_BREAK_BEFORE_AUTO'),
     ('break_inside', 4, None, None, 'CSS_BREAK_INSIDE_AUTO'),
     ('clip', 6, (('length',), ('length',), ('length',), ('length',)),
         'CSS_CLIP_RECT', 'CSS_CLIP_AUTO', None, ('get', 'set')),
     ('column_count', 2, 'integer', None, 'CSS_COLUMN_COUNT_AUTO'),
+    ('grid_column_start', 2, 'integer', None, 'CSS_GRID_COLUMN_START_AUTO'),
+    ('grid_column_end', 2, 'integer', None, 'CSS_GRID_COLUMN_END_AUTO'),
+    ('grid_row_start', 2, 'integer', None, 'CSS_GRID_ROW_START_AUTO'),
+    ('grid_row_end', 2, 'integer', None, 'CSS_GRID_ROW_END_AUTO'),
+    ('grid_template_columns', 2, 'grid_track_arr', 'CSS_GRID_TEMPLATE_SET',
+        'CSS_GRID_TEMPLATE_NONE',
+        'Encode track list as an array of css_computed_grid_track, '
+        'terminated with a CSS_GRID_TRACK_END entry.'),
+    ('grid_template_rows', 2, 'grid_track_arr', 'CSS_GRID_TEMPLATE_SET',
+        'CSS_GRID_TEMPLATE_NONE',
+        'Encode track list as an array of css_computed_grid_track, '
+        'terminated with a CSS_GRID_TRACK_END entry.'),
+    ('grid_auto_columns', 2, 'grid_track_arr', 'CSS_GRID_TEMPLATE_SET',
+        'CSS_GRID_TEMPLATE_NONE',
+        'Encode track list as an array of css_computed_grid_track, '
+        'terminated with a CSS_GRID_TRACK_END entry.'),
+    ('grid_auto_rows', 2, 'grid_track_arr', 'CSS_GRID_TEMPLATE_SET',
+        'CSS_GRID_TEMPLATE_NONE',
+        'Encode track list as an array of css_computed_grid_track, '
+        'terminated with a CSS_GRID_TRACK_END entry.'),
+    ('grid_auto_flow', 3, None, None, 'CSS_GRID_AUTO_FLOW_ROW'),
     ('column_fill', 2, None, None, 'CSS_COLUMN_FILL_BALANCE'),
     ('column_gap', 2, 'length',
         'CSS_COLUMN_GAP_SET', 'CSS_COLUMN_GAP_NORMAL'),
+    ('row_gap', 2, 'length',
+        'CSS_ROW_GAP_SET', 'CSS_ROW_GAP_NORMAL'),
+    # SVG paint. UNSET is the initial value and means "no declaration
+    # reached this element", which is what lets a client keep the element's
+    # own fill=/stroke= presentation attribute (SVG 1.1 6.4 gives those the
+    # weight of an author rule of specificity 0).
+    ('fill', 3, 'color', None, 'CSS_FILL_UNSET'),
+    ('stroke', 3, 'color', None, 'CSS_STROKE_UNSET'),
     ('column_rule_color', 2, 'color', None,
         'CSS_COLUMN_RULE_COLOR_CURRENT_COLOR'),
     ('column_rule_style', 4, None, None, 'CSS_COLUMN_RULE_STYLE_NONE'),
@@ -157,7 +205,7 @@ style = {
     ('counter_reset', 1, 'counter_arr', None, 'CSS_COUNTER_RESET_NONE',
         'Encode counter_reset as an array of name, value pairs, '
         'terminated with a blank entry.'),
-    ('cursor', 5, 'string_arr', None, 'CSS_CURSOR_AUTO',
+    ('cursor', 6, 'string_arr', None, 'CSS_CURSOR_AUTO',
         'Encode cursor uri(s) as an array of string objects, terminated '
         'with a blank entry'),
     ('content', 2, 'content_item', 'CSS_CONTENT_SET', 'CSS_CONTENT_NORMAL',

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>canvas ctx.font shorthand</title>
+<style>
+body { font: 14px sans-serif; }
+#out { white-space: pre; }
+canvas { border: 1px solid #888; }
+</style>
+<h1>ctx.font shorthand</h1>
+<p>The CSS font shorthand is
+<code>[style] [variant] [weight] [stretch] size[/line-height] family</code>,
+so a bare number before the size is the <em>weight</em>. docs.google.com sets
+every canvas font that way (<code>400 10.666666666666666px Arial</code>,
+<code>700 13.333333333333332px Arial</code>) to draw the spreadsheet grid.</p>
+<canvas id="cv" width="420" height="90"></canvas>
+<p id="out">running...</p>
+<script>
+var log = [];
+function say(s) { log.push(s); document.getElementById('out').textContent = log.join('\n'); }
+
+var ctx = document.getElementById('cv').getContext('2d');
+var fails = 0;
+
+function width(font) {
+  ctx.font = font;
+  return ctx.measureText('Graphics Card Database').width;
+}
+
+function check(name, cond, detail) {
+  if (!cond) { fails++; }
+  say((cond ? 'ok   ' : 'FAIL ') + name + '  ' + detail);
+}
+
+var w10 = width('10px Arial');
+var w40 = width('40px Arial');
+var ratio = w40 / w10;
+check('plain sizes scale', ratio > 3.4 && ratio < 4.6,
+      '10px=' + w10.toFixed(1) + ' 40px=' + w40.toFixed(1) +
+      ' ratio=' + ratio.toFixed(2));
+
+/* The regression: a numeric weight in front of the size used to end the
+ * scan, leaving the size at the 10px default. */
+var wNum = width('400 40px Arial');
+check('numeric weight keeps the size', Math.abs(wNum - w40) <= 2,
+      '"400 40px"=' + wNum.toFixed(1) + ' vs "40px"=' + w40.toFixed(1));
+
+var wFrac = width('700 13.333333333333332px Arial');
+var w13 = width('13px Arial');
+check('fractional px', Math.abs(wFrac - w13) <= w13 * 0.25,
+      '13.333px bold=' + wFrac.toFixed(1) + ' 13px=' + w13.toFixed(1));
+
+var wLh = width('400 40px/1.2 Arial');
+check('line-height is skipped', Math.abs(wLh - w40) <= 2,
+      '"40px/1.2"=' + wLh.toFixed(1));
+
+var wPt = width('30pt Arial');
+check('pt converts', wPt > w40 * 0.85 && wPt < w40 * 1.15,
+      '30pt=' + wPt.toFixed(1) + ' (expect near 40px)');
+
+/* Bold must still be recognised, spelled either way. */
+ctx.font = '700 20px Arial';
+var wBold = ctx.measureText('Graphics Card Database').width;
+ctx.font = 'bold 20px Arial';
+var wBoldWord = ctx.measureText('Graphics Card Database').width;
+check('700 == bold', Math.abs(wBold - wBoldWord) <= 1,
+      '700=' + wBold.toFixed(1) + ' bold=' + wBoldWord.toFixed(1));
+
+ctx.fillStyle = '#1f1f1f';
+ctx.font = '400 34px Arial';
+ctx.fillText('Graphics Card', 6, 40);
+ctx.font = '700 13.333333333333332px Arial';
+ctx.fillText('GPU Clockspeed*', 6, 70);
+
+say(fails === 0 ? 'PASS' : 'FAIL: ' + fails + ' check(s)');
+</script>

@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<title>Detached image load/error</title>
+<style>
+body { font: 14px sans-serif; }
+.pass { color: #060; } .fail { color: #b00; font-weight: bold; }
+li { font-family: monospace; }
+</style>
+
+<h1>new Image() must load, and must report</h1>
+
+<p>Box construction is what fetches images, and it only walks the document. An
+<code>Image</code> the script never inserts was therefore never fetched at all,
+so neither <code>load</code> nor <code>error</code> could fire. html5test starts
+four such probes (webp, jxl, avif, heic) as background tasks and waits for all
+of them -- forever.</p>
+
+<p>Every step logs a breadcrumb first, so a crash names the operation that
+caused it: the last <code>IMGLOAD</code> line in NSDBG.TXT is the one that did
+not come back.</p>
+
+<ul id="out"></ul>
+
+<script>
+var pending = 0, done = false;
+
+function crumb(s) { console.log('IMGLOAD ' + s); }
+
+function check(name, ok, detail) {
+	var li = document.createElement('li');
+	li.className = ok ? 'pass' : 'fail';
+	li.textContent = (ok ? 'PASS ' : 'FAIL ') + name +
+			 (detail === undefined ? '' : ' -- ' + detail);
+	document.getElementById('out').appendChild(li);
+	crumb((ok ? 'PASS ' : 'FAIL ') + name +
+	      (detail === undefined ? '' : ' -- ' + detail));
+}
+
+/* A 1x1 PNG, and a byte string that is not an image in any format. */
+var PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+var JUNK = 'data:image/png;base64,bm90YW5pbWFnZWF0YWxs';
+
+/* Each probe is exactly the shape html5test uses: no timeout anywhere, so a
+ * missing event shows up as a test that never reports rather than a failure. */
+function probe(name, src, expect) {
+	pending++;
+	crumb(name + ': new Image()');
+	var img = new Image();
+
+	img.onload = function () {
+		crumb(name + ': onload entered');
+		check(name + ': fired', true, 'load');
+		check(name + ': outcome', expect === 'load',
+		      'expected ' + expect);
+
+		if (expect === 'load') {
+			crumb(name + ': reading img.width');
+			var w = img.width;
+			crumb(name + ': width=' + w + ', reading img.height');
+			var h = img.height;
+			crumb(name + ': height=' + h + ', reading complete');
+			var c = img.complete;
+			crumb(name + ': complete=' + c);
+
+			check(name + ': has intrinsic size', w > 0 && h > 0,
+			      w + 'x' + h);
+			check(name + ': complete', c === true);
+		}
+		settle(name);
+	};
+
+	img.onerror = function () {
+		crumb(name + ': onerror entered');
+		check(name + ': fired', true, 'error');
+		check(name + ': outcome', expect === 'error',
+		      'expected ' + expect);
+		settle(name);
+	};
+
+	crumb(name + ': assigning src');
+	img.src = src;
+	crumb(name + ': src assigned');
+}
+
+function settle(who) {
+	crumb(who + ': settled, pending=' + (pending - 1));
+	if (--pending === 0 && !done) {
+		done = true;
+		check('every probe reported', true);
+	}
+}
+
+window.onload = function () {
+	crumb('onload begin');
+
+	var img = new Image();
+	crumb('reading complete on a src-less Image');
+	check('an Image with no src is already complete',
+	      img.complete === true, String(img.complete));
+
+	probe('png', PNG, 'load');
+	probe('junk', JUNK, 'error');
+	probe('missing', 'no-such-image-here.png', 'error');
+
+	/* The old code path -- an image in the document -- must keep working. */
+	pending++;
+	crumb('attached: createElement');
+	var inline = document.createElement('img');
+	inline.onload = function () {
+		crumb('attached: onload entered');
+		check('attached image still fires load', true);
+		settle('attached');
+	};
+	inline.onerror = function () {
+		crumb('attached: onerror entered');
+		check('attached image still fires load', false, 'got error');
+		settle('attached');
+	};
+	crumb('attached: assigning src');
+	inline.src = PNG;
+	crumb('attached: appending to body');
+	document.body.appendChild(inline);
+	crumb('attached: appended');
+
+	window.setTimeout(function () {
+		crumb('watchdog: pending=' + pending);
+		if (pending > 0) {
+			check('every probe reported', false,
+			      pending + ' never fired');
+		}
+	}, 4000);
+
+	crumb('onload end');
+};
+</script>

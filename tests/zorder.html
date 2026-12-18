@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>hit test vs paint order (CSS 2.1 Appendix E)</title>
+<meta name="ns-sweep" content="manual">
+<style>
+body { font: 14px Tahoma, sans-serif; margin: 16px; }
+.case { position: relative; width: 260px; height: 90px; margin: 0 0 24px;
+        border: 1px solid #999; }
+.case h3 { margin: 0; font-size: 12px; background: #eee; }
+button { display: block; }
+#log { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 8em; }
+
+/* 1: absolute overlay above an in-flow link (tippy case) */
+#c1 .under { position: absolute; left: 10px; top: 30px; }
+#c1 .over  { position: absolute; left: 0; top: 20px; width: 200px; height: 50px;
+             background: rgba(120,160,255,.6); z-index: 5; }
+
+/* 2: negative z layer behind a link (joyreactor #bg case) */
+#c2 .bg   { position: absolute; inset: 0; background: #cfc; z-index: -1; }
+#c2 .link { position: relative; left: 10px; top: 30px; }
+
+/* 3: nested contexts (github header case): relative z:99 holds a
+      relative z:auto item; the button inside must be the target */
+#c3 .hdr { position: relative; z-index: 99; height: 70px; background: #ffe; }
+#c3 .item { position: relative; height: 70px; }
+
+/* 4: apple hero: relative z:2 copy first, absolute z:auto photo after
+      it in the tree covering the whole tile; the copy stays clickable */
+#c4 .copy  { position: relative; z-index: 2; }
+#c4 .photo { position: absolute; inset: 0; background: rgba(255,200,120,.5); }
+
+/* 5: pointer-events:none glow over a button (google search case) */
+#c5 .glow { position: absolute; inset: 0; background: rgba(255,120,120,.4);
+            z-index: 9; pointer-events: none; }
+#c5 button { position: relative; left: 10px; top: 20px; }
+
+/* 6: two z:auto absolutes -- the later one in the tree is on top */
+#c6 .a, #c6 .b { position: absolute; left: 0; top: 20px;
+                 width: 180px; height: 60px; }
+#c6 .a { background: #fdd; }
+#c6 .b { background: #ddf; left: 40px; }
+</style>
+</head>
+<body>
+
+<div class="case" id="c1"><h3>1 overlay above link</h3>
+	<a class="under" href="#no" id="c1under">under</a>
+	<div class="over" id="c1over"></div>
+</div>
+
+<div class="case" id="c2"><h3>2 negative z behind link</h3>
+	<div class="bg" id="c2bg"></div>
+	<a class="link" href="#no" id="c2link">link on top</a>
+</div>
+
+<div class="case" id="c3"><h3>3 nested contexts</h3>
+	<div class="hdr"><div class="item">
+		<button id="c3btn" type="button">menu button</button>
+	</div></div>
+</div>
+
+<div class="case" id="c4"><h3>4 copy z:2 vs later photo</h3>
+	<div class="copy"><button id="c4btn" type="button">shop</button></div>
+	<div class="photo" id="c4photo"></div>
+</div>
+
+<div class="case" id="c5"><h3>5 pointer-events:none glow</h3>
+	<div class="glow" id="c5glow"></div>
+	<button id="c5btn" type="button">submit</button>
+</div>
+
+<div class="case" id="c6"><h3>6 later z:auto absolute wins</h3>
+	<div class="a" id="c6a"></div>
+	<div class="b" id="c6b"></div>
+</div>
+
+<div id="log">click inside the cases; each line is target id</div>
+
+<script>
+var log = document.getElementById("log");
+function say(s) { log.textContent += "\n" + s; console.log("ZORDER " + s); }
+
+document.addEventListener("click", function (e) {
+	var t = e.target;
+	say("target=" + t.nodeName + "#" + (t.id || "-"));
+	e.preventDefault();
+}, false);
+
+say("ready");
+/* expected (CSS 2.1 Appendix E):
+   1 the tinted band            -> DIV#c1over   (z:5 above the link)
+   2 the link text              -> A#c2link     (in-flow above z:-1)
+     empty green area beside it -> DIV#c2 in Chrome, DIV#c2bg here. KNOWN
+     and it is the PAINTER that differs, not the hit test: .case is
+     position:relative with z-index:auto, so in CSS it is not a stacking
+     context and .bg's z:-1 sinks it behind the whole root -- underneath
+     .case's own box. netsurf cannot hoist nested content into an outer
+     stacking level, so html_box_is_abs_container() deliberately traps a
+     sunk layer at its relative container instead (habr's comment notice
+     would otherwise paint its green bar behind the entire document). The
+     hit test mirrors whatever the painter did, which is the point.
+   3 the menu button            -> BUTTON#c3btn (through both contexts)
+   4 "shop"                     -> BUTTON#c4btn (z:2 above the later photo)
+     tinted area beside it      -> DIV#c4photo
+   5 "submit"                   -> BUTTON#c5btn (glow is pointer-events:none)
+   6 where .a and .b overlap    -> DIV#c6b      (later z:auto absolute wins)
+     left strip of .a           -> DIV#c6a */
+</script>
+
+</body>
+</html>

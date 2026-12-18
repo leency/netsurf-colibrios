@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Sprite symbols that arrive after the icon was boxed</title>
+<!--
+  A sprite icon is `<svg><use href="#name"></svg>`, and the <symbol> it names
+  lives in a sprite injected later by script. discuss.codemirror.net fetches
+  `svg-sprite/....js` and injects it; on a cold DNS that took 8.2 s, so every
+  icon in the header was serialised while `#bars` did not exist yet. The
+  serialiser produced a 212-byte <svg> with no shapes (`SVGPARSE ... shapes=0
+  src=212`) and nothing ever asked again: the search and hamburger icons
+  stayed blank for the life of the page.
+
+  The three rows are that sequence, deliberately spread out:
+
+    row 1  symbol already in the document when the icon is boxed -- the
+           control: if this one is blank the fault is in <use> resolution,
+           not in the retry.
+    row 2  symbol injected 1200 ms later into a container that exists
+    row 3  symbol injected 2400 ms later inside a whole fresh sprite <svg>
+    row 4  symbol injected 3600 ms later BEHIND 90 filler nodes in the same
+           wrapper -- the scan that decides "does this insertion carry a
+           <symbol>" used to give up after 64 nodes, so a sprite dropped at
+           the end of a populated container looked exactly like one that
+           never came
+    row 5  symbol ALREADY in the document, under an id the icon could not
+           resolve when it was boxed -- nothing symbol-shaped is ever
+           inserted after it, so the only thing that can wake this icon is
+           the one-shot sweep at DONE
+
+  DELIBERATELY NOT SELF-CHECKING. Every assertion script could ask here is a
+  lie: the CSS gives the icon its 28px whether or not the symbol resolved, so
+  getBoundingClientRect() reads 28 for a blank one too, and the DOM cannot see
+  inside our serialisation at all. What distinguishes pass from fail is
+  whether there is a square, so LOOK at it -- the reference square on the
+  right of each row is what a resolved icon must match.
+-->
+<style>
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 44em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+p.lede { margin: 0 0 12px; color: #666; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 8px 8px 8px 0; border-bottom: 1px solid #8882; }
+.icon { width: 28px; height: 28px; color: #c62828; }
+/* What a resolved icon has to look like: the same 80/100 inset square in the
+   same colour, drawn with nothing but CSS. */
+.ref { width: 28px; height: 28px; position: relative; }
+.ref::after {
+	content: ""; position: absolute;
+	left: 2.8px; top: 2.8px; width: 22.4px; height: 22.4px;
+	background: #c62828;
+}
+#hidden-sprite { display: none; }
+</style>
+
+<h1>Sprite symbols that arrive late</h1>
+<p class="lede">Five seconds after load all five icons must be red squares
+matching the reference on the right. A blank cell in rows 2-4 is the bug: the
+symbol arrived and the icon was never rebuilt. A blank cell in row 5 means the
+final sweep did not run.</p>
+
+<!-- The control: this symbol is in the document before anything is boxed. -->
+<svg id="hidden-sprite" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="sym-early" viewBox="0 0 100 100">
+    <rect x="10" y="10" width="80" height="80" fill="currentColor"></rect>
+  </symbol>
+</svg>
+
+<table>
+<tr><th>Icon</th><th>Symbol arrives</th><th>Reference</th></tr>
+<tr>
+  <td><svg class="icon" id="icon-early"><use href="#sym-early"></use></svg></td>
+  <td>before boxing (control)</td>
+  <td><div class="ref"></div></td>
+</tr>
+<tr>
+  <td><svg class="icon" id="icon-mid"><use href="#sym-mid"></use></svg></td>
+  <td>+1200 ms, into an existing container</td>
+  <td><div class="ref"></div></td>
+</tr>
+<tr>
+  <td><svg class="icon" id="icon-late"><use href="#sym-late"></use></svg></td>
+  <td>+2400 ms, as a fresh sprite &lt;svg&gt;</td>
+  <td><div class="ref"></div></td>
+</tr>
+<tr>
+  <td><svg class="icon" id="icon-deep"><use href="#sym-deep"></use></svg></td>
+  <td>+3600 ms, behind 90 filler nodes</td>
+  <td><div class="ref"></div></td>
+</tr>
+<tr>
+  <td><svg class="icon" id="icon-swept"><use href="#sym-swept"></use></svg></td>
+  <td>already present, woken only by the DONE sweep</td>
+  <td><div class="ref"></div></td>
+</tr>
+</table>
+
+<!-- Row 5's symbol. It is in the markup AFTER the icon that names it, so the
+     icon is serialised first and parks itself; by the time this is parsed the
+     insertion that carries it is the only symbol-shaped one there will ever
+     be, and if that one is missed nothing else in the page's life asks
+     again. -->
+<svg id="hidden-sprite-2" style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="sym-swept" viewBox="0 0 100 100">
+    <rect x="10" y="10" width="80" height="80" fill="currentColor"></rect>
+  </symbol>
+</svg>
+
+<div id="sprite-target"></div>
+<p id="state" style="color:#666">injecting…</p>
+
+<script>
+var SYMBOL =
+  '<symbol id="%ID%" viewBox="0 0 100 100">' +
+  '<rect x="10" y="10" width="80" height="80" fill="currentColor"></rect>' +
+  '</symbol>';
+
+/* Injected into a container that is already in the document -- the shape
+   Discourse uses: an empty <div id="svg-sprites"> sits in the markup and the
+   sprite JS fills it in. */
+setTimeout(function () {
+  document.getElementById('hidden-sprite')
+	.insertAdjacentHTML('beforeend', SYMBOL.replace('%ID%', 'sym-mid'));
+  document.getElementById('state').textContent = 'sym-mid injected';
+}, 1200);
+
+/* A whole sprite <svg> appended at once, symbols and all. */
+setTimeout(function () {
+  var d = document.createElement('div');
+  d.style.display = 'none';
+  d.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg">' +
+                SYMBOL.replace('%ID%', 'sym-late') + '</svg>';
+  document.getElementById('sprite-target').appendChild(d);
+  document.getElementById('state').textContent = 'sym-late injected';
+}, 2400);
+
+/* The sprite at the END of a container that already holds a lot of markup.
+   The gate that decides whether an insertion is worth a retry walks the
+   inserted subtree looking for a <symbol>; with a 64-node budget it ran out
+   among the filler and answered "no sprite here". */
+setTimeout(function () {
+  var filler = '', i;
+
+  for (i = 0; i < 90; i++) {
+    filler += '<span data-filler="' + i + '"></span>';
+  }
+
+  var d = document.createElement('div');
+  d.style.display = 'none';
+  d.innerHTML = filler +
+                '<svg xmlns="http://www.w3.org/2000/svg">' +
+                SYMBOL.replace('%ID%', 'sym-deep') + '</svg>';
+  document.getElementById('sprite-target').appendChild(d);
+  document.getElementById('state').textContent =
+	'all injected -- all five icons should now be squares';
+}, 3600);
+</script>

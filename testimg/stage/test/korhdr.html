@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="uk"><head><meta charset="utf-8">
+<title>korrespondent.net header vertical alignment</title>
+<style>
+/* Reduced from csskor.ill.in.ua/css/index.min.css -- only the rules that
+   decide the vertical position of the header items.  The sprite icons are
+   stood in for by solid blocks of the same size so their box is visible. */
+body { margin:0; font:13px Arial, sans-serif }
+a { text-decoration:none }
+ul { margin:0; padding:0; list-style:none }
+.clearfix:after { content:""; display:table; clear:both }
+.header { width:100%; max-width:1178px; margin:0 auto; position:relative }
+
+/* --- grey strip ------------------------------------------------------- */
+.header-lang { float:left; margin:4px 14px }
+.header-lang li { float:left }
+.header-lang__link { float:left; padding:0 15px 0 0; color:#666; font-size:12px;
+	line-height:22px; text-transform:uppercase }
+.header-lang__link_active { color:#c60304 }
+.header-section { float:right; margin:4px 14px 4px 0 }
+.header-section li { float:left; line-height:12px }
+.header-section__item { float:left; padding:0 0 0 15px; color:#666;
+	font-size:12px; line-height:22px; text-transform:uppercase }
+.header-section li:last-child a { color:#c60304 }
+
+/* --- red strip -------------------------------------------------------- */
+.header-red { background:#c60304 }
+.logo { width:290px; display:block; margin:0 auto; padding:20px 0 19px }
+/* The real logo is a 282x31 image.  Stand it in with a block of exactly that
+   size: an <img> inside the inline <a> would drag a line box along with it and
+   the strip's height -- the whole point of this test -- would stop being a
+   known number. */
+.logo a { display:block }
+.logo__img { display:block; width:282px; height:31px; background:#e88 }
+
+.index-block { float:left; padding:23px 5px 0 8px; height:44px; color:#fff;
+	font-size:11px; text-transform:uppercase; vertical-align:middle;
+	position:relative }
+.index-block a { display:block; color:#fff }
+.listbox { float:left }
+.index-block .listbox__link { display:block; height:22px; line-height:22px;
+	text-align:center; font-size:11px; color:#fff; text-transform:uppercase;
+	padding:0 0 0 4px }
+/* i.ico-down_white */
+.ico-down_white { display:inline-block; vertical-align:middle; width:10px;
+	height:10px; background:#ffd0d0 }
+/* i.ico-arrow_up, nudged by position:relative */
+.index-block .ico-arrow_up { display:inline-block; vertical-align:middle;
+	width:11px; height:10px; margin:0 0 0 9px; background:#ffe08a;
+	position:relative; top:-2px }
+.index-value { display:inline-block; font-size:16px; margin:3px 2px 0 0 }
+
+.menu-search, .menu-profile { float:right }
+.menu-search__button, .menu-profile__button { display:block;
+	padding:20px 5px 0 15px; height:49px; position:relative }
+.menu-search__button b, .menu-profile__button b { display:inline-block;
+	color:#fff; font-size:11px; text-transform:uppercase;
+	vertical-align:middle; font-weight:normal }
+.menu-search__button span, .menu-profile__button span { display:inline-block;
+	vertical-align:middle; width:30px; height:30px; background:#f4a0a0 }
+.menu-profile__button:before, .menu-search__button:before { display:inline-block;
+	height:30px; width:1px; background-color:#a40000;
+	border-right:#e01718 1px solid; vertical-align:middle;
+	position:absolute; left:0; top:19px; content:'' }
+
+/* --- reference rules -------------------------------------------------- */
+.ruler { position:absolute; left:0; right:0; height:1px; background:rgba(0,255,0,.7);
+	z-index:9 }
+</style>
+</head>
+<body>
+
+<div class="header-grey"><div class="header clearfix">
+	<ul class="header-lang">
+		<li><a href="#" class="header-lang__link">рус</a></li>
+		<li><a href="#" class="header-lang__link header-lang__link_active">укр</a></li>
+	</ul>
+	<ul class="header-section">
+		<li><a href="#" class="header-section__item">відео</a></li>
+		<li><a href="#" class="header-section__item">фото</a></li>
+		<li><a href="#" class="header-section__item">найпопулярніші</a></li>
+		<li><a href="#" class="header-section__item">спецпроекти</a></li>
+	</ul>
+</div></div>
+
+<div class="header-red"><div class="header">
+	<div class="index-block">
+		<div class="listbox"><div class="dropdown">
+			<a class="listbox__link" href="#">USD <i class="ico-down_white"></i></a>
+		</div></div>
+		<i class="ico-arrow_up"></i>
+		<div class="index-value">44.6741</div>
+	</div>
+
+	<div class="menu-profile">
+		<a class="menu-profile__button" href="#"><b>авторизація</b> <span></span></a>
+	</div>
+	<div class="menu-search">
+		<a class="menu-search__button" href="#"><b>пошук</b> <span></span></a>
+	</div>
+
+	<div class="logo"><a href="#"><span class="logo__img"></span></a></div>
+</div></div>
+
+<div style="padding:20px;font:14px Arial">
+<p><b>What to look for.</b> In the red strip all three groups sit on one
+baseline: &ldquo;USD&rdquo; and the pale yellow arrow and 44.6741 line up, and
+in each of the two buttons on the right the pale pink 30&times;30 block is
+centred against its label rather than hanging below it.</p>
+
+<h3>vertical-align on inline-blocks, in isolation</h3>
+<div style="background:#eee;padding:8px;font-size:13px">
+	text
+	<span style="display:inline-block;width:40px;height:40px;background:#69c">bl</span>
+	<span style="display:inline-block;width:40px;height:40px;background:#c96;vertical-align:middle">mid</span>
+	<span style="display:inline-block;width:40px;height:40px;background:#9c6;vertical-align:top">top</span>
+	<span style="display:inline-block;width:40px;height:40px;background:#c69;vertical-align:bottom">bot</span>
+	text
+</div>
+<p>The first block is baseline aligned, so the word &ldquo;bl&rdquo; inside it
+must sit on the same baseline as the surrounding &ldquo;text&rdquo;.</p>
+
+<h3>image on the baseline</h3>
+<div style="background:#eee;padding:8px">Hxy<img src="cprpro.svg" width="24" height="24" alt="">Hxy<img src="cprpro.svg" width="24" height="24" alt="" style="vertical-align:middle">Hxy</div>
+<p>The first image sits on the baseline (its bottom edge level with the
+bottom of the H), the second is centred on the x-height.</p>
+</div>
+
+</body></html>

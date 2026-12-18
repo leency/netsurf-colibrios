@@ -1,18 +1,40 @@
 # Sources
 DIR_SOURCES := helpers.c \
 align_content.c \
+aspect_ratio.c \
+box_shadow.c \
+border_image.c \
+pointer_events.c \
+background_clip.c \
+mix_blend_mode.c \
+background_blend_mode.c \
+line_clamp.c \
+transition_duration.c \
+scroll_snap_type.c \
+scroll_snap_align.c \
+justify_items.c \
+justify_self.c \
 align_items.c \
 align_self.c \
 azimuth.c \
 background_attachment.c \
 background_color.c \
 background_image.c \
+background_layers.c \
 background_position.c \
+background_position_x.c \
+background_position_y.c \
 background_repeat.c \
+background_size.c \
+object_fit.c \
 border_bottom_color.c \
 border_bottom_style.c \
 border_bottom_width.c \
 border_collapse.c \
+border_top_left_radius.c \
+border_top_right_radius.c \
+border_bottom_right_radius.c \
+border_bottom_left_radius.c \
 border_left_color.c \
 border_left_style.c \
 border_left_width.c \
@@ -35,6 +57,7 @@ color.c \
 column_count.c \
 column_fill.c \
 column_gap.c \
+row_gap.c \
 column_rule_color.c \
 column_rule_style.c \
 column_rule_width.c \
@@ -56,18 +79,26 @@ flex_direction.c \
 flex_grow.c \
 flex_shrink.c \
 flex_wrap.c \
+overflow_wrap.c \
 float.c \
 font_family.c \
 font_size.c \
 font_style.c \
 font_variant.c \
 font_weight.c \
+grid_column_start.c \
+grid_column_end.c \
+grid_row_start.c \
+grid_row_end.c \
+grid_template.c \
 height.c \
 justify_content.c \
 left.c \
 letter_spacing.c \
 line_height.c \
 list_style_image.c \
+mask_image.c \
+transform.c \
 list_style_position.c \
 list_style_type.c \
 margin_bottom.c \
@@ -109,11 +140,17 @@ speak_numeral.c \
 speak_punctuation.c \
 stress.c \
 stroke_opacity.c \
+svg_paint.c \
 table_layout.c \
 text_align.c \
 text_decoration.c \
+text_decoration_style.c \
+text_decoration_color.c accent_color.c \
+text_decoration_thickness.c \
 text_indent.c \
 text_transform.c \
+transform_origin.c \
+object_position.c \
 top.c \
 unicode_bidi.c \
 vertical_align.c \
@@ -125,6 +162,78 @@ widows.c \
 width.c \
 word_spacing.c \
 writing_mode.c \
-z_index.c
+z_index.c \
+animation.c				\
+	text_align_last.c			\
+		word_break.c			\
+		line_break.c			\
+		hyphens.c			\
+		text_wrap_mode.c			\
+		text_wrap_style.c			\
+		white_space_collapse.c			\
+		text_group_align.c			\
+		text_decoration_skip_ink.c			\
+		text_decoration_skip_box.c			\
+		text_orientation.c			\
+		overflow_block.c			\
+		overflow_inline.c			\
+		overflow_anchor.c			\
+		overscroll_behavior_x.c			\
+		overscroll_behavior_y.c			\
+		overscroll_behavior_inline.c			\
+		overscroll_behavior_block.c			\
+		scrollbar_width.c			\
+		scroll_snap_stop.c			\
+		isolation.c			\
+		transform_box.c			\
+		transform_style.c			\
+		backface_visibility.c			\
+		box_decoration_break.c			\
+		background_origin.c			\
+		font_kerning.c			\
+		font_variant_caps.c			\
+		font_variant_position.c			\
+		font_variant_emoji.c			\
+		font_optical_sizing.c			\
+		font_synthesis_weight.c			\
+		font_synthesis_style.c			\
+		font_synthesis_small_caps.c			\
+		font_stretch.c			\
+		print_color_adjust.c			\
+		forced_color_adjust.c			\
+		mask_type.c			\
+		clip_rule.c			\
+		fill_rule.c			\
+		text_anchor.c			\
+		dominant_baseline.c			\
+		alignment_baseline.c			\
+		baseline_source.c			\
+		text_box_trim.c			\
+		user_select.c			\
+		resize.c			\
+		caret_shape.c			\
+		field_sizing.c			\
+		input_security.c			\
+		appearance.c			\
+		image_rendering.c			\
+		ruby_align.c			\
+		ruby_overhang.c			\
+		ruby_merge.c			\
+		marker_side.c			\
+		math_style.c			\
+		math_shift.c				\
+		logical.c				\
+		scroll.c				\
+		mask.c				\
+		fonts.c				\
+		ui.c				\
+		counter_set.c				\
+		timing.c				\
+		individual.c				\
+		textdecor.c				\
+		scheme.c				\
+		textdecor.c				\
+		scheme.c				\
+	text_justify.c
 
 include $(NSBUILD)/Makefile.subdir

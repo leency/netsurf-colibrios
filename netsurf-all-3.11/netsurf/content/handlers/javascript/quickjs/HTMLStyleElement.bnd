@@ -1,0 +1,44 @@
+/* HTML style element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLStyleElement(struct dom_html_element *html_style_element::html_element);
+
+getter HTMLStyleElement::media();
+setter HTMLStyleElement::media();
+
+getter HTMLStyleElement::type();
+setter HTMLStyleElement::type();
+
+/* ColibriOS: LinkStyle::sheet, and the whole point of CSSStyleSheet.bnd.
+ *
+ * emotion and styled-components probe `styleEl.sheet` to decide between
+ * insertRule() on one shared element and appending a fresh <style> element
+ * per rule. Leaving this undefined picked the second path, which is how
+ * bbc.com/sport ended up with 533 inline stylesheets and never stopped
+ * loading.
+ *
+ * It has to be the SAME object every read: emotion's speedy insert calls
+ * sheetForTag(tag) once per rule, and the sheet carries the pending-rule
+ * model. nsq_stylesheet() memoises it on the element. */
+getter HTMLStyleElement::sheet()
+%{
+	return nsq_stylesheet(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLStyleElement::nonce()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_nonce);
+%}
+
+setter HTMLStyleElement::nonce()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_nonce, val);
+%}
+

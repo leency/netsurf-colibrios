@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>habr cover repro</title>
+<style>
+body { margin: 8px; font: 14px sans-serif; }
+.cover {
+	object-fit: cover;
+	width: 100%;
+	max-width: 780px;
+	margin-bottom: 20px;
+	padding-bottom: 56.4103%;
+	position: relative;
+}
+.cover img {
+	object-fit: cover;
+	width: 100%;
+	height: 100%;
+	position: absolute;
+}
+.after { background: #cfc; }
+</style>
+</head>
+<body>
+<h3>habr feed cover pattern</h3>
+<div class="cover">
+	<img src="res/netsurf.png" alt="cover">
+</div>
+<p class="after">AFTER-TEXT: this paragraph must sit BELOW the image,
+not underneath it. If you can read this on a green background below the
+picture, the layout is correct. On habr.com/ru/feed this text hides
+under the cover image.</p>
+</body>
+</html>

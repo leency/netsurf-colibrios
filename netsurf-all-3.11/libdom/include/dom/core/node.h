@@ -81,6 +81,31 @@ typedef struct dom_node {
 	uint32_t refcnt;
 } dom_node;
 
+/**
+ * The embedder's "get the parent" step for event propagation.
+ *
+ * Event dispatch walks from the target to the root along DOM parents. A
+ * document with shadow trees needs the DOM's composed path instead: a slotted
+ * node continues at its slot, and a shadow tree continues at its host --
+ * subject to the event's composed flag. libdom knows nothing of either (the
+ * embedder keeps slot assignments in user data), so the step is a hook.
+ *
+ * \param node    The node whose propagation parent is wanted
+ * \param target  The event's original target
+ * \param evt     The event being dispatched
+ * \return The next node on the path (a borrowed pointer: the tree owns it for
+ *         the duration of the dispatch), or NULL at the end of the path.
+ */
+struct dom_event;
+typedef dom_node_internal *(*dom_node_event_parent_fn)(
+		dom_node_internal *node, dom_node_internal *target,
+		struct dom_event *evt);
+
+/**
+ * Install (or with NULL, remove) the propagation-parent hook.
+ */
+void dom_node_set_event_parent_hook(dom_node_event_parent_fn fn);
+
 /* DOM node vtable */
 typedef struct dom_node_vtable {
 	dom_event_target_vtable base;
@@ -177,9 +202,20 @@ typedef struct dom_node_vtable {
 
 static inline dom_node *dom_node_ref(dom_node *node)
 {
-	if (node != NULL)
+	if (node != NULL) {
+		/* Same tripwire as dom_string_ref -- see string.h. A node's
+		 * refcnt lives at +4, so a misdirected node ref/unref mangles
+		 * whatever dword follows the victim's first field. */
+		if (!DOM_REFCNT_SANE(node->refcnt)) {
+			if (dom_refcnt_bogus_report != NULL)
+				dom_refcnt_bogus_report(node,
+					__builtin_return_address(0),
+					"node_ref");
+			return node;
+		}
 		node->refcnt++;
-	
+	}
+
 	return node;
 }
 
@@ -195,10 +231,17 @@ static inline dom_exception dom_node_try_destroy(dom_node *node)
 static inline void dom_node_unref(dom_node *node)
 {
 	if (node != NULL) {
+		if (node->refcnt == 0 || !DOM_REFCNT_SANE(node->refcnt)) {
+			if (dom_refcnt_bogus_report != NULL)
+				dom_refcnt_bogus_report(node,
+					__builtin_return_address(0),
+					"node_unref");
+			return;
+		}
 		if (--node->refcnt == 0)
 			dom_node_try_destroy(node);
 	}
-		
+
 }
 #define dom_node_unref(n) dom_node_unref((dom_node *) (n))
 
@@ -570,6 +613,20 @@ static inline dom_exception dom_node_set_user_data(struct dom_node *node,
 static inline dom_exception dom_node_get_user_data(const struct dom_node *node,
 		const dom_string *key, void **result)
 {
+	/* ColibriOS: a flat binary is loaded at address 0, so the zero page is
+	 * mapped and a NULL `node` does NOT trap here -- the vtable read comes
+	 * back with the MENUET02 header ("EDX : 554E454D" in a crash box is
+	 * that 'MENU') and the indirect call below jumps into nowhere. This
+	 * lookup is the one the JS bindings reach through most (it is how a
+	 * node's box and a canvas's bitmap are found), and script can hand
+	 * them a nodeless receiver, so answer the question instead: a node
+	 * that does not exist carries no user data.
+	 */
+	if (node == NULL) {
+		*result = NULL;
+		return DOM_NO_ERR;
+	}
+
 	return ((dom_node_vtable *) node->vtable)->dom_node_get_user_data(
 			(dom_node_internal *) node, key, result);
 }

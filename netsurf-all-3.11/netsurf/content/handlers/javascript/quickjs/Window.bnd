@@ -1,0 +1,3869 @@
+/* Window binding for browser using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class Window {
+	private struct browser_window * win;
+	private struct html_content * htmlc;
+	private struct window_schedule_s * schedule_ring;
+	private bool closed_down;
+	/* [SameObject] members, made on first read */
+	private JSValue history;
+	private JSValue local_storage;
+	private JSValue session_storage;
+	private JSValue console;
+	private JSValue location;
+	private JSValue navigator;
+	private JSValue screen;
+	private JSValue crypto;
+	private JSValue bars;		/* BarProps, by name */
+	private JSValue opener;
+	private JSValue status;
+	prologue %{
+#include "utils/corestrings.h"
+#include "utils/nsurl.h"
+#include "netsurf/browser_window.h"
+#include "content/hlcache.h"
+#include "html/html.h"
+#include "html/private.h"
+#include "desktop/gui_internal.h"
+#include "netsurf/clipboard.h"	/* guit->clipboard, __nsClipboardText() */
+#include "desktop/frames.h"
+#include "netsurf/misc.h"
+#include "utils/ring.h"
+#include <strings.h>
+#include "netsurf/layout.h"
+#include "netsurf/plot_style.h"
+#include "javascript/webstorage.h"
+#include "netsurf/inttypes.h"
+#include "nsutils/time.h"		/* nsu_getmonotonic_ms() */
+#include "desktop/selection.h"
+#include "desktop/post_message.h"
+#include "html/textselection.h"
+#include "image/video_mse.h"		/* nsMse() */
+#include "kolibrios/kolibri_media.h"
+#include "html/interaction.h"		/* html_get_caret() */
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include "kolibrios/kolibri_prof.h"
+#include "kolibrios/kolibri_opendialog.h"	/* __nsFsDialog() */
+#include <dirent.h>				/* __nsFsList() */
+#include <sys/stat.h>
+#include "netsurf/content.h"
+#include "javascript/quickjs/qjs_internal.h"	/* nsq_reset_start_time */
+#include "javascript/quickjs/nsk_boxmetrics.h"	/* __nsRects() */
+#include "javascript/quickjs/nsk_jsfix.h"	/* __nsJsfix() */
+#include "javascript/quickjs/nsk_worker.h"	/* __nsWorker*() */
+#include "html/dom_event.h"
+void nsk_log(const char *);		/* frontends/kolibrios/kolibri_debug.c */
+
+
+/* Timer ids are spec'd greater than zero (HTML: "a user-agent-defined integer
+ * that is greater than zero"). Handing out 0 made the FIRST setInterval on a
+ * page return a falsy id: the dualImg pair game stores it in `timeId` and
+ * gates every click on `if (timeId && ...)`, so the timer ticked but no card
+ * would ever open. */
+static size_t next_handle = 1;
+
+/* ColibriOS: CSSOM-view viewport metrics.
+ *
+ * The viewport size comes from the content rather than the front end window:
+ * available_width/height are exactly the dimensions the last layout was
+ * performed against, in CSS pixels, so they agree with the box-tree
+ * coordinates getBoundingClientRect() reports. Before the first layout they
+ * are zero, so fall back to the media dimensions the selection context was
+ * built with (set by html_get_dimensions()) -- an inline script asking for
+ * innerHeight should get the viewport, not a zero.
+ */
+static int nsk_window_viewport(window_private_t *priv, bool vertical)
+{
+	html_content *htmlc = priv->htmlc;
+	int v;
+
+	if (htmlc == NULL) {
+		return 0;
+	}
+
+	v = vertical ? htmlc->base.available_height
+		     : htmlc->base.available_width;
+	if (v <= 0) {
+		v = FIXTOINT(vertical ? htmlc->media.height
+				      : htmlc->media.width);
+	}
+	if (v <= 0) {
+		/* Inline script running mid-parse: html_finish_conversion()
+		 * has not measured the viewport yet, so media.* is still
+		 * zero too. Measure it now -- the canvas demos size their
+		 * backing store from innerWidth at inline time, and a zero
+		 * here leaves them with a 0x0 canvas. */
+		html_get_dimensions(htmlc);
+		v = FIXTOINT(vertical ? htmlc->media.height
+				      : htmlc->media.width);
+	}
+
+	return v > 0 ? v : 0;
+}
+
+/* The scroll offset lives in the front end, not in the content. */
+static int nsk_window_scroll(window_private_t *priv, bool vertical)
+{
+	int sx = 0, sy = 0;
+
+	if (priv->win == NULL ||
+	    browser_window_get_scroll(priv->win, &sx, &sy) != NSERROR_OK) {
+		return 0;
+	}
+
+	return vertical ? sy : sx;
+}
+
+/* ColibriOS: read one coordinate for the CSSOM-view scrolling methods.
+ *
+ * scrollTo(x, y) and scrollTo({left, top, behavior}) are both in the wild, so
+ * both are accepted: an options object wins if there is one, otherwise the
+ * positional argument. A missing or NaN coordinate leaves that axis where it
+ * is, per spec. `behavior: 'smooth'` is accepted and ignored -- the scroll
+ * lands in the same place, which is the part scripts depend on.
+ */
+static int nsk_scroll_coord(JSContext *ctx, int argc, JSValueConst *argv,
+			    int idx, const char *name, int *out)
+{
+	double v;
+
+	if (argc > 0 && JS_IsObject(argv[0])) {
+		JSValue m = JS_GetPropertyStr(ctx, argv[0], name);
+
+		if (JS_IsUndefined(m)) {
+			return 0;
+		}
+		if (JS_ToFloat64(ctx, &v, m) < 0) {
+			JS_FreeValue(ctx, m);
+			return -1;
+		}
+		JS_FreeValue(ctx, m);
+	} else {
+		if (argc <= idx || JS_IsUndefined(argv[idx])) {
+			return 0;
+		}
+		if (JS_ToFloat64(ctx, &v, argv[idx]) < 0) {
+			return -1;
+		}
+	}
+	if (v != v) {
+		return 0;
+	}
+	*out = (int)v;
+	return 1;
+}
+
+/* ColibriOS: the shared body of scrollTo()/scroll()/scrollBy(). */
+static JSValue nsk_window_do_scroll(JSContext *ctx, window_private_t *priv,
+				    int argc, JSValueConst *argv,
+				    bool relative)
+{
+	int sx = 0, sy = 0, x, y, r;
+
+	if (priv->win == NULL) {
+		return JS_UNDEFINED;
+	}
+	browser_window_get_scroll(priv->win, &sx, &sy);
+	if ((r = nsk_scroll_coord(ctx, argc, argv, 0, "left", &x)) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (r > 0) {
+		sx = relative ? (sx + x) : x;
+	}
+	if ((r = nsk_scroll_coord(ctx, argc, argv, 1, "top", &y)) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (r > 0) {
+		sy = relative ? (sy + y) : y;
+	}
+	browser_window_set_scroll_offset(priv->win, sx, sy);
+	return JS_UNDEFINED;
+}
+
+/* ColibriOS: the BarProp objects (locationbar, menubar, ... toolbar).
+ *
+ * The IDL declares all six, so nsgenbind emitted stubs returning undefined
+ * and the standard chrome-detection idiom
+ *     if (window.toolbar.visible) ...
+ * threw instead of answering. There is nothing per-bar to model here -- the
+ * frontend's furniture is fixed -- so each is a plain object with the single
+ * spec attribute, memoised on the window because the spec says the same
+ * object comes back every time.
+ */
+static JSValue nsk_window_barprop(JSContext *ctx, window_private_t *priv,
+				  const char *name, bool visible)
+{
+	JSValue bar;
+
+	if (!JS_IsObject(priv->bars)) {
+		priv->bars = JS_NewObjectProto(ctx, JS_NULL);
+		if (JS_IsException(priv->bars)) {
+			priv->bars = JS_UNDEFINED;
+			return JS_EXCEPTION;
+		}
+	}
+	bar = JS_GetPropertyStr(ctx, priv->bars, name);
+	if (JS_IsObject(bar)) {
+		return bar;
+	}
+	JS_FreeValue(ctx, bar);
+	bar = nsq_bar_prop___new(ctx);
+	if (JS_IsException(bar)) {
+		return bar;
+	}
+	JS_DefinePropertyValueStr(ctx, bar, "visible", JS_NewBool(ctx, visible),
+				  JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
+	JS_SetPropertyStr(ctx, priv->bars, name, JS_DupValue(ctx, bar));
+	return bar;
+}
+
+/* A [SameObject] member: the memo, or what make() builds, memoised. */
+static JSValue nsk_window_memo(JSContext *ctx, JSValue *memo, JSValue made)
+{
+	if (!JS_IsException(made)) {
+		JS_FreeValue(ctx, *memo);
+		*memo = JS_DupValue(ctx, made);
+	}
+	return made;
+}
+
+/* ColibriOS: this document's origin, "scheme://host[:port]" as the spec
+ * serialises it -- nsurl_origin(), the same one webstorage.c keys its areas by
+ * and the postMessage router stamps on an event. */
+static void nsk_window_origin(char *buf, size_t buflen, nsurl *url)
+{
+	nsurl_origin(url, buf, buflen);
+}
+
+/* Bring the child browsing contexts up to date before counting them.
+ *
+ * The windows are made by browser_window_sync_iframes(), which normally runs
+ * from a reformat -- so a script that appends an <iframe> and reads
+ * window.length in the same task sees the count from before its own
+ * insertion. Settle the pending re-box (which is what turns the new element
+ * into a box and a descriptor) and then sync, so the answer describes the
+ * document as the script has just left it.
+ *
+ * Nothing can be settled while the document is still parsing: sync needs the
+ * window's current content, and a document only becomes that at READY. Frames
+ * declared in the markup therefore still count zero from an inline script --
+ * which is honest, because their windows genuinely do not exist yet.
+ */
+static void nsk_window_settle_frames(window_private_t *priv)
+{
+	if (priv->htmlc != NULL) {
+		html_kos_flush_reconvert_style(priv->htmlc);
+	}
+	if (priv->win != NULL) {
+		browser_window_sync_iframes(priv->win);
+	}
+}
+
+static bool nsk_url_has_host(nsurl *url)
+{
+	char *host = NULL;
+	size_t len;
+	bool has_host;
+
+	if (url == NULL) {
+		return false;
+	}
+	nsurl_get(url, NSURL_HOST, &host, &len);
+	has_host = (host != NULL && *host != '\0');
+	free(host);
+
+	return has_host;
+}
+
+/* URL whose origin owns this window's storage areas.
+ *
+ * NOT browser_window_access_url(): that is the url of the window's CURRENT
+ * content, and while a page is loading the current content is still the
+ * previous one. Every script that touched localStorage during the initial
+ * parse therefore got the origin of whatever was on screen before -- in
+ * practice about:blank, so bbc's consent flag was filed under "about://",
+ * a single bucket shared by every site. Ask the document the script actually
+ * belongs to instead.
+ *
+ * The frame walk is the second half of the same question: a frame that has
+ * not navigated sits at about:blank, and the spec has such a document inherit
+ * its parent's origin rather than take an opaque one. Loops are impossible --
+ * the frame tree is a tree. If nothing up the chain has a host either, fall
+ * back to the window's own url, which keeps the opaque bucket for the only
+ * case that legitimately wants one. */
+static nsurl *nsk_window_storage_url(window_private_t *priv)
+{
+	struct browser_window *bw;
+	nsurl *url = NULL;
+
+	if (priv->htmlc != NULL) {
+		url = content_get_url(&priv->htmlc->base);
+		if (nsk_url_has_host(url)) {
+			return url;
+		}
+	}
+
+	for (bw = priv->win; bw != NULL; bw = browser_window_get_parent(bw)) {
+		nsurl *u;
+
+		if (!browser_window_is_live(bw)) {
+			break;
+		}
+		u = browser_window_access_url(bw);
+
+		if (nsk_url_has_host(u)) {
+			return u;
+		}
+		if (url == NULL) {
+			url = u;
+		}
+	}
+
+	return url;
+}
+
+/* ---- JS timer cost accounting (the "dark 110s" garland) ------------------
+ *
+ * Only js_exec() enters the JS load phase and the NSK_PROF_JS zone, so every
+ * setTimeout/setInterval callback -- which is where a hydrated React app does
+ * nearly all of its work -- ran under the DEFAULT phase and no zone at all.
+ * A cached bbc.com reload spent 154s inside scheduler callbacks with ~110s
+ * visible to no instrument: it was this. The status line then reported that
+ * time as "Download", which is how a 93KB reload came to claim 135s of it.
+ *
+ * window_schedule_callback below now runs under the JS phase + zone, and each
+ * fire is timed and aggregated by the callback function's name (captured in
+ * window_call_callback, where the function object is on the stack anyway).
+ * Fires >= 100ms also log one JSTIMER line each, budgeted. */
+#define NSK_JSTIMER_TOP 48
+static struct {
+	char name[96];
+	unsigned long long ms;
+	unsigned int n;
+	unsigned int worst;
+} nsk_jstimer_top[NSK_JSTIMER_TOP];
+
+static unsigned long long nsk_jstimer_ms_total;
+static unsigned int nsk_jstimer_fires;
+
+
+/* Timer arms slowed down because their tab was in the background. Lives here
+ * so the JSTIMER dump can report it; incremented in nsk_window_timer_delay()
+ * below. */
+static unsigned int nsk_bg_timer_clamped;
+
+/* Timer fires held back because their document is the OUTGOING one of a
+ * navigation in flight (nsk_window_doomed() below). */
+static unsigned int nsk_doomed_timer_deferred;
+
+/* Set by window_call_callback for the fire in progress; consumed by
+ * window_schedule_callback for the JSTIMER line and the aggregate. Timers do
+ * not nest (each fire is an outermost entry), so one slot is enough. */
+static char nsk_jstimer_curname[96];
+
+void nsk_jstimer_reset(void)
+{
+	memset(nsk_jstimer_top, 0, sizeof(nsk_jstimer_top));
+	nsk_jstimer_ms_total = 0;
+	nsk_jstimer_fires = 0;
+}
+
+static void nsk_jstimer_note(const char *name, unsigned int ms)
+{
+	int i;
+
+	nsk_jstimer_ms_total += ms;
+	nsk_jstimer_fires++;
+
+	/* The last slot is RESERVED for overflow. Folding into whatever
+	 * name happened to land there last kept the total honest but the
+	 * line itself lied twice: airbnb's dump showed a one-shot inline
+	 * closure carrying ms=103610 n=1125 worst=0 -- 1124 other timers'
+	 * time under one arbitrary name, with a worst that was never
+	 * updated. Name the bucket for what it is and track its worst. */
+	for (i = 0; i < NSK_JSTIMER_TOP - 1; i++) {
+		if (nsk_jstimer_top[i].n != 0 &&
+		    strncmp(nsk_jstimer_top[i].name, name,
+			    sizeof(nsk_jstimer_top[i].name)) != 0)
+			continue;
+		snprintf(nsk_jstimer_top[i].name,
+			 sizeof(nsk_jstimer_top[i].name), "%s", name);
+		nsk_jstimer_top[i].ms += ms;
+		nsk_jstimer_top[i].n++;
+		if (ms > nsk_jstimer_top[i].worst)
+			nsk_jstimer_top[i].worst = ms;
+		return;
+	}
+	/* Every named slot is taken and this name is new. Keep the table as
+	 * a TOP-N BY TIME rather than by order of arrival: React mints a
+	 * fresh inline closure per render, so first-come filled all 31 slots
+	 * with one-shot noise and airbnb's real cost -- 28950 ms of 36270,
+	 * one fire of it 5640 ms -- landed in the overflow bucket with no
+	 * name at all. A profile that cannot name 80% of what it measures is
+	 * not a profile.
+	 *
+	 * So if THIS fire alone beats the cheapest resident, evict that one
+	 * INTO the overflow bucket (the totals stay honest, the name is the
+	 * only thing lost) and take its slot. A timer that matters announces
+	 * itself with its first slow fire. */
+	{
+		int lo = 0, ov = NSK_JSTIMER_TOP - 1;
+
+		for (i = 1; i < NSK_JSTIMER_TOP - 1; i++) {
+			if (nsk_jstimer_top[i].ms < nsk_jstimer_top[lo].ms)
+				lo = i;
+		}
+
+		if (ms > nsk_jstimer_top[lo].ms) {
+			nsk_jstimer_top[ov].ms += nsk_jstimer_top[lo].ms;
+			nsk_jstimer_top[ov].n += nsk_jstimer_top[lo].n;
+			if (nsk_jstimer_top[lo].worst >
+					nsk_jstimer_top[ov].worst)
+				nsk_jstimer_top[ov].worst =
+					nsk_jstimer_top[lo].worst;
+
+			snprintf(nsk_jstimer_top[lo].name,
+				 sizeof(nsk_jstimer_top[lo].name), "%s", name);
+			nsk_jstimer_top[lo].ms = ms;
+			nsk_jstimer_top[lo].n = 1;
+			nsk_jstimer_top[lo].worst = ms;
+
+			snprintf(nsk_jstimer_top[ov].name,
+				 sizeof(nsk_jstimer_top[ov].name),
+				 "[overflow: everything past %d names]",
+				 NSK_JSTIMER_TOP - 1);
+			return;
+		}
+	}
+
+	i = NSK_JSTIMER_TOP - 1;
+	snprintf(nsk_jstimer_top[i].name, sizeof(nsk_jstimer_top[i].name),
+		 "[overflow: everything past %d names]",
+		 NSK_JSTIMER_TOP - 1);
+	nsk_jstimer_top[i].ms += ms;
+	nsk_jstimer_top[i].n++;
+	if (ms > nsk_jstimer_top[i].worst)
+		nsk_jstimer_top[i].worst = ms;
+}
+
+void nsk_jstimer_dump(void)
+{
+	char b[220];
+	int i;
+
+	snprintf(b, sizeof b,
+		 "JSTIMER total ms=%llu fires=%u bgclamped=%u doomed=%u\n",
+		 nsk_jstimer_ms_total, nsk_jstimer_fires,
+		 nsk_bg_timer_clamped, nsk_doomed_timer_deferred);
+	nsk_log(b);
+
+	for (i = 0; i < NSK_JSTIMER_TOP; i++) {
+		if (nsk_jstimer_top[i].n == 0)
+			continue;
+		snprintf(b, sizeof b,
+			 "JSTIMER fn=[%s] ms=%llu n=%u worst=%u\n",
+			 nsk_jstimer_top[i].name, nsk_jstimer_top[i].ms,
+			 nsk_jstimer_top[i].n, nsk_jstimer_top[i].worst);
+		nsk_log(b);
+	}
+}
+
+/* ---- background-tab timer throttling ------------------------------------
+ *
+ * The ColibriOS front end runs every tab off one scheduler and never asked
+ * whether the window a timer belongs to is the one on screen. A backgrounded
+ * page therefore kept its full rate indefinitely -- and requestAnimationFrame
+ * is a 16ms setTimeout chain in polyfill.js, so a single hidden tab with an
+ * rAF loop in it fired ~60 callbacks a second for as long as it stayed open,
+ * each one running under the pass budget that the foreground tab's keyboard
+ * and paints are waiting on. "The browser is slow on a tab with nothing on
+ * it" is that: the cost is paid where the user is looking, not where it is
+ * incurred.
+ *
+ * The floor is what the front end says it is (nsk_bw_timer_floor_ms(), which
+ * exempts a background tab that is still loading); applying it here rather
+ * than in the scheduler keeps it to page timers, so the load machinery's own
+ * schedule(0, ...) callers are untouched.
+ *
+ * Applied at ARM time, both when the timer is created and when an interval
+ * re-arms, so a tab brought forward returns to full rate within one fire. */
+extern int nsk_bw_timer_floor_ms(struct browser_window *bw);
+
+static int nsk_window_timer_delay(window_private_t *priv, int timeout)
+{
+	int floor;
+
+	if (priv == NULL || priv->win == NULL) {
+		return timeout;
+	}
+
+	floor = nsk_bw_timer_floor_ms(priv->win);
+	if (timeout >= floor) {
+		return timeout;
+	}
+
+	nsk_bg_timer_clamped++;
+	{
+		static int budget = 20;
+
+		if (budget > 0) {
+			char b[96];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "BGTIMER clamp %dms -> %dms\n",
+				 timeout, floor);
+			nsk_log(b);
+		}
+	}
+
+	return floor;
+}
+
+static void window_schedule_callback(void *p);
+
+typedef struct window_schedule_s {
+	window_private_t *owner;
+	JSContext *ctx;
+	JSRuntime *rt;
+	struct window_schedule_s *r_next;
+	struct window_schedule_s *r_prev;
+	size_t handle;
+	int repeat_timeout;
+	bool running;
+	/* What runs: a function and its extra arguments, or the source of a
+	 * legacy string handler, evaluated as a script when it fires. All
+	 * owned by the entry. */
+	JSValue func;
+	int argc;
+	JSValue *argv;
+	char *code;
+	size_t code_len;
+	/* NSQ_TIMER_FOREIGN_SHIFT: when this is due (monotonic ms), the
+	 * foreign long-task counter at arm time, and how far it has already
+	 * been pushed back. */
+	uint64_t due_ms;
+	uint64_t foreign0;
+	unsigned int shifted_ms;
+	/* A long timeout (see NSK_TIMER_WATCH_MS): its arm time, for the
+	 * JSTIMER arm/fire lines. 0 when not watched. */
+	uint64_t watch_t0;
+	int watch_asked;
+	/* The delay this was armed with, which decides whether it is a
+	 * deadline (NSQ_TIMER_OWN_SHIFT_MIN_MS). */
+	int asked_ms;
+	/* Detached from its owner mid-flight: the timer fired, and while its
+	 * JS was running the window was torn down. The completion path must
+	 * then free the entry and touch nothing else -- owner and ring are
+	 * already gone from under it. */
+	bool orphaned;
+} window_schedule_t;
+
+static void window_sched_free(window_schedule_t *sched)
+{
+	int i;
+
+	JS_FreeValueRT(sched->rt, sched->func);
+	for (i = 0; i < sched->argc; i++) {
+		JS_FreeValueRT(sched->rt, sched->argv[i]);
+	}
+	free(sched->argv);
+	free(sched->code);
+	free(sched);
+}
+
+/* The JSTIMER name of a fire: the function's name, or -- anonymous, and
+ * 87 of a bbc.com reload's 110 seconds sat in six such fires -- the first
+ * ~90 chars of its source, which pin it to a spot in the bundle. */
+static void window_timer_name(window_schedule_t *sched)
+{
+	JSContext *ctx = sched->ctx;
+	const char *src = NULL;
+	JSValue v;
+	size_t i;
+
+	nsk_jstimer_curname[0] = '\0';
+	if (sched->code != NULL) {
+		src = sched->code;
+		v = JS_UNDEFINED;
+	} else {
+		v = JS_GetPropertyStr(ctx, sched->func, "name");
+		src = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+		if (src != NULL && *src == '\0') {
+			JS_FreeCString(ctx, src);
+			src = NULL;
+		}
+		if (src == NULL) {
+			JS_FreeValue(ctx, v);
+			v = JS_ToString(ctx, sched->func);
+			src = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+		}
+	}
+	if (src != NULL) {
+		for (i = 0; src[i] != '\0' &&
+			    i < sizeof(nsk_jstimer_curname) - 1; i++) {
+			nsk_jstimer_curname[i] = (src[i] == '\n' ||
+				src[i] == '\r' || src[i] == '\t') ? ' ' : src[i];
+		}
+		nsk_jstimer_curname[i] = '\0';
+		if (src != sched->code) {
+			JS_FreeCString(ctx, src);
+		}
+	}
+	JS_FreeValue(ctx, v);
+	if (JS_HasException(ctx)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	}
+	if (nsk_jstimer_curname[0] == '\0') {
+		snprintf(nsk_jstimer_curname, sizeof(nsk_jstimer_curname),
+			 "(anon)");
+	}
+}
+
+/* Run the timer's handler with the window as `this`. A handler that throws
+ * is reported (nsq_call) and the timer carries on: a scheduler hopping
+ * through setTimeout chains must not stop at the first error. */
+static void window_call_callback(window_schedule_t *sched)
+{
+	JSContext *ctx = sched->ctx;
+	JSValue r;
+
+	window_timer_name(sched);
+	if (sched->code != NULL) {
+		nsq_reset_start_time(nsq_heap(ctx));
+		r = JS_Eval(ctx, sched->code, sched->code_len, "setTimeout",
+			    JS_EVAL_TYPE_GLOBAL);
+		if (JS_IsException(r)) {
+			nsq_report_exception(ctx, "setTimeout handler");
+		}
+	} else {
+		JSValue global = JS_GetGlobalObject(ctx);
+
+		r = nsq_call(ctx, sched->func, global, sched->argc,
+			     (JSValueConst *)sched->argv);
+		JS_FreeValue(ctx, global);
+	}
+	JS_FreeValue(ctx, r);
+}
+
+
+/* ---- the outgoing document's timers ---------------------------------------
+ *
+ * NetSurf keeps the page on display alive -- and scripted -- until its
+ * replacement reaches CONTENT_STATUS_READY, and READY here waits for the
+ * whole parse plus the cached-object settle: on a heavy page that is the
+ * bulk of the load, not the few hundred ms between request and commit that
+ * a Chrome-style browser gives the old page. rozetka.com.ua -> habr.com
+ * (2026-09-03): habr took 193 s against 66 s from a blank tab, and 115 s of
+ * its 150 s "JS" phase were rozetka's Sentry session-replay timers (a 15 s
+ * mutation flush, a 6 s compression-worker delivery, ...) firing into a
+ * document that was about to be torn down anyway.
+ *
+ * So a timer whose document is the outgoing one does not run: it is pushed
+ * back a second and looked at again. Not cancelled -- a stopped navigation
+ * (Stop, a download, a fetch error) leaves the old page current, and its
+ * timers must then resume by themselves. Checked at FIRE time, not arm time,
+ * because the timers that matter were armed long before the navigation.
+ *
+ * The test is on the html_content's bw, which html_open() sets only when a
+ * content becomes current: the replacement itself, still loading, has none
+ * and is never held back; the outgoing page's iframes climb to the same
+ * top-level window (browser_window_is_replacing) and are held with it. */
+#define NSK_DOOMED_TIMER_POLL_MS 1000
+
+static bool nsk_window_doomed(window_private_t *w)
+{
+	if (w == NULL || w->htmlc == NULL || w->htmlc->bw == NULL)
+		return false;
+
+	return browser_window_is_replacing(w->htmlc->bw);
+}
+
+/* Timeouts this long or longer are logged when armed and when they fire.
+ *
+ * Deadlines are how a page gives up on something -- reCAPTCHA's 15 s wait
+ * for its challenge frame is one -- and the log could only ever say that
+ * one expired, never when it had been armed or how close the thing it was
+ * waiting for came. */
+#define NSK_TIMER_WATCH_MS 10000
+
+static void window_timer_watch_log(window_schedule_t *sched, const char *what,
+				   int asked)
+{
+	static int budget = 60;
+	window_private_t *w = sched->owner;
+	const char *url = "";
+	uint64_t now = 0;
+	char b[240];
+
+	if (budget <= 0) {
+		return;
+	}
+	budget--;
+	if (w != NULL && w->htmlc != NULL) {
+		nsurl *u = content_get_url(&w->htmlc->base);
+
+		if (u != NULL) {
+			url = nsurl_access(u);
+		}
+	}
+	(void) nsu_getmonotonic_ms(&now);
+	snprintf(b, sizeof(b),
+		 "JSTIMER %s handle=%u asked=%dms after=%ums shifted=%ums "
+		 "%.90s\n",
+		 what, (unsigned int) sched->handle, asked,
+		 (unsigned int) (now - sched->watch_t0),
+		 sched->shifted_ms, url);
+	nsk_log(b);
+}
+
+/* The long-task counter this timer pays back: other documents' only, or
+ * -- for a deadline, see NSQ_TIMER_OWN_SHIFT_MIN_MS -- everyone's. */
+static uint64_t window_timer_debt_counter(window_schedule_t *sched)
+{
+	if (NSQ_TIMER_OWN_SHIFT_MIN_MS > 0 &&
+	    sched->asked_ms >= NSQ_TIMER_OWN_SHIFT_MIN_MS) {
+		return nsq_all_longtask_ms();
+	}
+	return nsq_foreign_longtask_ms(sched->ctx);
+}
+
+/* Arm through here, so the foreign-time bookkeeping starts with the delay
+ * the scheduler is actually given. */
+static void window_timer_arm(window_schedule_t *sched, int delay)
+{
+	uint64_t now = 0;
+
+	(void) nsu_getmonotonic_ms(&now);
+	sched->asked_ms = delay;
+	sched->due_ms = now + (uint64_t) (delay > 0 ? delay : 0);
+	sched->foreign0 = window_timer_debt_counter(sched);
+	sched->shifted_ms = 0;
+	guit->misc->schedule(delay, window_schedule_callback, sched);
+}
+
+/* Pay back what other documents took; see NSQ_TIMER_FOREIGN_SHIFT. True
+ * if the timer was pushed back and must not run now. */
+static bool window_timer_owes(window_schedule_t *priv)
+{
+#if NSQ_TIMER_FOREIGN_SHIFT
+	uint64_t f = window_timer_debt_counter(priv);
+	uint64_t owe, now = 0, due;
+
+	if (f <= priv->foreign0 ||
+	    priv->shifted_ms >= NSQ_TIMER_FOREIGN_CAP_MS) {
+		return false;
+	}
+	owe = f - priv->foreign0;
+	priv->foreign0 = f;
+	if (owe > NSQ_TIMER_FOREIGN_CAP_MS - priv->shifted_ms) {
+		owe = NSQ_TIMER_FOREIGN_CAP_MS - priv->shifted_ms;
+	}
+	priv->shifted_ms += (unsigned int) owe;
+
+	/* The debt moves the DUE time, not "now": time the thread spent in
+	 * another document after this was already due is no debt at all. */
+	due = priv->due_ms + owe;
+	priv->due_ms = due;
+	(void) nsu_getmonotonic_ms(&now);
+	if (due <= now) {
+		return false;
+	}
+	{
+		static int budget = 40;
+
+		if (budget > 0) {
+			char b[120];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "JSTIMER shift handle=%u +%ums (%s "
+				 "long tasks), total %ums\n",
+				 (unsigned int) priv->handle,
+				 (unsigned int) (due - now),
+				 (NSQ_TIMER_OWN_SHIFT_MIN_MS > 0 &&
+				  priv->asked_ms >=
+					NSQ_TIMER_OWN_SHIFT_MIN_MS) ?
+					"all" : "other documents'",
+				 priv->shifted_ms);
+			nsk_log(b);
+		}
+	}
+	guit->misc->schedule((int) (due - now), window_schedule_callback, priv);
+	return true;
+#else
+	(void) priv;
+	return false;
+#endif
+}
+
+static void
+window_schedule_callback(void *p)
+{
+	window_schedule_t *priv = (window_schedule_t *)p;
+
+	NSLOG(netsurf, DEEPDEBUG,
+	      "Entered window scheduler callback: %"PRIsizet, priv->handle);
+
+	if (nsk_window_doomed(priv->owner)) {
+		nsk_doomed_timer_deferred++;
+		{
+			static int budget = 8;
+
+			if (budget > 0) {
+				char b[96];
+
+				budget--;
+				snprintf(b, sizeof(b),
+					 "JSTIMER doomed handle=%u held (%u so far)\n",
+					 (unsigned int) priv->handle,
+					 nsk_doomed_timer_deferred);
+				nsk_log(b);
+			}
+		}
+		guit->misc->schedule(NSK_DOOMED_TIMER_POLL_MS,
+				     window_schedule_callback, priv);
+		return;
+	}
+
+	if (window_timer_owes(priv)) {
+		return;
+	}
+	if (priv->watch_t0 != 0) {
+		window_timer_watch_log(priv, "fire", priv->watch_asked);
+	}
+
+
+	priv->running = true;
+	/* Hold a thread reference for the whole callback: this is an outermost
+	 * entry into script, and without the reference any nested entry inside
+	 * it -- a mutation event dispatched by something the callback does --
+	 * looks like the outermost one and drains the microtask queue early. */
+	{
+		/* Phase + zone + per-fire cost: see the JSTIMER block above.
+		 * The wrap encloses nsq_leave_thread on purpose -- that
+		 * is where the microtask drain runs, and a React timer hop
+		 * does most of its work in exactly that drain. */
+		uint64_t zt0 = nsk_prof_begin();
+		int nsk_ph = nsk_load_enter(NSK_LOAD_JS);
+		uint64_t ms0 = 0, ms1 = 0;
+		size_t handle = priv->handle;
+		char nm[96];
+
+		nsu_getmonotonic_ms(&ms0);
+		nsk_jstimer_curname[0] = '\0';
+
+		nsq_enter(priv->ctx);
+		window_call_callback(priv);
+		nsq_leave(priv->ctx);
+
+		nsu_getmonotonic_ms(&ms1);
+		snprintf(nm, sizeof(nm), "%s", nsk_jstimer_curname);
+		nsk_jstimer_note(nm, (unsigned int) (ms1 - ms0));
+		if (ms1 - ms0 >= 100) {
+			static int budget = 300;
+
+			if (budget > 0) {
+				char b[220];
+
+				budget--;
+				snprintf(b, sizeof(b),
+					 "JSTIMER slow handle=%"PRIsizet
+					 " fn=[%s] ms=%u\n",
+					 handle, nm,
+					 (unsigned int) (ms1 - ms0));
+				nsk_log(b);
+			}
+			if (ms1 - ms0 >= 1000) {
+#ifdef _KOLIBRIOS
+				{
+					extern void nsk_qsa_census_dump(
+						void (*)(const char *));
+
+					nsk_qsa_census_dump(nsk_log);
+				}
+#endif
+			}
+		}
+
+		nsk_load_leave(nsk_ph);
+		nsk_prof_end(NSK_PROF_JS, zt0);
+	}
+	priv->running = false;
+
+	if (priv->orphaned) {
+		/* The window died while this callback's JS was running. The
+		 * entry is out of the ring already and the owner may be
+		 * freed. */
+		window_sched_free(priv);
+		return;
+	}
+
+	if (priv->repeat_timeout > 0) {
+		/* Reschedule */
+		NSLOG(netsurf, DEEPDEBUG,
+		      "Rescheduling repeating callback %"PRIsizet,
+		      priv->handle);
+		window_timer_arm(priv,
+				 nsk_window_timer_delay(priv->owner,
+							priv->repeat_timeout));
+	} else {
+		NSLOG(netsurf, DEEPDEBUG,
+		      "Removing completed callback %"PRIsizet, priv->handle);
+		/* Remove this from the ring */
+		RING_REMOVE(priv->owner->schedule_ring, priv);
+		window_sched_free(priv);
+	}
+}
+
+/* setTimeout()/setInterval(). A handler that is not a function is the
+ * legacy string form -- HTML permits source in place of the callback, and
+ * kolibrios.org's menu fades in with setTimeout('appear(1)', 20) -- kept as
+ * source and run as a script when it fires, which is when the spec has it
+ * compiled. */
+static JSValue window_set_timer(JSContext *ctx, window_private_t *window,
+				int argc, JSValueConst *argv, bool repeating)
+{
+	window_schedule_t *sched;
+	size_t new_handle;
+	int32_t timeout = 0;
+	int i;
+
+	if (window->closed_down) {
+		return JS_UNDEFINED;
+	}
+	if (argc >= 2 && JS_ToInt32(ctx, &timeout, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (timeout < 10) {
+		timeout = 10;
+	}
+
+	sched = calloc(1, sizeof(*sched));
+	if (sched == NULL) {
+		/* Say so: a silent drop is how meta.com's React scheduler
+		 * died invisibly -- the handle came back, nothing ran. */
+		static int budget = 20;
+		char b[64];
+
+		if (budget > 0) {
+			budget--;
+			snprintf(b, sizeof(b), "TIMER-OOM dropped\n");
+			nsk_log(b);
+		}
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	sched->func = JS_UNDEFINED;
+	if (JS_IsFunction(ctx, argv[0])) {
+		sched->func = JS_DupValue(ctx, argv[0]);
+		if (argc > 2) {
+			sched->argv = calloc((size_t)(argc - 2),
+					     sizeof(JSValue));
+			if (sched->argv == NULL) {
+				free(sched);
+				return JS_ThrowOutOfMemory(ctx);
+			}
+			sched->argc = argc - 2;
+			for (i = 0; i < sched->argc; i++) {
+				sched->argv[i] = JS_DupValue(ctx, argv[i + 2]);
+			}
+		}
+	} else {
+		size_t len;
+		const char *src = JS_ToCStringLen(ctx, &len, argv[0]);
+
+		if (src == NULL) {
+			free(sched);
+			return JS_EXCEPTION;
+		}
+		sched->code = malloc(len + 1);
+		if (sched->code != NULL) {
+			memcpy(sched->code, src, len);
+			sched->code[len] = '\0';
+			sched->code_len = len;
+		}
+		JS_FreeCString(ctx, src);
+		if (sched->code == NULL) {
+			free(sched);
+			return JS_ThrowOutOfMemory(ctx);
+		}
+	}
+
+	new_handle = next_handle++;
+	sched->owner = window;
+	sched->ctx = ctx;
+	sched->rt = JS_GetRuntime(ctx);
+	sched->handle = new_handle;
+	sched->repeat_timeout = repeating ? timeout : 0;
+	RING_INSERT(window->schedule_ring, sched);
+
+	window_timer_arm(sched, nsk_window_timer_delay(window, timeout));
+	if (timeout >= NSK_TIMER_WATCH_MS) {
+		(void) nsu_getmonotonic_ms(&sched->watch_t0);
+		sched->watch_asked = timeout;
+		window_timer_watch_log(sched, "arm", timeout);
+	}
+	NSLOG(netsurf, DEEPDEBUG, "Scheduled callback %"PRIsizet" for %d ms",
+	      new_handle, (int)timeout);
+	return JS_NewInt64(ctx, (int64_t) new_handle);
+}
+
+static void window_remove_callback_by_handle(window_private_t *window,
+					     size_t handle)
+{
+	RING_ITERATE_START(window_schedule_t, window->schedule_ring, sched) {
+		if (sched->handle == handle) {
+			if (sched->running) {
+				/* in train: just do not come back */
+				sched->repeat_timeout = 0;
+			} else {
+				guit->misc->schedule(-1,
+						     window_schedule_callback,
+						     sched);
+				RING_REMOVE(window->schedule_ring, sched);
+				window_sched_free(sched);
+			}
+			RING_ITERATE_STOP(window->schedule_ring, sched);
+		}
+	} RING_ITERATE_END(window->schedule_ring, sched);
+}
+
+/**
+ * Cancel every timer the window still owns, without touching JS.
+ *
+ * The C-side counterpart to the closedownThread hook: that one runs as
+ * page JS and tidies the callback table too, but it only runs if the
+ * closedownThread hook is reachable and only frees what it can see. This one
+ * is the guarantee -- called from the window's destructor and, via dukky's
+ * cleanup registry, at thread teardown -- that no window_schedule_callback()
+ * can fire after the window is gone. An entry whose callback is executing
+ * right now cannot be freed here; it is orphaned instead and frees itself on
+ * completion without looking at the ring or the owner.
+ *
+ * Idempotent: the ring is empty on the second call.
+ */
+/* ---- live Window registry -------------------------------------------------
+ *
+ * priv->win is a raw browser_window pointer, and the thread closedown hook is
+ * the only thing that clears it. That hook does not always run before the bw
+ * goes: an iframe borrows its parent's heap, and a frame torn down while its
+ * document is still LOADING only has its loading_content aborted -- no
+ * content_close, no closedown -- so its Window lives on in the parent's heap
+ * with a dangling win. forbes.com 2026-09-21: `BWID forget id=2`, then a
+ * script read that frame's localStorage, nsk_window_storage_url() walked
+ * browser_window_access_url() on the freed bw and nsurl_get() copied 37 MB of
+ * garbage.
+ *
+ * So the bw's destructor asks here: every Window still pointing at it is told
+ * the window is gone. Entries leave in window_cancel_timers(), which both the
+ * destructor and the heap's cleanup sweep run, so nothing here outlives its
+ * private. A handful of frames at most -- a flat array. */
+static window_private_t **nsk_win_reg;
+static unsigned int nsk_win_reg_len, nsk_win_reg_cap;
+
+static void nsk_win_reg_add(window_private_t *priv)
+{
+	if (nsk_win_reg_len == nsk_win_reg_cap) {
+		unsigned int cap = nsk_win_reg_cap ? nsk_win_reg_cap * 2 : 16;
+		window_private_t **grown =
+			realloc(nsk_win_reg, cap * sizeof(*grown));
+
+		if (grown == NULL) {
+			return;
+		}
+		nsk_win_reg = grown;
+		nsk_win_reg_cap = cap;
+	}
+	nsk_win_reg[nsk_win_reg_len++] = priv;
+}
+
+static void nsk_win_reg_remove(window_private_t *priv)
+{
+	unsigned int i;
+
+	for (i = 0; i < nsk_win_reg_len; i++) {
+		if (nsk_win_reg[i] == priv) {
+			nsk_win_reg[i] = nsk_win_reg[--nsk_win_reg_len];
+			return;
+		}
+	}
+}
+
+/* Called from browser_window_destroy_internal(), before the bw is freed. */
+void js_window_forget_bw(struct browser_window *bw)
+{
+	unsigned int i;
+
+	for (i = 0; i < nsk_win_reg_len; i++) {
+		if (nsk_win_reg[i]->win == bw) {
+			char b[96];
+
+			snprintf(b, sizeof(b), "WINFORGET priv=%p bw=%p\n",
+				 (void *) nsk_win_reg[i], (void *) bw);
+			nsk_log(b);
+			nsk_win_reg[i]->win = NULL;
+		}
+	}
+}
+
+static void window_cancel_timers(window_private_t *priv)
+{
+	nsk_win_reg_remove(priv);
+
+	while (priv->schedule_ring != NULL) {
+		window_schedule_t *sched = priv->schedule_ring;
+
+		RING_REMOVE(priv->schedule_ring, sched);
+		if (sched->running) {
+			sched->repeat_timeout = 0;
+			sched->orphaned = true;
+		} else {
+			guit->misc->schedule(-1, window_schedule_callback,
+					     sched);
+			window_sched_free(sched);
+		}
+	}
+
+	/* The C-side half of the same guarantee closedownThread gives for
+	 * priv->win: this runs via the cleanup registry even when the JS
+	 * hook is unreachable, and past this point the bw may be freed. */
+	priv->win = NULL;
+}
+
+/* dukky cleanup registry thunk: registered at init, swept at thread close. */
+static void window_cancel_timers_cb(void *pw)
+{
+	window_cancel_timers((window_private_t *)pw);
+}
+
+/* The browsing context is being discarded (js_closethread): no more timers,
+ * and no browser window -- iframe teardown frees the bw right after, while
+ * promises and in-train timers can still run script, and notebookcheck's
+ * anti-adblock frame read location off a freed bw exactly this way. Every
+ * consumer of priv->win handles NULL. In-train timers are orphaned and free
+ * themselves when they return. */
+void nsq_window_closedown(window_private_t *priv)
+{
+	if (priv == NULL) {
+		return;
+	}
+	priv->closed_down = true;
+	window_cancel_timers(priv);
+}
+
+/* ---- base64 ---------------------------------------------------------------
+ *
+ * btoa() and atob() are defined over "binary strings", whose code units are
+ * byte values 0..255 -- not over text. The engine hands strings in and takes
+ * them back as UTF-8, so both ends have to be converted rather than passed
+ * through: without that, btoa("\xff") would encode the two bytes of U+00FF's
+ * UTF-8 rather than the one byte the caller means, and atob() of any payload
+ * with a high byte would produce a string the engine cannot represent.
+ */
+/* The __ns* helpers below read a node's private out of their arguments.
+ * They are on the page's window, and a page that passed an Event, an XHR
+ * or any other wrapped object had that object's private read as a
+ * node_private_t -- a wild dom_node pointer. Only a Node may pass. The
+ * polyfill that calls them runs in each window's own realm, so the nodes it
+ * hands over are this realm's (Range.bnd's range_arg_node() makes the same
+ * check). */
+#include <nsutils/base64.h>
+
+/* The node behind an argument, if it is a Node of ours, else NULL. */
+#define NSK_WIN_NODE(v) nsq_to_node(v)
+
+/** Decode one base64 digit, or -1 for anything that is not one. */
+static int nsk_b64_digit(unsigned char c)
+{
+	if (c >= 'A' && c <= 'Z') return c - 'A';
+	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+	if (c >= '0' && c <= '9') return c - '0' + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+/**
+ * UTF-8 to bytes, for a string whose code points are all below 256.
+ *
+ * Returns NULL if any code point is out of that range, which is the
+ * InvalidCharacterError btoa() owes the caller.
+ */
+static unsigned char *nsk_utf8_to_bytes(const char *s, size_t len, size_t *out_len)
+{
+	unsigned char *out = malloc(len + 1);
+	size_t i = 0;
+	size_t n = 0;
+
+	if (out == NULL)
+		return NULL;
+
+	while (i < len) {
+		unsigned char c = (unsigned char)s[i];
+
+		if (c < 0x80) {
+			out[n++] = c;
+			i++;
+		} else if ((c & 0xE0) == 0xC0 && i + 1 < len &&
+			   ((unsigned char)s[i + 1] & 0xC0) == 0x80) {
+			unsigned int cp = ((unsigned int)(c & 0x1F) << 6) |
+					  ((unsigned char)s[i + 1] & 0x3F);
+
+			if (cp > 0xFF) {
+				free(out);
+				return NULL;
+			}
+			out[n++] = (unsigned char)cp;
+			i += 2;
+		} else {
+			free(out);
+			return NULL;
+		}
+	}
+
+	*out_len = n;
+	return out;
+}
+
+/** Bytes to UTF-8, one code point per byte. Caller frees. */
+static char *nsk_bytes_to_utf8(const unsigned char *b, size_t n, size_t *out_len)
+{
+	char *out = malloc(n * 2 + 1);
+	size_t i;
+	size_t o = 0;
+
+	if (out == NULL)
+		return NULL;
+
+	for (i = 0; i < n; i++) {
+		if (b[i] < 0x80) {
+			out[o++] = (char)b[i];
+		} else {
+			out[o++] = (char)(0xC0 | (b[i] >> 6));
+			out[o++] = (char)(0x80 | (b[i] & 0x3F));
+		}
+	}
+
+	out[o] = '\0';
+	*out_len = o;
+	return out;
+}
+
+
+/* Walk \a in as UTF-8 per the WHATWG encoding standard, writing the sanitised
+ * form to \a out when it is non-NULL and only measuring when it is NULL.
+ * Every ill-formed run becomes one U+FFFD. Returns the length of the
+ * sanitised form; *bad_out, when given, receives the number of replacements,
+ * so a zero there means "\a in was already well-formed". Backs
+ * __nsUtf8Decode() below.
+ */
+static size_t nsk_utf8_sanitise(const unsigned char *in, size_t len,
+				unsigned char *out, size_t *bad_out)
+{
+	size_t i = 0, o = 0, bad = 0;
+
+	while (i < len) {
+		unsigned char b = in[i];
+		unsigned int lower = 0x80, upper = 0xBF;
+		unsigned int needed = 0, seen = 0;
+		size_t start = i;
+		bool ok;
+
+		if (b < 0x80) {
+			if (out != NULL) {
+				out[o] = b;
+			}
+			o++;
+			i++;
+			continue;
+		}
+
+		/* Narrowing the accepted range of the FIRST continuation byte
+		 * is what rejects overlongs, surrogates and > U+10FFFF, and it
+		 * rejects them one byte in -- so an ill-formed run yields one
+		 * U+FFFD and the byte that broke it starts afresh, which is
+		 * what the standard asks for. */
+		if (b >= 0xC2 && b <= 0xDF) {
+			needed = 1;
+		} else if (b >= 0xE0 && b <= 0xEF) {
+			needed = 2;
+			if (b == 0xE0) {
+				lower = 0xA0;	/* no overlong 3-byte */
+			} else if (b == 0xED) {
+				upper = 0x9F;	/* no surrogate */
+			}
+		} else if (b >= 0xF0 && b <= 0xF4) {
+			needed = 3;
+			if (b == 0xF0) {
+				lower = 0x90;	/* no overlong 4-byte */
+			} else if (b == 0xF4) {
+				upper = 0x8F;	/* no > U+10FFFF */
+			}
+		}
+
+		i++;				/* past the leading byte */
+
+		if (needed == 0) {
+			ok = false;		/* continuation, C0/C1, F5+ */
+		} else {
+			while (seen < needed && i < len) {
+				unsigned char cb = in[i];
+
+				if (cb < lower || cb > upper) {
+					break;	/* leave i: it starts afresh */
+				}
+				lower = 0x80;
+				upper = 0xBF;
+				i++;
+				seen++;
+			}
+			ok = (seen == needed);
+		}
+
+		if (ok) {
+			if (out != NULL) {
+				memcpy(out + o, in + start, i - start);
+			}
+			o += i - start;
+		} else {
+			if (out != NULL) {
+				out[o] = 0xEF;
+				out[o + 1] = 0xBF;
+				out[o + 2] = 0xBD;
+			}
+			o += 3;
+			bad++;
+		}
+	}
+
+	if (bad_out != NULL) {
+		*bad_out = bad;
+	}
+	return o;
+}
+
+/* May this window touch the local file system (__nsFs*)?
+ *
+ * Only a page whose own URL is file: -- a page loaded off the local disk
+ * is a program the user put there, a page from the network is not, and
+ * nothing that arrived over http(s) may see a byte of /hd0. The check is
+ * on the window's OWN url, so an iframe on a file: page that itself came
+ * from the network is refused too. */
+static bool nsk_fs_bridge_allowed(struct browser_window *win)
+{
+	nsurl *url;
+	lwc_string *scheme;
+	bool ok = false;
+
+	if (win == NULL || (url = browser_window_access_url(win)) == NULL) {
+		return false;
+	}
+	scheme = nsurl_get_component(url, NSURL_SCHEME);
+	if (scheme == NULL) {
+		return false;
+	}
+	ok = lwc_string_length(scheme) == 4 &&
+	     strncasecmp(lwc_string_data(scheme), "file", 4) == 0;
+	lwc_string_unref(scheme);
+	return ok;
+}
+
+/* The whole of a file as a malloc'd buffer, or NULL. Capped: the editor
+ * holds the text as one JS string, and a 16 MiB one is already past what
+ * the guest can sensibly edit. */
+#define NSK_FS_READ_MAX (16u * 1024u * 1024u)
+
+/* Push file bytes as a JS string. Nearly every file is well-formed UTF-8
+ * and goes to the engine as it lies; a cp866 or Latin-1 one gets U+FFFD
+ * per ill-formed run rather than a string the engine refuses. */
+static JSValue nsk_fs_utf8(JSContext *ctx, const char *s, size_t len)
+{
+	size_t bad = 0, need;
+	unsigned char *out;
+	JSValue r;
+
+	if (len == 0) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	need = nsk_utf8_sanitise((const unsigned char *) s, len, NULL, &bad);
+	if (bad == 0) {
+		return JS_NewStringLen(ctx, s, len);
+	}
+	out = malloc(need);
+	if (out == NULL) {
+		return JS_NULL;
+	}
+	(void) nsk_utf8_sanitise((const unsigned char *) s, len, out, NULL);
+	r = JS_NewStringLen(ctx, (const char *) out, need);
+	free(out);
+	return r;
+}
+
+/* window.external's two IE-era search-provider calls */
+static JSValue nsk_window_external_noop(JSContext *ctx, JSValueConst this_val,
+					int argc, JSValueConst *argv)
+{
+	(void) ctx;
+	(void) this_val;
+	(void) argc;
+	(void) argv;
+	return JS_NewInt32(ctx, 0);
+}
+
+/* A string argument with a default for null/undefined; JS_FreeCString
+ * only what is not the default. */
+static const char *nsk_arg_str(JSContext *ctx, JSValueConst v,
+			       const char *dflt)
+{
+	if (JS_IsUndefined(v) || JS_IsNull(v)) {
+		return dflt;
+	}
+	return JS_ToCString(ctx, v);
+}
+
+static void nsk_arg_str_free(JSContext *ctx, const char *s, const char *dflt)
+{
+	if (s != NULL && s != dflt) {
+		JS_FreeCString(ctx, s);
+	}
+}
+
+static char *nsk_fs_read_all(const char *path, size_t *len_out)
+{
+	FILE *f;
+	long n;
+	char *buf;
+
+	f = fopen(path, "rb");
+	if (f == NULL) {
+		return NULL;
+	}
+	if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) < 0 ||
+	    (unsigned long) n > NSK_FS_READ_MAX) {
+		fclose(f);
+		return NULL;
+	}
+	rewind(f);
+	buf = malloc((size_t) n + 1);
+	if (buf == NULL) {
+		fclose(f);
+		return NULL;
+	}
+	if (n > 0 && fread(buf, 1, (size_t) n, f) != (size_t) n) {
+		free(buf);
+		fclose(f);
+		return NULL;
+	}
+	fclose(f);
+	buf[n] = '\0';
+	*len_out = (size_t) n;
+	return buf;
+}
+
+%};
+};
+
+init Window(struct browser_window *win, struct html_content *htmlc)
+%{
+	/* It makes no sense if win or htmlc are NULL */
+	assert(win != NULL);
+	assert(htmlc != NULL);
+	/* element window */
+	priv->win = win;
+	priv->htmlc = htmlc;
+	priv->schedule_ring = NULL;
+	priv->closed_down = false;
+	NSLOG(netsurf, DEEPDEBUG, "win=%p htmlc=%p", priv->win, priv->htmlc);
+
+	/* Timers must die with the thread (js_closethread), not only when
+	 * the realm is finally freed. */
+	nsq_register_cleanup(ctx, window_cancel_timers_cb, priv);
+	nsk_win_reg_add(priv);
+%}
+
+fini Window()
+%{
+	/* The cleanup registered at init has run by now (the thread's
+	 * cleanups go before its realm), so this only empties what is left:
+	 * running entries are orphaned rather than freed under their call. */
+	window_cancel_timers(priv);
+%}
+
+/* Timer handlers and their arguments live in the C schedule ring. */
+gcmark Window()
+%{
+	window_schedule_t *sched = priv->schedule_ring;
+	int i;
+
+	if (sched == NULL) {
+		return;
+	}
+	do {
+		JS_MarkValue(rt, sched->func, mark_func);
+		for (i = 0; i < sched->argc; i++) {
+			JS_MarkValue(rt, sched->argv[i], mark_func);
+		}
+		sched = sched->r_next;
+	} while (sched != priv->schedule_ring);
+%}
+
+
+getter Window::document()
+%{
+	if (priv->htmlc == NULL) {
+		return JS_NULL;
+	}
+	return nsq_node(ctx, (struct dom_node *)priv->htmlc->document);
+%}
+
+getter Window::window()
+%{
+	return JS_DupValue(ctx, this_val);
+%}
+
+/* self, parent, top: nsgenbind emits stubs returning undefined for these,
+ * because the IDL declares them and no binding implements them. That breaks
+ * ordinary redirect pages -- DuckDuckGo's result links are
+ *     <script>window.parent.location.replace("...")</script>
+ * with a <noscript> meta-refresh behind them, so the page works with scripting
+ * off and lands on a blank page with it on: window.parent is undefined, and
+ * reading .location off it throws.
+ *
+ * NetSurf gives each document its own Window with no window-level parent or
+ * child relationship, so there is nothing truer to return than this window.
+ * For a top-level document that is also exactly right, which is the case these
+ * redirects are written for. A framed document gets self-reference rather than
+ * its container -- worse than a real browser for framebusting checks, better
+ * than undefined for everything else. */
+getter Window::self()
+%{
+	return JS_DupValue(ctx, this_val);
+%}
+
+/* parent and top.
+ *
+ * A framed document now gets a real stand-in for its container rather than
+ * itself: postMessage back up to the embedder is the whole point of a hidden
+ * iframe, and `window.parent === window` sent the reply to the frame's own
+ * heap, where nobody was listening. rozetka.com.ua's bootstrap waits on
+ * exactly that reply and never finished starting Angular without it.
+ *
+ * What the stand-in cannot do is hand over the parent's document -- the
+ * objects live in another heap -- so `parent.document` is null, the same
+ * answer a cross-origin frame gets in a real browser. Navigating the parent
+ * through it is refused; see the stand-in in qjs_window.c.
+ *
+ * A top-level document still gets itself, which is both what the spec says
+ * and what the `window.parent.location.replace(...)` redirect idiom (with a
+ * <noscript> meta-refresh behind it) is written for. */
+getter Window::parent()
+%{
+	struct browser_window *up = (priv->win != NULL) ?
+			browser_window_get_parent(priv->win) : NULL;
+
+	if (up == NULL) {
+		return JS_DupValue(ctx, this_val);
+	}
+	return nsq_window_proxy(ctx, up);
+%}
+
+getter Window::top()
+%{
+	struct browser_window *top = priv->win;
+
+	if (top == NULL || browser_window_get_parent(top) == NULL) {
+		return JS_DupValue(ctx, this_val);
+	}
+	while (browser_window_get_parent(top) != NULL) {
+		top = browser_window_get_parent(top);
+	}
+	return nsq_window_proxy(ctx, top);
+%}
+
+/* __nsPortSend(link, toHome, message) -- one end of a transferred
+ * MessagePort posting to the other.
+ *
+ * The polyfill owns MessagePort, so it is the only thing that knows a port
+ * has been shipped to another document and that a post on it must leave this
+ * heap. All this does is serialise and hand over to the router, which is the
+ * same path a window message takes.
+ */
+method Window::___nsPortSend()
+%{
+	(void) priv;
+	return nsq_port_send(ctx, argc, argv);
+%}
+
+/* __nsPortClose(link) -- close() on one end of a transferred port. */
+method Window::___nsPortClose()
+%{
+	uint32_t link = 0;
+
+	(void) priv;
+	if (JS_ToUint32(ctx, &link, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	browser_window_port_close(link);
+	return JS_UNDEFINED;
+%}
+
+/* __nsWorkerSpawn(init, source) / __nsWorkerPost(id, envelope, tag) /
+ * __nsWorkerTerminate(id) -- a Worker on a thread of its own; see
+ * nsk_worker.c and "Workers on a thread of their own" in polyfill.js. */
+method Window::___nsWorkerSpawn()
+%{
+	(void) priv;
+	return nsq_worker_spawn(ctx, argc, argv);
+%}
+
+method Window::___nsWorkerPost()
+%{
+	(void) priv;
+	return nsq_worker_post(ctx, argc, argv);
+%}
+
+method Window::___nsWorkerTerminate()
+%{
+	int32_t id = 0;
+
+	(void) priv;
+	if (JS_ToInt32(ctx, &id, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_worker_terminate(id);
+	return JS_UNDEFINED;
+%}
+
+/* window.postMessage(): a document posting to itself.
+ *
+ * Not a no-op even though sender and receiver are the same heap -- the point
+ * of the idiom is the asynchrony, deferring work to a message handler to get
+ * it off the current task. Routed through the same queue as everything else
+ * so it keeps its place in the order. */
+method Window::postMessage()
+%{
+	return nsq_post_message(ctx, priv->win, argc, argv);
+%}
+
+/* localStorage and sessionStorage.
+ *
+ * Both were stubs returning undefined, so a script touching either threw
+ * rather than degrading -- and feature-detecting code that guards with
+ * `if (window.localStorage)` still broke later, because the guard passed on
+ * undefined only to fail at the first method call.
+ *
+ * The Storage object is memoised on the window, as console is: the spec
+ * requires localStorage to return the same object every time, and scripts do
+ * compare them. The area itself is keyed by origin in webstorage.c, so it
+ * outlives this wrapper and is shared with any other document of the origin.
+ */
+/* window.history. Memoised like localStorage and console: the spec requires
+ * the same object every time, and a router that stashes `const h = history`
+ * would otherwise be talking to a copy. */
+getter Window::history()
+%{
+	if (JS_IsObject(priv->history)) {
+		return JS_DupValue(ctx, priv->history);
+	}
+	if (priv->win == NULL) {
+		return JS_UNDEFINED;
+	}
+	return nsk_window_memo(ctx, &priv->history,
+			       nsq_history___new(ctx, priv->win));
+%}
+
+getter Window::localStorage()
+%{
+	struct webstorage *store = NULL;
+
+	if (JS_IsObject(priv->local_storage)) {
+		return JS_DupValue(ctx, priv->local_storage);
+	}
+	if (priv->win == NULL ||
+	    webstorage_get(nsk_window_storage_url(priv), false,
+			   &store) != NSERROR_OK) {
+		return JS_UNDEFINED;
+	}
+	return nsk_window_memo(ctx, &priv->local_storage, nsq_storage___new(ctx, store));
+%}
+
+getter Window::sessionStorage()
+%{
+	struct webstorage *store = NULL;
+
+	if (JS_IsObject(priv->session_storage)) {
+		return JS_DupValue(ctx, priv->session_storage);
+	}
+	if (priv->win == NULL ||
+	    webstorage_get(nsk_window_storage_url(priv), true,
+			   &store) != NSERROR_OK) {
+		return JS_UNDEFINED;
+	}
+	return nsk_window_memo(ctx, &priv->session_storage, nsq_storage___new(ctx, store));
+%}
+
+getter Window::console()
+%{
+	if (JS_IsObject(priv->console)) {
+		return JS_DupValue(ctx, priv->console);
+	}
+	return nsk_window_memo(ctx, &priv->console, nsq_console___new(ctx));
+%}
+
+/* window.location = url is the oldest way to navigate, and had no setter, so
+ * it silently did nothing. builds.kolibrios.org falls back to it when clearing
+ * the query string:
+ *     if (qsStr) window.location.search = qsStr;
+ *     else       window.location = window.location.pathname;
+ * Assigning to Location itself means navigating, exactly like location.href. */
+setter Window::location()
+%{
+	nsurl *joined;
+	const char *url;
+
+	if (priv->win == NULL) {
+		NSLOG(netsurf, INFO, "failed to get browser context");
+		return JS_UNDEFINED;
+	}
+	url = JS_ToCString(ctx, val);
+	if (url == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (nsurl_join(browser_window_access_url(priv->win), url,
+		       &joined) == NSERROR_OK) {
+		if (!browser_window_nav_blocked(priv->win, joined)) {
+			browser_window_navigate(priv->win, joined, NULL,
+						BW_NAVIGATE_HISTORY,
+						NULL, NULL, NULL);
+		}
+		nsurl_unref(joined);
+	}
+	JS_FreeCString(ctx, url);
+	return JS_UNDEFINED;
+%}
+
+getter Window::location()
+%{
+	location_private_t *lp;
+	JSValue loc;
+
+	if (JS_IsObject(priv->location)) {
+		return JS_DupValue(ctx, priv->location);
+	}
+	if (priv->htmlc == NULL) {
+		return JS_UNDEFINED;
+	}
+	loc = nsq_location___new(ctx,
+			llcache_handle_get_url(priv->htmlc->base.llcache));
+	if (JS_IsException(loc)) {
+		return loc;
+	}
+	/* Which Window this Location speaks for: a same-origin frame's
+	 * Location touched from its embedder runs with the embedder's
+	 * realm current (redhat.com, see Location.bnd). */
+	lp = nsq_unwrap(loc, NSQ_CLASS_LOCATION);
+	if (lp != NULL) {
+		JS_FreeValue(ctx, lp->window);
+		lp->window = JS_DupValue(ctx, this_val);
+	}
+	return nsk_window_memo(ctx, &priv->location, loc);
+%}
+
+getter Window::navigator()
+%{
+	if (JS_IsObject(priv->navigator)) {
+		return JS_DupValue(ctx, priv->navigator);
+	}
+	return nsk_window_memo(ctx, &priv->navigator, nsq_navigator___new(ctx));
+%}
+
+/* window.screen and window.crypto. Memoised like console and localStorage:
+ * both are [SameObject] in their specs, and a script that stashes
+ * `const c = crypto` must keep talking to the same object. The values behind
+ * screen are read live by its getters, so memoising the wrapper does not
+ * freeze the metrics. */
+getter Window::screen()
+%{
+	if (JS_IsObject(priv->screen)) {
+		return JS_DupValue(ctx, priv->screen);
+	}
+	return nsk_window_memo(ctx, &priv->screen, nsq_screen___new(ctx));
+%}
+
+getter Window::crypto()
+%{
+	if (JS_IsObject(priv->crypto)) {
+		return JS_DupValue(ctx, priv->crypto);
+	}
+	return nsk_window_memo(ctx, &priv->crypto, nsq_crypto___new(ctx));
+%}
+
+/* Physical pixels per CSS pixel. That is exactly the browser window's scale
+ * factor here: the front end has no display scaling of its own, so at scale 1
+ * a CSS pixel is a screen pixel. Scripts pick image variants off this. */
+getter Window::devicePixelRatio()
+%{
+	float scale = 1.0f;
+
+	if (priv->win != NULL) {
+		scale = browser_window_get_scale(priv->win);
+	}
+	if (scale <= 0.0f) {
+		scale = 1.0f;
+	}
+	return JS_NewFloat64(ctx, (double)scale);
+%}
+
+getter Window::innerWidth()
+%{
+	return JS_NewInt32(ctx, nsk_window_viewport(priv, false));
+%}
+
+getter Window::innerHeight()
+%{
+	return JS_NewInt32(ctx, nsk_window_viewport(priv, true));
+%}
+
+getter Window::scrollX()
+%{
+	return JS_NewInt32(ctx, nsk_window_scroll(priv, false));
+%}
+
+getter Window::scrollY()
+%{
+	return JS_NewInt32(ctx, nsk_window_scroll(priv, true));
+%}
+
+getter Window::pageXOffset()
+%{
+	return JS_NewInt32(ctx, nsk_window_scroll(priv, false));
+%}
+
+getter Window::pageYOffset()
+%{
+	return JS_NewInt32(ctx, nsk_window_scroll(priv, true));
+%}
+
+getter Window::name()
+%{
+	const char *name = NULL;
+
+	if (priv->win != NULL) {
+		browser_window_get_name(priv->win, &name);
+	}
+	return JS_NewString(ctx, name != NULL ? name : "");
+%}
+
+setter Window::name()
+%{
+	const char *name = JS_ToCString(ctx, val);
+
+	if (name == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (priv->win != NULL) {
+		browser_window_set_name(priv->win, name);
+	}
+	JS_FreeCString(ctx, name);
+	return JS_UNDEFINED;
+%}
+
+method Window::alert()
+%{
+	/* ColibriOS: surface the alert via the system @notify daemon
+	 * (implemented in frontends/kolibrios/gui.c) */
+	extern void nsk_js_alert(const char *msg);
+	const char *msg;
+
+	(void) priv;
+	if (argc == 0) {
+		NSLOG(netsurf, INFO, "JS ALERT");
+		nsk_js_alert("");
+		return JS_UNDEFINED;
+	}
+	msg = JS_ToCString(ctx, argv[0]);
+	if (msg == NULL) {
+		return JS_EXCEPTION;
+	}
+	NSLOG(netsurf, INFO, "JS ALERT: %s", msg);
+	nsk_js_alert(msg);
+	JS_FreeCString(ctx, msg);
+	return JS_UNDEFINED;
+%}
+
+method Window::scrollTo()
+%{
+	return nsk_window_do_scroll(ctx, priv, argc, argv, false);
+%}
+
+method Window::scroll()
+%{
+	return nsk_window_do_scroll(ctx, priv, argc, argv, false);
+%}
+
+method Window::scrollBy()
+%{
+	return nsk_window_do_scroll(ctx, priv, argc, argv, true);
+%}
+
+method Window::setTimeout()
+%{
+	return window_set_timer(ctx, priv, argc, argv, false);
+%}
+
+method Window::setInterval()
+%{
+	return window_set_timer(ctx, priv, argc, argv, true);
+%}
+
+method Window::clearTimeout()
+%{
+	int64_t handle = 0;
+
+	if (JS_ToInt64(ctx, &handle, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (handle > 0) {
+		window_remove_callback_by_handle(priv, (size_t) handle);
+	}
+	return JS_UNDEFINED;
+%}
+
+method Window::clearInterval()
+%{
+	int64_t handle = 0;
+
+	if (JS_ToInt64(ctx, &handle, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (handle > 0) {
+		window_remove_callback_by_handle(priv, (size_t) handle);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* nsBufferToDataURL(buffer, mime) -- bytes straight to a data: URL.
+ *
+ * For media a page has to assemble itself: a DASH or HLS stream arrives as an
+ * init segment plus a few dozen media segments, and the only way this browser
+ * can be handed the result is as a URL it can fetch. Through btoa() that
+ * means String.fromCharCode over every byte first, so a four-megabyte clip
+ * becomes a four-megabyte JS string, then bytes again inside btoa, then
+ * base64 -- three full copies before the decoder sees one, on a machine where
+ * that is the expensive part. This encodes the buffer where it already is.
+ *
+ * Not a web API and not pretending to be one: it carries the ns prefix so a
+ * page cannot mistake it for something it may rely on elsewhere.
+ */
+method Window::nsBufferToDataURL()
+%{
+	static const char prefix_tail[] = ";base64,";
+	const unsigned char *bytes;
+	const char *mime;
+	size_t n = 0, mlen, cap, o = 0, elen;
+	char *out;
+	JSValue r;
+
+	(void) priv;
+	bytes = nsq_bytes(ctx, argv[0], &n);
+	if (bytes == NULL || n == 0) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	mime = nsk_arg_str(ctx, argv[1], "application/octet-stream");
+	if (mime == NULL) {
+		return JS_EXCEPTION;
+	}
+	mlen = strlen(mime);
+	if (mlen == 0) {
+		nsk_arg_str_free(ctx, mime, "application/octet-stream");
+		mime = "application/octet-stream";
+		mlen = strlen(mime);
+	}
+
+	/* "data:" + mime + ";base64," + 4 chars per 3 bytes + NUL */
+	cap = 5 + mlen + (sizeof(prefix_tail) - 1) + ((n + 2) / 3) * 4 + 1;
+	out = malloc(cap);
+	if (out == NULL) {
+		nsk_arg_str_free(ctx, mime, "application/octet-stream");
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	memcpy(out + o, "data:", 5);
+	o += 5;
+	memcpy(out + o, mime, mlen);
+	o += mlen;
+	nsk_arg_str_free(ctx, mime, "application/octet-stream");
+	memcpy(out + o, prefix_tail, sizeof(prefix_tail) - 1);
+	o += sizeof(prefix_tail) - 1;
+	elen = cap - o;
+	if (nsu_base64_encode(bytes, n, (uint8_t *) out + o, &elen) !=
+			NSUERROR_OK) {
+		free(out);
+		return JS_ThrowInternalError(ctx,
+				"nsBufferToDataURL: encode failed");
+	}
+	o += elen;
+	r = JS_NewStringLen(ctx, out, o);
+	free(out);
+	return r;
+%}
+
+/* nsMse(op, a, b, c, d, e, f, g, h) -- Media Source Extensions, native half.
+ *
+ * polyfill.js builds MediaSource, SourceBuffer and SourceBufferList as script
+ * objects -- event targets, the queued update events, the InvalidStateError
+ * checks -- and everything that touches bytes or time is one of the ops
+ * below, on a frame store image/video_mse.c keeps for this page. One method
+ * with an op name rather than a dozen, because none of it is an API a page
+ * may call and each would need its own line in html.idl. The IDL declares
+ * nine arguments and the generated wrapper insists on them, so the polyfill
+ * always passes nine.
+ *
+ *   type, t                       -> MediaSource.isTypeSupported(t)
+ *   new                           -> id, 0 when there is no decoder
+ *   bind, id, url                 -> URL.createObjectURL(ms) registered
+ *   addSource, id                 -> source index, -1 when full
+ *   removeSource, id, sb
+ *   append, id, sb, bytes, timestampOffset, appendWindowStart,
+ *           appendWindowEnd, sequence, currentTime
+ *                                 -> [status, timestampOffset]
+ *   abort, id, sb
+ *   remove, id, sb, start, end
+ *   buffered, id, sb (-1: all)    -> [start, end, start, end, ...]
+ *   duration, id, seconds
+ *   eos, id, ended
+ *
+ * An id that is not this page's answers undefined.
+ */
+method Window::nsMse()
+%{
+	void *owner = priv->htmlc;
+	struct nsk_mse *mse;
+	int32_t id = 0, sb = 0;
+	const char *op;
+	JSValue r = JS_UNDEFINED;
+
+	op = JS_ToCString(ctx, argv[0]);
+	if (op == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (strcmp(op, "type") == 0) {
+		const char *t = JS_ToCString(ctx, argv[1]);
+
+		if (t == NULL) {
+			r = JS_EXCEPTION;
+		} else {
+			r = JS_NewBool(ctx, nsk_mse_type_supported(t));
+			JS_FreeCString(ctx, t);
+		}
+		goto out;
+	}
+	if (strcmp(op, "new") == 0) {
+		r = JS_NewInt32(ctx, nsvideo_mse_create(owner));
+		goto out;
+	}
+
+	JS_ToInt32(ctx, &id, argv[1]);
+	mse = nsvideo_mse_get(id, owner);
+	if (mse == NULL) {
+		goto out;
+	}
+
+	if (strcmp(op, "bind") == 0) {
+		const char *u = JS_ToCString(ctx, argv[2]);
+
+		if (u == NULL) {
+			r = JS_EXCEPTION;
+		} else {
+			r = JS_NewBool(ctx, nsvideo_mse_bind_url(id, owner, u));
+			JS_FreeCString(ctx, u);
+		}
+		goto out;
+	}
+
+	JS_ToInt32(ctx, &sb, argv[2]);
+
+	if (strcmp(op, "addSource") == 0) {
+		r = JS_NewInt32(ctx, nsk_mse_add_source(mse));
+		nsvideo_mse_changed(id);
+	} else if (strcmp(op, "removeSource") == 0) {
+		nsk_mse_remove_source(mse, sb);
+		nsvideo_mse_changed(id);
+	} else if (strcmp(op, "append") == 0) {
+		struct nsk_mse_append io;
+		size_t n = 0;
+		const uint8_t *bytes = nsq_bytes(ctx, argv[3], &n);
+		int rc = NSK_MSE_OK;
+
+		JS_ToFloat64(ctx, &io.timestamp_offset, argv[4]);
+		JS_ToFloat64(ctx, &io.window_start, argv[5]);
+		JS_ToFloat64(ctx, &io.window_end, argv[6]);
+		io.sequence = JS_ToBool(ctx, argv[7]) == 1;
+		JS_ToFloat64(ctx, &io.now, argv[8]);
+		if (io.timestamp_offset != io.timestamp_offset) {
+			io.timestamp_offset = 0.0;
+		}
+		if (bytes != NULL && n > 0) {
+			rc = nsk_mse_append(mse, sb, bytes, n, &io);
+		}
+		r = JS_NewArray(ctx);
+		JS_SetPropertyUint32(ctx, r, 0, JS_NewInt32(ctx, rc));
+		JS_SetPropertyUint32(ctx, r, 1,
+				     JS_NewFloat64(ctx, io.timestamp_offset));
+		nsvideo_mse_changed(id);
+	} else if (strcmp(op, "abort") == 0) {
+		nsk_mse_abort(mse, sb);
+	} else if (strcmp(op, "remove") == 0) {
+		double a = 0, b = 0;
+
+		JS_ToFloat64(ctx, &a, argv[3]);
+		JS_ToFloat64(ctx, &b, argv[4]);
+		nsk_mse_remove(mse, sb, a, b);
+		nsvideo_mse_changed(id);
+	} else if (strcmp(op, "buffered") == 0) {
+		double rr[64];
+		int k, cnt = nsk_mse_buffered(mse, sb, rr, 32);
+
+		r = JS_NewArray(ctx);
+		for (k = 0; k < 2 * cnt; k++) {
+			JS_SetPropertyUint32(ctx, r, (uint32_t) k,
+					     JS_NewFloat64(ctx, rr[k]));
+		}
+	} else if (strcmp(op, "duration") == 0) {
+		double d = 0;
+
+		JS_ToFloat64(ctx, &d, argv[2]);
+		nsk_mse_set_duration(mse, d);
+		nsvideo_mse_changed(id);
+	} else if (strcmp(op, "eos") == 0) {
+		nsk_mse_set_eos(mse, JS_ToBool(ctx, argv[2]) == 1);
+		nsvideo_mse_changed(id);
+	}
+out:
+	JS_FreeCString(ctx, op);
+	return r;
+%}
+
+/* btoa() and atob().
+ *
+ * Small enough that scripts assume they are there and do not feature-detect:
+ * a data: URL built by hand, a token unpacked from a cookie, a canvas payload
+ * turned back into bytes. See the conversion note above the base64 helpers. */
+method Window::btoa()
+%{
+	size_t slen, n, elen;
+	const char *s;
+	unsigned char *bytes;
+	char *out;
+	JSValue r;
+
+	(void) priv;
+	s = JS_ToCStringLen(ctx, &slen, argv[0]);
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	bytes = nsk_utf8_to_bytes(s, slen, &n);
+	JS_FreeCString(ctx, s);
+	if (bytes == NULL) {
+		return nsq_throw_dom_named(ctx, "InvalidCharacterError",
+			"btoa: string contains a character outside the "
+			"Latin-1 range");
+	}
+	elen = ((n + 2) / 3) * 4 + 1;
+	out = malloc(elen);
+	if (out == NULL) {
+		free(bytes);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	if (nsu_base64_encode(bytes, n, (uint8_t *) out, &elen) !=
+			NSUERROR_OK) {
+		free(out);
+		free(bytes);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	r = JS_NewStringLen(ctx, out, elen);
+	free(out);
+	free(bytes);
+	return r;
+%}
+
+method Window::atob()
+%{
+	size_t slen, out_len, n = 0, i;
+	const char *s;
+	unsigned char *bytes;
+	char *out;
+	unsigned int acc = 0;
+	int bits = 0;
+	JSValue r;
+
+	(void) priv;
+	s = JS_ToCStringLen(ctx, &slen, argv[0]);
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	bytes = malloc(slen + 1);
+	if (bytes == NULL) {
+		JS_FreeCString(ctx, s);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	for (i = 0; i < slen; i++) {
+		unsigned char c = (unsigned char)s[i];
+		int d;
+
+		/* whitespace is stripped before decoding; padding ends it */
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+		    c == '\f')
+			continue;
+		if (c == '=')
+			break;
+		d = nsk_b64_digit(c);
+		if (d < 0) {
+			free(bytes);
+			JS_FreeCString(ctx, s);
+			return nsq_throw_dom_named(ctx, "InvalidCharacterError",
+					"atob: string is not valid base64");
+		}
+		acc = (acc << 6) | (unsigned int)d;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			bytes[n++] = (unsigned char)((acc >> bits) & 0xFF);
+		}
+	}
+	JS_FreeCString(ctx, s);
+	out = nsk_bytes_to_utf8(bytes, n, &out_len);
+	free(bytes);
+	if (out == NULL) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	r = JS_NewStringLen(ctx, out, out_len);
+	free(out);
+	return r;
+%}
+
+getter Window::onabort();
+setter Window::onabort();
+getter Window::onafterprint();
+setter Window::onafterprint();
+getter Window::onautocompleteerror();
+setter Window::onautocompleteerror();
+getter Window::onautocomplete();
+setter Window::onautocomplete();
+getter Window::onbeforeprint();
+setter Window::onbeforeprint();
+getter Window::onbeforeunload();
+setter Window::onbeforeunload();
+getter Window::onblur();
+setter Window::onblur();
+getter Window::oncancel();
+setter Window::oncancel();
+getter Window::oncanplaythrough();
+setter Window::oncanplaythrough();
+getter Window::oncanplay();
+setter Window::oncanplay();
+getter Window::onchange();
+setter Window::onchange();
+getter Window::onclick();
+setter Window::onclick();
+getter Window::onclose();
+setter Window::onclose();
+getter Window::oncontextmenu();
+setter Window::oncontextmenu();
+getter Window::oncuechange();
+setter Window::oncuechange();
+getter Window::ondblclick();
+setter Window::ondblclick();
+getter Window::ondragend();
+setter Window::ondragend();
+getter Window::ondragenter();
+setter Window::ondragenter();
+getter Window::ondragexit();
+setter Window::ondragexit();
+getter Window::ondragleave();
+setter Window::ondragleave();
+getter Window::ondragover();
+setter Window::ondragover();
+getter Window::ondragstart();
+setter Window::ondragstart();
+getter Window::ondrag();
+setter Window::ondrag();
+getter Window::ondrop();
+setter Window::ondrop();
+getter Window::ondurationchange();
+setter Window::ondurationchange();
+getter Window::onemptied();
+setter Window::onemptied();
+getter Window::onended();
+setter Window::onended();
+getter Window::onerror();
+setter Window::onerror();
+getter Window::onfocus();
+setter Window::onfocus();
+getter Window::onhashchange();
+setter Window::onhashchange();
+getter Window::oninput();
+setter Window::oninput();
+getter Window::oninvalid();
+setter Window::oninvalid();
+getter Window::onkeydown();
+setter Window::onkeydown();
+getter Window::onkeypress();
+setter Window::onkeypress();
+getter Window::onkeyup();
+setter Window::onkeyup();
+getter Window::onlanguagechange();
+setter Window::onlanguagechange();
+getter Window::onloadeddata();
+setter Window::onloadeddata();
+getter Window::onloadedmetadata();
+setter Window::onloadedmetadata();
+getter Window::onloadstart();
+setter Window::onloadstart();
+getter Window::onload();
+setter Window::onload();
+getter Window::onmessage();
+setter Window::onmessage();
+getter Window::onmousedown();
+setter Window::onmousedown();
+getter Window::onmouseenter();
+setter Window::onmouseenter();
+getter Window::onmouseleave();
+setter Window::onmouseleave();
+getter Window::onmousemove();
+setter Window::onmousemove();
+getter Window::onmouseout();
+setter Window::onmouseout();
+getter Window::onmouseover();
+setter Window::onmouseover();
+getter Window::onmouseup();
+setter Window::onmouseup();
+getter Window::onoffline();
+setter Window::onoffline();
+getter Window::ononline();
+setter Window::ononline();
+getter Window::onpagehide();
+setter Window::onpagehide();
+getter Window::onpageshow();
+setter Window::onpageshow();
+getter Window::onpause();
+setter Window::onpause();
+getter Window::onplaying();
+setter Window::onplaying();
+getter Window::onplay();
+setter Window::onplay();
+getter Window::onpopstate();
+setter Window::onpopstate();
+getter Window::onprogress();
+setter Window::onprogress();
+getter Window::onratechange();
+setter Window::onratechange();
+getter Window::onreset();
+setter Window::onreset();
+getter Window::onresize();
+setter Window::onresize();
+getter Window::onscroll();
+setter Window::onscroll();
+getter Window::onseeked();
+setter Window::onseeked();
+getter Window::onseeking();
+setter Window::onseeking();
+getter Window::onselect();
+setter Window::onselect();
+getter Window::onshow();
+setter Window::onshow();
+getter Window::onsort();
+setter Window::onsort();
+getter Window::onstalled();
+setter Window::onstalled();
+getter Window::onstorage();
+setter Window::onstorage();
+getter Window::onsubmit();
+setter Window::onsubmit();
+getter Window::onsuspend();
+setter Window::onsuspend();
+getter Window::ontimeupdate();
+setter Window::ontimeupdate();
+getter Window::ontoggle();
+setter Window::ontoggle();
+getter Window::onunload();
+setter Window::onunload();
+getter Window::onvolumechange();
+setter Window::onvolumechange();
+getter Window::onwaiting();
+setter Window::onwaiting();
+getter Window::onwheel();
+setter Window::onwheel();
+
+/* Pointer event handler attributes.  addEventListener("pointerdown")
+ * has worked for a while, but `el.onpointerdown = fn` -- which is what
+ * the terser half of component code writes, and what a framework uses
+ * to swap a handler without tracking the old one -- was a generated
+ * stub that dropped the function on the floor.  Declaring them is all
+ * nsgenbind needs to emit the same handler plumbing onclick gets. */
+getter Window::onpointerdown();
+setter Window::onpointerdown();
+getter Window::onpointerup();
+setter Window::onpointerup();
+getter Window::onpointermove();
+setter Window::onpointermove();
+getter Window::onpointerover();
+setter Window::onpointerover();
+getter Window::onpointerout();
+setter Window::onpointerout();
+getter Window::onpointerenter();
+setter Window::onpointerenter();
+getter Window::onpointerleave();
+setter Window::onpointerleave();
+getter Window::onpointercancel();
+setter Window::onpointercancel();
+getter Window::ongotpointercapture();
+setter Window::ongotpointercapture();
+getter Window::onlostpointercapture();
+setter Window::onlostpointercapture();
+
+/* getComputedStyle: the cascaded style of an element, as opposed to
+ * element.style, which is only what the author wrote inline.
+ *
+ * The stub this replaces returned undefined, so the near-universal
+ *     getComputedStyle(el).getPropertyValue("--something")
+ * threw on the property access rather than the call -- which is how it read
+ * in the log as "cannot read property 'getPropertyValue' of undefined", and
+ * why it took Gitea's whole frontend module down with it.
+ *
+ * The second argument (pseudo-element) is accepted and ignored: NetSurf has
+ * no box for a pseudo-element to report, and returning the element's own
+ * declaration is closer to right than throwing.
+ */
+method Window::getComputedStyle()
+%{
+	css_style_declaration_private_t *decl;
+	dom_node *node;
+	JSValue r;
+
+	(void) priv;
+	node = nsq_to_node(argv[0]);
+	if (node == NULL) {
+		return JS_ThrowTypeError(ctx, "Failed to execute "
+			"'getComputedStyle' on 'Window': parameter 1 is not "
+			"of type 'Element'.");
+	}
+	/* The pseudo-element argument is accepted and ignored: there is no
+	 * box for one to report, and the element's own declaration is closer
+	 * to right than throwing. */
+	r = nsq_css_style_declaration___new(ctx, node, -1);
+	decl = nsq_unwrap(r, NSQ_CLASS_CSS_STYLE_DECLARATION);
+	if (decl != NULL) {
+		decl->computed = true;
+	}
+	return r;
+%}
+
+/* ------------------------------------------------------------------ *
+ * ColibriOS: the rest of the Window interface.
+ *
+ * Everything below was declared in the IDL and implemented nowhere, so
+ * nsgenbind emitted stubs returning undefined. That is worse than a plain
+ * absence: `window.frames.length` and `window.toolbar.visible` throw on the
+ * property access rather than yielding undefined, and feature tests written
+ * as `if (window.opener)` pass their guard only to fail later. Each member
+ * here answers with the truest value this browser can give.
+ * ------------------------------------------------------------------ */
+
+/* window.frames: the child browsing contexts, indexed and named.
+ *
+ * This is where the port knowingly parts company with the spec, which has
+ * `frames === window` and reaches the children through window[0] and named
+ * globals. Those forms need index and name properties defined on the global
+ * object itself, kept in step with a frame set that changes as the page runs;
+ * the collection here gets the same children through the form pages actually
+ * write -- `frames[0]`, `frames["checkout"]` -- for a fraction of the
+ * machinery. Reading a genuine global THROUGH frames (`frames.myVar`) is what
+ * that costs, an idiom that predates modules by two decades.
+ *
+ * Rebuilt per access, so a frame added or removed since the last read is
+ * reflected rather than cached. */
+getter Window::frames()
+%{
+	int count, i;
+	JSValue obj;
+
+	nsk_window_settle_frames(priv);
+	nsq_doc_frame(priv->win, priv->htmlc, -1, &count);
+	obj = JS_NewObject(ctx);
+	if (JS_IsException(obj)) {
+		return obj;
+	}
+	for (i = 0; i < count; i++) {
+		struct browser_window *child =
+			nsq_doc_frame(priv->win, priv->htmlc, i, &count);
+		const char *name = NULL;
+		JSValue w;
+
+		if (child == NULL) {
+			continue;
+		}
+		w = nsq_window_proxy(ctx, child);
+		/* named access, from the frame's name= attribute */
+		if (browser_window_get_name(child, &name) == NSERROR_OK &&
+		    name != NULL && *name != '\0') {
+			JS_SetPropertyStr(ctx, obj, name, JS_DupValue(ctx, w));
+		}
+		JS_SetPropertyUint32(ctx, obj, (uint32_t) i, w);
+	}
+	JS_SetPropertyStr(ctx, obj, "length", JS_NewInt32(ctx, count));
+	return obj;
+%}
+
+/* ...and the count that goes with it. This used to report zero on the grounds
+ * that frames[0] could not work; now that it can, the honest number is the
+ * useful one -- `for (i = 0; i < window.length; i++) frames[i].postMessage()`
+ * is how a page broadcasts to its frames. */
+getter Window::length()
+%{
+	int count;
+
+	nsk_window_settle_frames(priv);
+	nsq_doc_frame(priv->win, priv->htmlc, -1, &count);
+	return JS_NewInt32(ctx, count);
+%}
+
+/* The embedding <iframe>/<frame> element, if this document is framed and the
+ * embedder's objects are reachable from here (same heap = same origin).
+ * Otherwise null, the answer a cross-origin frame gets. Cloudflare's
+ * challenge checks iframe.contentWindow.frameElement === iframe. */
+getter Window::frameElement()
+%{
+	struct browser_window *up = (priv->win != NULL) ?
+			browser_window_get_parent(priv->win) : NULL;
+	struct hlcache_handle *h = (up != NULL) ?
+			browser_window_script_document(up) : NULL;
+
+	if (h != NULL && content_get_type(h) == CONTENT_HTML) {
+		html_content *pc = (html_content *) hlcache_handle_get_content(h);
+		struct content_html_iframe *f;
+
+		for (f = (pc != NULL) ? pc->iframe : NULL; f != NULL;
+				f = f->next) {
+			if (f->window == priv->win && f->node != NULL)
+				break;
+		}
+		/* the embedder's own wrapper of the element, when its realm
+		 * is on this heap (same origin) */
+		if (f != NULL) {
+			return nsq_node_in(ctx, pc->jsthread, f->node);
+		}
+	}
+	return JS_NULL;
+%}
+
+/* opener: a plain settable slot. Nothing here can open a window that keeps a
+ * live reference back, so it starts null; scripts that clear it for security
+ * (`window.opener = null`) get the write they expect. */
+getter Window::opener()
+%{
+	if (JS_IsUndefined(priv->opener)) {
+		return JS_NULL;
+	}
+	return JS_DupValue(ctx, priv->opener);
+%}
+
+setter Window::opener()
+%{
+	JS_FreeValue(ctx, priv->opener);
+	priv->opener = JS_DupValue(ctx, val);
+	return JS_UNDEFINED;
+%}
+
+/* True once the browsing context has been discarded -- the same flag the
+ * timer machinery uses to stop firing callbacks into a dead window. */
+getter Window::closed()
+%{
+	return JS_NewBool(ctx, priv->closed_down);
+%}
+
+/* window.status is the status-bar text. The frontend's status bar belongs to
+ * the browser (it shows load progress and link targets), so the value is
+ * stored and read back rather than displayed; that is what scripts poking it
+ * on hover actually depend on. */
+getter Window::status()
+%{
+	if (!JS_IsString(priv->status)) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	return JS_DupValue(ctx, priv->status);
+%}
+
+setter Window::status()
+%{
+	JSValue str = JS_ToString(ctx, val);
+
+	if (JS_IsException(str)) {
+		return str;
+	}
+	JS_FreeValue(ctx, priv->status);
+	priv->status = str;
+	return JS_UNDEFINED;
+%}
+
+/* The chrome bars. Everything except the personal bar is drawn. */
+getter Window::locationbar()
+%{
+	return nsk_window_barprop(ctx, priv, "locationbar", true);
+%}
+
+getter Window::menubar()
+%{
+	return nsk_window_barprop(ctx, priv, "menubar", true);
+%}
+
+getter Window::personalbar()
+%{
+	return nsk_window_barprop(ctx, priv, "personalbar", false);
+%}
+
+getter Window::scrollbars()
+%{
+	return nsk_window_barprop(ctx, priv, "scrollbars", true);
+%}
+
+getter Window::statusbar()
+%{
+	return nsk_window_barprop(ctx, priv, "statusbar", true);
+%}
+
+getter Window::toolbar()
+%{
+	return nsk_window_barprop(ctx, priv, "toolbar", true);
+%}
+
+/* The window's outer size and its position on screen. The frontend has no
+ * per-window chrome geometry to report to script, and a tab fills its window,
+ * so the outer size is the viewport and the origin is (0, 0). Ad and layout
+ * code reads these as a fallback for innerWidth/innerHeight, which is exactly
+ * the value they get. */
+getter Window::outerWidth()
+%{
+	return JS_NewInt32(ctx, nsk_window_viewport(priv, false));
+%}
+
+getter Window::outerHeight()
+%{
+	return JS_NewInt32(ctx, nsk_window_viewport(priv, true));
+%}
+
+getter Window::screenX()
+%{
+	(void) priv;
+	return JS_NewInt32(ctx, 0);
+%}
+
+getter Window::screenY()
+%{
+	(void) priv;
+	return JS_NewInt32(ctx, 0);
+%}
+
+getter Window::screenLeft()
+%{
+	(void) priv;
+	return JS_NewInt32(ctx, 0);
+%}
+
+getter Window::screenTop()
+%{
+	(void) priv;
+	return JS_NewInt32(ctx, 0);
+%}
+
+/* window.origin, the same serialisation localStorage is keyed by. Scripts
+ * compare it against a postMessage event's origin, and CORS-aware code sends
+ * it as the Origin of a request it builds by hand.
+ *
+ * Which makes nsk_window_storage_url() the url to ask, not
+ * browser_window_access_url() -- the claim of parity with localStorage above
+ * was only ever true after the load finished. During the initial parse the
+ * browsing context's CURRENT content is still the previous page (about:blank
+ * on a fresh tab), so a script reading window.origin from an inline <script>
+ * got "null", and the same reasoning that sent localStorage to the document
+ * applies here unchanged.
+ *
+ * redhat.com's cookie dialog is what a "null" costs. TrustArc's notice.js
+ * builds its postMessage allow-list at load time, `originSet.add(window.
+ * origin)`, and drops any message whose event.origin is not in it:
+ *
+ *   msgListener: a.data && originSet.has(a.origin) && (parse, dispatch)
+ *
+ * The set came out {"null", "https://consent.trustarc.com"} while the events
+ * arrived, correctly, from "https://www.redhat.com" -- so every message the
+ * dialog sent itself was discarded on arrival, in silence. Cancel and Close
+ * post `remove_iframe` and do nothing else; both were dead. */
+getter Window::origin()
+%{
+	char origin[256];
+
+	nsk_window_origin(origin, sizeof(origin),
+			  nsk_window_storage_url(priv));
+	return JS_NewString(ctx, origin);
+%}
+
+/* A secure context is https, or a local scheme (file:, about:, data:). Feature
+ * detection gates crypto.subtle and service workers on this; answering
+ * truthfully keeps a page from taking the secure path over plain http. */
+getter Window::isSecureContext()
+%{
+	bool secure = false;
+	nsurl *url;
+
+	if (priv->win != NULL &&
+	    (url = browser_window_access_url(priv->win)) != NULL) {
+		lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
+
+		if (scheme != NULL) {
+			const char *s = lwc_string_data(scheme);
+			size_t len = lwc_string_length(scheme);
+
+			secure = (len == 5 && strncasecmp(s, "https", 5) == 0) ||
+				 (len == 4 && strncasecmp(s, "file", 4) == 0) ||
+				 (len == 5 && strncasecmp(s, "about", 5) == 0) ||
+				 (len == 4 && strncasecmp(s, "data", 4) == 0);
+			lwc_string_unref(scheme);
+		}
+	}
+
+	return JS_NewBool(ctx, secure);
+%}
+
+/* Stop the current load, as the toolbar's stop button does. */
+method Window::stop()
+%{
+	if (priv->win != NULL) {
+		browser_window_stop(priv->win);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* focus()/blur() on the window itself. The frontend decides which tab is
+ * foreground -- a page must not be able to steal it -- so these are accepted
+ * and ignored, which is also what a browser does for a background tab. */
+method Window::focus()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+method Window::blur()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+/* Only a script-opened window may close itself, and nothing here can open one
+ * that keeps the association, so this is always the "refused" branch. */
+method Window::close()
+%{
+	(void) priv;
+	NSLOG(netsurf, INFO, "window.close() ignored: not script-opened");
+	return JS_UNDEFINED;
+%}
+
+/* No printing on this frontend. Accepted rather than left as a stub so that
+ * a "Print" button on a page does nothing instead of throwing halfway through
+ * the handler that also closes the dialog around it. */
+method Window::print()
+%{
+	(void) priv;
+	NSLOG(netsurf, INFO, "window.print() ignored: no print support");
+	return JS_UNDEFINED;
+%}
+
+/* confirm() has no dialog to show: the frontend's only prompt channel is the
+ * @notify daemon, which is one-way. The message is surfaced the way alert()
+ * surfaces one, and the answer is the affirmative -- scripts overwhelmingly
+ * use confirm() to gate an action the user just asked for, and returning
+ * false would silently drop it. */
+method Window::confirm()
+%{
+	extern void nsk_js_alert(const char *msg);
+
+	(void) priv;
+	if (argc > 0) {
+		const char *msg = JS_ToCString(ctx, argv[0]);
+
+		if (msg == NULL) {
+			return JS_EXCEPTION;
+		}
+		nsk_js_alert(msg);
+		JS_FreeCString(ctx, msg);
+	}
+	return JS_TRUE;
+%}
+
+/* prompt() likewise cannot ask. null is "the user cancelled", which every
+ * caller already has to handle. */
+method Window::prompt()
+%{
+	extern void nsk_js_alert(const char *msg);
+
+	(void) priv;
+	if (argc > 0) {
+		const char *msg = JS_ToCString(ctx, argv[0]);
+
+		if (msg == NULL) {
+			return JS_EXCEPTION;
+		}
+		nsk_js_alert(msg);
+		JS_FreeCString(ctx, msg);
+	}
+	return JS_NULL;
+%}
+
+/* window.open(): open the URL in a new foreground tab.
+ *
+ * The return value is null rather than a Window: the new tab has its own JS
+ * context, so there is no object here to hand back. Scripts written against
+ * popup blockers already cope with a null return; the navigation still
+ * happens, which is the part the user asked for by clicking.
+ *
+ * A missing or about:blank URL is the "open a blank window and document.write
+ * into it" pattern, which cannot work without a live handle -- there is
+ * nothing to open, so it is declined rather than opening an empty tab. */
+method Window::open()
+%{
+	const char *rel;
+	nsurl *url = NULL;
+	nsurl *base;
+
+	if (argc < 1 || priv->win == NULL) {
+		return JS_NULL;
+	}
+	rel = JS_ToCString(ctx, argv[0]);
+	if (rel == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (*rel == '\0' || strcasecmp(rel, "about:blank") == 0) {
+		JS_FreeCString(ctx, rel);
+		return JS_NULL;
+	}
+	base = browser_window_access_url(priv->win);
+	if (nsurl_join(base, rel, &url) == NSERROR_OK) {
+		if (browser_window_create(BW_CREATE_HISTORY |
+					  BW_CREATE_FOREGROUND |
+					  BW_CREATE_TAB,
+					  url, base, priv->win, NULL) !=
+				NSERROR_OK) {
+			NSLOG(netsurf, INFO, "window.open(%s) failed", rel);
+		}
+		nsurl_unref(url);
+	}
+	JS_FreeCString(ctx, rel);
+	return JS_NULL;
+%}
+
+/* The Netscape-era event routing calls. Nothing routes events that way any
+ * more, but old scripts still call them unconditionally at startup. */
+method Window::captureEvents()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+method Window::releaseEvents()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+/* moveTo/moveBy/resizeTo/resizeBy: a page does not get to move or resize the
+ * browser here. Accepted and ignored, as they are for a tab in any modern
+ * browser. */
+method Window::moveTo()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+method Window::moveBy()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+method Window::resizeTo()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+method Window::resizeBy()
+%{
+	(void) priv;
+	return JS_UNDEFINED;
+%}
+
+/* __nsLayoutNotify(enable) -- switch the engine's post-layout notification
+ * on or off. See html_fire_layout_event(): with it on, `__nsreflow` is
+ * dispatched at this window after every reflow, coalesced.
+ *
+ * polyfill.js turns it on when the first ResizeObserver starts observing
+ * and when paint timing arms itself, and never turns it off: an observer
+ * that disconnects is usually followed by another one, and the flag costs
+ * one dispatch per layout, not a sweep. The setter exists anyway so a
+ * future caller can stop paying for it. */
+/* Three underscores here for the same reason as in the IDL: the generator's
+ * lexer strips one, so this defines __nsLayoutNotify(). */
+method Window::___nsLayoutNotify()
+%{
+	/* a bare __nsLayoutNotify() means on: the wrapper pads a missing
+	 * argument with undefined */
+	bool enable = JS_IsUndefined(argv[0]) || JS_ToBool(ctx, argv[0]) == 1;
+
+	if (priv->htmlc != NULL) {
+		priv->htmlc->kos_layout_notify = enable;
+	}
+	return JS_UNDEFINED;
+%}
+
+/* __nsFirstPaintAgo() -- milliseconds since the first layout of this
+ * document finished, or -1 if there has not been one yet. The performance
+ * timeline turns it into the first-paint entries; see the paint-timing
+ * section of polyfill.js for why it is an age and not a timestamp. */
+/* __nsSvgProto() -- the prototype every SVG-namespace element is wrapped
+ * with (NSQ_XCLASS_SVG_ELEMENT), so polyfill.js can make it SVGElement.prototype
+ * and define getBBox() and the text-measuring methods on it as ordinary
+ * methods. Undefined when the table has none, and the polyfill then falls
+ * back to its Element.prototype accessors. */
+method Window::___nsSvgProto()
+%{
+	(void) priv;
+	return nsq_proto(ctx, NSQ_XCLASS_SVG_ELEMENT);
+%}
+
+method Window::___nsFirstPaintAgo()
+%{
+	uint64_t now;
+
+	if (priv->htmlc == NULL || priv->htmlc->kos_first_layout_ms == 0) {
+		return JS_NewInt32(ctx, -1);
+	}
+	nsu_getmonotonic_ms(&now);
+	if (now < priv->htmlc->kos_first_layout_ms) {
+		/* the clock went backwards: "just now" beats a negative age,
+		 * which reads as "no layout yet" */
+		return JS_NewInt32(ctx, 0);
+	}
+	return JS_NewFloat64(ctx,
+			     (double)(now - priv->htmlc->kos_first_layout_ms));
+%}
+
+/* __nsFollowing(node, root) -- one step of a tree-order walk, in C.
+ *
+ * The TreeWalker/NodeIterator polyfill takes that step in JS:
+ *
+ *     if (node.firstChild) return node.firstChild;
+ *     while (n) { if (n === root) return null;
+ *                 if (n.nextSibling) return n.nextSibling;
+ *                 n = n.parentNode; }
+ *
+ * -- two to four binding crossings per node, and a crossing is 0.1-0.5 ms on
+ * this port. airbnb's LCP probe walks the whole document with a filter that
+ * accepts on tagName, so the walk itself, not the filter, was 29% of the JS
+ * samples once the profiler started measuring time instead of calls
+ * (`following`, `applyFilter` and `_traverse` at polyfill.js:15911, :16104
+ * and :16175).
+ *
+ * The same walk in C is pointer chasing. Returns null at the end of root's
+ * subtree, and treats a missing root as "walk the whole document", which is
+ * what the polyfill's own callers mean by it.
+ */
+method Window::___nsFollowing()
+%{
+	dom_node *node = NSK_WIN_NODE(argv[0]);
+	dom_node *root = NSK_WIN_NODE(argv[1]);
+	dom_node *cur, *out = NULL;
+
+	(void) priv;
+	if (node == NULL) {
+		return JS_NULL;
+	}
+	/* down first */
+	if (dom_node_get_first_child(node, &out) == DOM_NO_ERR &&
+			out != NULL) {
+		return nsq_node_take(ctx, out);
+	}
+	/* then along, climbing until something has a next sibling -- but
+	 * never past the root */
+	cur = dom_node_ref(node);
+	while (cur != NULL) {
+		dom_node *sib = NULL, *up = NULL;
+
+		if (root != NULL && cur == root)
+			break;
+		if (dom_node_get_next_sibling(cur, &sib) == DOM_NO_ERR &&
+				sib != NULL) {
+			dom_node_unref(cur);
+			return nsq_node_take(ctx, sib);
+		}
+		if (dom_node_get_parent_node(cur, &up) != DOM_NO_ERR)
+			up = NULL;
+		dom_node_unref(cur);
+		cur = up;
+	}
+	if (cur != NULL)
+		dom_node_unref(cur);
+	return JS_NULL;
+%}
+
+/* __nsUtf8Encode(str) -- TextEncoder.encode()'s byte building, in C.
+ *
+ * The polyfill's utf8Encode walks the string one charCodeAt() at a time and
+ * grows a JS array, then copies it into a Uint8Array. Google Sheets' edit
+ * module feeds it enough text that the loop alone was 4% of the page's JS
+ * samples (JSPROFSTK, 2026-09-01) -- and the engine already converts JS
+ * strings to UTF-8 in C for every JS_ToCStringLen().
+ *
+ * The one place that conversion differs from the TextEncoder spec is lone
+ * surrogates: the engine keeps them as WTF-8 (ED A0..BF xx), the spec wants
+ * U+FFFD. Both are three bytes, so they are patched in place. Valid UTF-8
+ * never contains ED A0..BF, so the scan cannot misfire.
+ */
+method Window::___nsUtf8Encode()
+%{
+	const char *s;
+	size_t len, i;
+	unsigned char *out;
+	JSValue r;
+
+	(void) priv;
+	s = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	out = malloc(len > 0 ? len : 1);
+	if (out == NULL) {
+		JS_FreeCString(ctx, s);
+		return JS_NULL;
+	}
+	memcpy(out, s, len);
+	JS_FreeCString(ctx, s);
+	/* lone surrogates come out as WTF-8 (ED A0..BF xx); the spec wants
+	 * U+FFFD, also three bytes. Valid UTF-8 never has ED A0..BF. */
+	for (i = 0; i + 2 < len; i++) {
+		if (out[i] == 0xED &&
+		    out[i + 1] >= 0xA0 && out[i + 1] <= 0xBF) {
+			out[i] = 0xEF;
+			out[i + 1] = 0xBF;
+			out[i + 2] = 0xBD;
+			i += 2;
+		}
+	}
+	r = JS_NewUint8ArrayCopy(ctx, out, len);
+	free(out);
+	return r;
+%}
+
+/* __nsUtf8Decode(bytes, fatal) -- TextDecoder.decode()'s UTF-8 walk, in C.
+ *
+ * The polyfill's utf8Decode reads one byte at a time out of a JS array, pushes
+ * one code unit at a time into another, then reassembles the string in 4096-
+ * character String.fromCharCode.apply() chunks. It is the hottest piece of
+ * polyfill.js on the web as it stands: 600 JSPROF samples across 11 sites in
+ * the 2026-09-04 sweep, ahead of every other shim function -- and the engine
+ * already decodes UTF-8 in C for every JS_NewStringLen().
+ *
+ * So the only work here is what the engine will not do: reject what the
+ * encoding standard rejects (overlongs, surrogates, > U+10FFFF) and put one
+ * U+FFFD in place of each ill-formed run. Well-formed input -- which is nearly
+ * all of it -- goes to the engine as it lies, with no copy and no scan beyond
+ * the one that proved it well-formed.
+ *
+ * Answers null rather than a string for anything it will not handle: a
+ * non-buffer argument, an allocation failure, and `fatal` input that turned
+ * out to be ill-formed. The JS path then runs and raises the TypeError, which
+ * keeps the fatal semantics and the message in one place.
+ */
+method Window::___nsUtf8Decode()
+%{
+	const unsigned char *in;
+	unsigned char *out;
+	size_t len = 0, need, bad = 0;
+	JSValue r;
+
+	(void) priv;
+	in = nsq_bytes(ctx, argv[0], &len);
+	if (in == NULL) {
+		/* not a buffer nor a view: TextDecoderStream's carry-over is a
+		 * plain array, and JS handles it */
+		return JS_NULL;
+	}
+	if (len == 0) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	need = nsk_utf8_sanitise(in, len, NULL, &bad);
+	if (bad == 0) {
+		return JS_NewStringLen(ctx, (const char *) in, len);
+	}
+	if (JS_ToBool(ctx, argv[1]) == 1) {
+		return JS_NULL;	/* fatal: the JS path throws */
+	}
+	out = malloc(need);
+	if (out == NULL) {
+		return JS_NULL;
+	}
+	(void) nsk_utf8_sanitise(in, len, out, NULL);
+	r = JS_NewStringLen(ctx, (const char *) out, need);
+	free(out);
+	return r;
+%}
+
+/* __nsJsfix(source, name) -- nsk_jsfix.c's rewrites for a source that does
+ * not come in through dukky.c: the polyfill compiles a worker body with
+ * Function(), past all three seams where page scripts and modules are
+ * rewritten. Answers the rewritten text, or null when nothing applies.
+ */
+method Window::___nsJsfix()
+%{
+	size_t len = 0, outlen = 0;
+	const char *src, *name;
+	char *fixed;
+	JSValue r = JS_NULL;
+
+	(void) priv;
+	if (!JS_IsString(argv[0])) {
+		return JS_NULL;
+	}
+	src = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (src == NULL) {
+		return JS_EXCEPTION;
+	}
+	name = JS_IsString(argv[1]) ? JS_ToCString(ctx, argv[1]) : NULL;
+	fixed = nsk_jsfix_source((const uint8_t *) src, len, &outlen, name);
+	if (fixed != NULL) {
+		r = JS_NewStringLen(ctx, fixed, outlen);
+		free(fixed);
+	}
+	if (name != NULL) {
+		JS_FreeCString(ctx, name);
+	}
+	JS_FreeCString(ctx, src);
+	return r;
+%}
+
+/* __nsFsList / __nsFsRead / __nsFsWrite / __nsFsDialog -- local files for a
+ * file:-origin page.
+ *
+ * tests/vscode is Visual Studio Code's editor (Monaco) in a VS Code-shaped
+ * shell, and an editor that cannot open the files on /hd0 is a demo. No
+ * web API reaches them, so a page loaded off the local disk gets four calls
+ * straight onto the ColibriOS file system: a directory listing, a
+ * whole-file read, a whole-file write and the system OpenDialog. Every one
+ * answers null to a page from any other scheme (nsk_fs_bridge_allowed) --
+ * the same as a missing file, so a site probing for them learns nothing.
+ */
+
+/* __nsFsList(path) -- [{name, dir, size}] for a directory, or null.
+ * Names are as the kernel spells them (readdir asks for UTF-8; a short-name
+ * file lists as A.TXT -- see utils/file.c). `.` and `..` are left out. */
+method Window::___nsFsList()
+%{
+	const char *path;
+	size_t plen;
+	DIR *d;
+	struct dirent *ent;
+	uint32_t idx = 0;
+	JSValue arr;
+
+	if (!nsk_fs_bridge_allowed(priv->win) || !JS_IsString(argv[0])) {
+		return JS_NULL;
+	}
+	path = JS_ToCString(ctx, argv[0]);
+	if (path == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (path[0] == '\0' || (d = opendir(path)) == NULL) {
+		JS_FreeCString(ctx, path);
+		return JS_NULL;
+	}
+	plen = strlen(path);
+	arr = JS_NewArray(ctx);
+	while (!JS_IsException(arr) && (ent = readdir(d)) != NULL) {
+		char full[1024];
+		struct stat st;
+		bool isdir = false;
+		double size = 0;
+		JSValue e;
+
+		if (ent->d_name[0] == '.' &&
+		    (ent->d_name[1] == '\0' ||
+		     (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
+			continue;
+		}
+		snprintf(full, sizeof(full), "%s%s%s", path,
+			 (plen > 0 && path[plen - 1] == '/') ? "" : "/",
+			 ent->d_name);
+		if (stat(full, &st) == 0) {
+			isdir = S_ISDIR(st.st_mode);
+			size = (double) st.st_size;
+		}
+		e = JS_NewObject(ctx);
+		JS_SetPropertyStr(ctx, e, "name",
+			nsk_fs_utf8(ctx, ent->d_name, strlen(ent->d_name)));
+		JS_SetPropertyStr(ctx, e, "dir", JS_NewBool(ctx, isdir));
+		JS_SetPropertyStr(ctx, e, "size", JS_NewFloat64(ctx, size));
+		JS_SetPropertyUint32(ctx, arr, idx++, e);
+	}
+	closedir(d);
+	JS_FreeCString(ctx, path);
+	return arr;
+%}
+
+/* __nsFsRead(path) -- the whole file as a string, or null (unreadable,
+ * over NSK_FS_READ_MAX, or not a file: page). NULs survive: the page uses
+ * one to tell a binary file from text. */
+method Window::___nsFsRead()
+%{
+	const char *path;
+	char *buf;
+	size_t len = 0;
+	JSValue r;
+
+	if (!nsk_fs_bridge_allowed(priv->win) || !JS_IsString(argv[0])) {
+		return JS_NULL;
+	}
+	path = JS_ToCString(ctx, argv[0]);
+	if (path == NULL) {
+		return JS_EXCEPTION;
+	}
+	buf = nsk_fs_read_all(path, &len);
+	JS_FreeCString(ctx, path);
+	if (buf == NULL) {
+		return JS_NULL;
+	}
+	r = nsk_fs_utf8(ctx, buf, len);
+	free(buf);
+	return r;
+%}
+
+/* __nsFsWrite(path, text) -- replace the file with text (UTF-8, LF as the
+ * editor holds it); true when every byte landed. */
+method Window::___nsFsWrite()
+%{
+	const char *path, *text;
+	size_t len = 0;
+	FILE *f;
+	bool ok = false;
+
+	if (!nsk_fs_bridge_allowed(priv->win)) {
+		return JS_NULL;
+	}
+	if (!JS_IsString(argv[0])) {
+		return JS_FALSE;
+	}
+	path = JS_ToCString(ctx, argv[0]);
+	if (path == NULL) {
+		return JS_EXCEPTION;
+	}
+	text = JS_ToCStringLen(ctx, &len, argv[1]);
+	if (text == NULL) {
+		JS_FreeCString(ctx, path);
+		return JS_EXCEPTION;
+	}
+	if (path[0] != '\0' && (f = fopen(path, "wb")) != NULL) {
+		ok = (len == 0 || fwrite(text, 1, len, f) == len);
+		if (fclose(f) != 0) {
+			ok = false;
+		}
+	}
+	JS_FreeCString(ctx, text);
+	JS_FreeCString(ctx, path);
+	return JS_NewBool(ctx, ok);
+%}
+
+/* __nsFsDialog(mode) -- the system OpenDialog ("open", "save" or "dir"),
+ * answering the chosen path or null for cancel. It is modal and blocks
+ * this thread until the dialog closes -- the same call <input type=file>
+ * makes from gui.c -- so the watchdog budget restarts afterwards: the
+ * minute the user spent browsing must not count as runaway script. */
+method Window::___nsFsDialog()
+%{
+	const char *mode, *path;
+	enum kolibri_od_mode m = KOLIBRI_OD_OPEN;
+
+	if (!nsk_fs_bridge_allowed(priv->win)) {
+		return JS_NULL;
+	}
+	mode = nsk_arg_str(ctx, argv[0], "open");
+	if (mode == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (strcmp(mode, "save") == 0) {
+		m = KOLIBRI_OD_SAVE;
+	} else if (strcmp(mode, "dir") == 0) {
+		m = KOLIBRI_OD_SELECT_DIR;
+	}
+	nsk_arg_str_free(ctx, mode, "open");
+	path = kolibri_open_dialog(m);
+	/* modal: the minute the user spent browsing is not runaway script */
+	nsq_restart_timeout(ctx);
+	if (path == NULL || path[0] == '\0') {
+		return JS_NULL;
+	}
+	return nsk_fs_utf8(ctx, path, strlen(path));
+%}
+
+/* __nsTextWidth(text, px, family, weight, italic) -- the width of a run of
+ * text in the front end's font, in CSS px.
+ *
+ * There are no SVG element bindings, so polyfill.js supplies getBBox(),
+ * getComputedTextLength() and getSubStringLength() for SVG <text> in JS --
+ * and the one thing JS cannot do is measure glyphs. Highcharts sizes every
+ * axis off label.getBBox(); with nothing to measure the plot area came out
+ * x="NaN" width="NaN" and the results-history chart on speedtest.net/results
+ * was an empty band (2026-09-02).
+ *
+ * Same font mapping as canvas measureText(): a generic family name or one of
+ * the well-known faces picks the plot family, anything else is sans-serif;
+ * plot sizes are points in PLOT_STYLE_SCALE fixed point.
+ */
+method Window::___nsTextWidth()
+%{
+	size_t len = 0;
+	const char *text;
+	double px = 16.0;
+	const char *family = NULL;
+	int32_t weight = 400;
+	bool italic = JS_ToBool(ctx, argv[4]) == 1;
+	plot_font_style_t fstyle;
+	int width = 0;
+
+	(void) priv;
+	if (!JS_IsUndefined(argv[1]) && JS_ToFloat64(ctx, &px, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (!JS_IsUndefined(argv[3]) && JS_ToInt32(ctx, &weight, argv[3]) < 0) {
+		return JS_EXCEPTION;
+	}
+	text = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (text == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (JS_IsString(argv[2])) {
+		family = JS_ToCString(ctx, argv[2]);
+	}
+
+	memset(&fstyle, 0, sizeof(fstyle));
+	fstyle.family = PLOT_FONT_FAMILY_SANS_SERIF;
+	if (family != NULL) {
+		if (strcasecmp(family, "serif") == 0 ||
+		    strcasecmp(family, "Times") == 0 ||
+		    strcasecmp(family, "Times New Roman") == 0 ||
+		    strcasecmp(family, "Georgia") == 0) {
+			fstyle.family = PLOT_FONT_FAMILY_SERIF;
+		} else if (strcasecmp(family, "monospace") == 0 ||
+			   strcasecmp(family, "Courier") == 0 ||
+			   strcasecmp(family, "Courier New") == 0 ||
+			   strcasecmp(family, "Consolas") == 0 ||
+			   strcasecmp(family, "Menlo") == 0 ||
+			   strcasecmp(family, "monaco") == 0) {
+			fstyle.family = PLOT_FONT_FAMILY_MONOSPACE;
+		} else if (strcasecmp(family, "cursive") == 0) {
+			fstyle.family = PLOT_FONT_FAMILY_CURSIVE;
+		} else if (strcasecmp(family, "fantasy") == 0) {
+			fstyle.family = PLOT_FONT_FAMILY_FANTASY;
+		}
+	}
+
+	if (!(px > 0.0) || px > 4096.0)
+		px = 16.0;
+	fstyle.size = (plot_style_fixed)(px * 72.0 / 96.0 * PLOT_STYLE_SCALE);
+	if (weight < 100)
+		weight = 100;
+	else if (weight > 900)
+		weight = 900;
+	fstyle.weight = weight;
+	fstyle.flags = italic ? FONTF_ITALIC : FONTF_NONE;
+	fstyle.background = 0xffffffff;
+	fstyle.foreground = 0;
+
+	if (len > 0 &&
+	    guit->layout->width(&fstyle, text, len, &width) != NSERROR_OK) {
+		width = 0;
+	}
+	if (family != NULL) {
+		JS_FreeCString(ctx, family);
+	}
+	JS_FreeCString(ctx, text);
+	return JS_NewInt32(ctx, width);
+%}
+
+/* __nsRects(list) -- the border boxes of many elements in ONE call.
+ *
+ * getClientRects() per element costs a binding crossing, an owner-document
+ * lookup for the scroll offset and an eight-property DOMRect object, and the
+ * observer polyfills measure EVERY observed element on every pass. youtube's
+ * search results observe ~430 of them: 340 ms a sweep, and 26 s of one load
+ * inside ioEvaluate() alone (F12, 2026-08-15).
+ *
+ * Answers with a flat array -- hasBox, left, top, width, height per input, in
+ * viewport coordinates -- so the caller reads numbers out of one array rather
+ * than building N objects. An entry that is not an element, or has no box,
+ * reports hasBox 0 and zeroes: exactly the empty getClientRects() the
+ * observers key their "between boxes, hold the last answer" case on.
+ */
+method Window::___nsRects()
+%{
+	dom_document *seen_doc = NULL;
+	int seen_sx = 0, seen_sy = 0;
+	int64_t n = 0, i;
+	uint32_t k = 0;
+	JSValue out;
+
+	(void) priv;
+	out = JS_NewArray(ctx);
+	if (JS_IsException(out) || !JS_IsObject(argv[0]) ||
+	    JS_GetLength(ctx, argv[0], &n) < 0) {
+		return out;
+	}
+
+	/* Observer sweeps measure passively: read the tree as it stands,
+	 * never force a re-box mid-sweep. A "no box" answer is what the
+	 * polyfills' hold-back logic wants, and the scheduled re-box plus
+	 * `__nsreflow` re-measure held entries soon after. See
+	 * nsk_measure_passive in nsk_boxmetrics.c. */
+	nsk_measure_passive = 1;
+
+	for (i = 0; i < n; i++) {
+		JSValue el = JS_GetPropertyInt64(ctx, argv[0], i);
+		dom_node *node = NSK_WIN_NODE(el);
+		int left = 0, top = 0, w = 0, h = 0;
+		int has = 0;
+
+		if (node != NULL && nsk_border_box(node, &left, &top, &w, &h)) {
+			dom_document *doc = NULL;
+
+			has = 1;
+			/* the scroll offset belongs to the DOCUMENT, normally
+			 * the same one for every element an observer holds:
+			 * ask once. The node keeps its document alive, so the
+			 * address cannot be recycled within this call. */
+			if (dom_node_get_owner_document(node, &doc) ==
+					DOM_NO_ERR && doc != NULL) {
+				if (doc != seen_doc) {
+					seen_doc = doc;
+					nsk_node_scroll(node,
+							&seen_sx, &seen_sy);
+				}
+				dom_node_unref(doc);
+			}
+			left -= seen_sx;
+			top -= seen_sy;
+		}
+		JS_FreeValue(ctx, el);
+
+		JS_SetPropertyUint32(ctx, out, k++, JS_NewInt32(ctx, has));
+		JS_SetPropertyUint32(ctx, out, k++, JS_NewInt32(ctx, left));
+		JS_SetPropertyUint32(ctx, out, k++, JS_NewInt32(ctx, top));
+		JS_SetPropertyUint32(ctx, out, k++, JS_NewInt32(ctx, w));
+		JS_SetPropertyUint32(ctx, out, k++, JS_NewInt32(ctx, h));
+	}
+
+	nsk_measure_passive = 0;
+	return out;
+%}
+
+/* __nsPageHidden() -- is this window's tab off screen?
+ *
+ * The live answer, asked whenever a script reads document.hidden. A getter
+ * rather than a flag pushed in from C because a tab can be BORN in the
+ * background (middle-clicked link) -- there is no transition event to carry
+ * the state in that case, and the page's first read must still be true. The
+ * transitions come separately as __nshidden / __nsvisible; see
+ * html_set_page_visibility(). */
+method Window::___nsPageHidden()
+%{
+	extern bool nsk_bw_is_background(struct browser_window *bw);
+
+	return JS_NewBool(ctx, (priv->win != NULL) &&
+			  nsk_bw_is_background(priv->win));
+%}
+
+/* __nsSelectionInfo() -- the user's text selection, or null.
+ *
+ * The core models a selection as a pair of byte offsets into a textual
+ * representation of the content, so the DOM ends of it have to be looked up
+ * through the box tree (html_textselection_node_at). The text itself comes
+ * from the same path the clipboard uses, so what a script reads is exactly
+ * what a copy would take.
+ *
+ * polyfill.js turns this into a spec-shaped Selection; see its getSelection
+ * section for what that adds and what it cannot. */
+method Window::___nsSelectionInfo()
+%{
+	struct selection *sel;
+	unsigned start_idx = 0;
+	unsigned end_idx = 0;
+	bool have_range;
+	bool have_caret;
+	char *text;
+	JSValue obj;
+	dom_node *node = NULL;
+	size_t offset = 0;
+	dom_node *caret_node = NULL;
+	size_t caret_offset = 0;
+
+	if (priv->htmlc == NULL) {
+		return JS_NULL;
+	}
+
+	/* The text comes through the browser window, exactly as
+	 * Document::execCommand takes it: that dispatcher knows about the
+	 * other two things a selection can live in -- a textarea's own
+	 * editor and a child content -- and reading html->sel directly would
+	 * report "nothing selected" for a selection the user can see
+	 * highlighted inside a form control. */
+	text = priv->win != NULL ? browser_window_get_selection(priv->win)
+				 : NULL;
+
+	/* The DOM ends only exist for a selection in this content's own box
+	 * tree; the other owners have no boxes of ours to look up. */
+	sel = priv->htmlc->sel;
+	have_range = selection_get_range(sel, &start_idx, &end_idx);
+
+	/* Nothing highlighted, but the user clicked inside an editable
+	 * region: that click placed a caret, and a caret is a collapsed
+	 * selection. Without this a bare <div contenteditable> has nowhere to
+	 * put the next character -- the core has no caret of its own outside
+	 * a form control (html_content::caret_node). Only ever true after a
+	 * click in an editable region, so getSelection() on an ordinary page
+	 * still answers "nothing selected".
+	 *
+	 * The caret is a DOM position and goes straight out as one. It used
+	 * to be a byte offset that was mapped back to a node here, and that
+	 * mapping is what silently failed: the editor re-renders on every
+	 * keystroke, a re-box renumbers every box, and the index named
+	 * nothing by the time the page read it. */
+	have_caret = html_get_caret(&priv->htmlc->base, &caret_node,
+				    &caret_offset);
+
+	if ((text == NULL || *text == '\0') && !have_range && !have_caret) {
+		/* Empty is a legitimate answer, and also what a broken
+		 * selection looks like, so say which of the several ways it
+		 * came out empty. One line per call: this is only reached
+		 * when a script asks. */
+		{
+			char msg[128];
+
+			snprintf(msg, sizeof(msg),
+				 "GETSEL empty type=%d sel=%p defined=%d "
+				 "text=%s\n",
+				 (int)priv->htmlc->selection_type,
+				 (void *)sel, (int)have_range,
+				 text == NULL ? "null" : "\"\"");
+			nsk_log(msg);
+		}
+		free(text);
+		return JS_NULL;
+	}
+
+	obj = JS_NewObject(ctx);
+	if (JS_IsException(obj)) {
+		free(text);
+		return obj;
+	}
+	JS_SetPropertyStr(ctx, obj, "text",
+			  JS_NewString(ctx, text != NULL ? text : ""));
+	free(text);
+
+	if (!have_range) {
+		if (have_caret) {
+			/* A collapsed selection: both ends are the caret. */
+			JS_SetPropertyStr(ctx, obj, "anchorNode",
+					  nsq_node(ctx, caret_node));
+			JS_SetPropertyStr(ctx, obj, "anchorOffset",
+				JS_NewUint32(ctx, (uint32_t)caret_offset));
+			JS_SetPropertyStr(ctx, obj, "focusNode",
+					  nsq_node(ctx, caret_node));
+			JS_SetPropertyStr(ctx, obj, "focusOffset",
+				JS_NewUint32(ctx, (uint32_t)caret_offset));
+			return obj;
+		}
+		/* A selection somewhere else in the window: the text is real,
+		 * the nodes are not ours to name. */
+		return obj;
+	}
+
+	/* The anchor is where the selection starts and the focus where it
+	 * ends. The core does not record which end the user dragged from --
+	 * start_idx is always the lower offset -- so a backwards selection
+	 * reads as a forwards one. Nothing a page does with the pair beyond
+	 * `anchorNode === focusNode` notices. */
+	if (html_textselection_node_at(&priv->htmlc->base, start_idx,
+				       &node, &offset) == NSERROR_OK) {
+		JS_SetPropertyStr(ctx, obj, "anchorNode", nsq_node(ctx, node));
+		JS_SetPropertyStr(ctx, obj, "anchorOffset",
+				  JS_NewUint32(ctx, (uint32_t)offset));
+	}
+
+	if (html_textselection_node_at(&priv->htmlc->base, end_idx,
+				       &node, &offset) == NSERROR_OK) {
+		JS_SetPropertyStr(ctx, obj, "focusNode", nsq_node(ctx, node));
+		JS_SetPropertyStr(ctx, obj, "focusOffset",
+				  JS_NewUint32(ctx, (uint32_t)offset));
+	}
+
+	return obj;
+%}
+
+/* __nsSelectRange(anchorNode, anchorOffset, focusNode, focusOffset)
+ *
+ * Show a script-made selection. The DOM selection is a pair of positions
+ * and nothing about it is visible; the highlight the reader sees is the
+ * core's own selection, in byte offsets. Shift+arrow writes the first and
+ * this turns it into the second.
+ *
+ * Nulls, or two positions that come to the same place, clear the highlight.
+ */
+method Window::___nsSelectRange()
+%{
+	dom_node *nodes[2];
+	size_t offs[2] = { 0, 0 };
+	int i;
+
+	if (priv->htmlc == NULL) {
+		return JS_FALSE;
+	}
+	for (i = 0; i < 2; i++) {
+		uint32_t o = 0;
+
+		nodes[i] = NSK_WIN_NODE(argv[i * 2]);
+		if (JS_IsNumber(argv[i * 2 + 1]) &&
+		    JS_ToUint32(ctx, &o, argv[i * 2 + 1]) == 0) {
+			offs[i] = o;
+		}
+	}
+	return JS_NewBool(ctx, html_select_dom_range(&priv->htmlc->base,
+					nodes[0], offs[0], nodes[1], offs[1]));
+%}
+
+/* __nsPosAtPoint(host, x, y) -- the DOM position nearest a point.
+ * __nsCaretRect(node, offset) -- where a DOM position is on screen.
+ *
+ * The pair the arrow keys are built on. Moving a caret up a line inside a
+ * <div contenteditable> is a geometry question -- there is no widget with
+ * lines in it, only boxes -- and the geometry lives in the box tree, which
+ * the polyfill cannot see. So the polyfill asks: where am I now, and what
+ * is nearest the point one line above that. Left and Right need neither;
+ * they walk the DOM text and are done entirely in JS.
+ *
+ * Both work in DOCUMENT coordinates, the same space on both sides, so a
+ * position round-trips through them unchanged.
+ *
+ * __nsPosAtPoint returns [node, offset] or null; __nsCaretRect returns
+ * [x, y, height] or null.
+ */
+method Window::___nsPosAtPoint()
+%{
+	dom_node *host = NSK_WIN_NODE(argv[0]);
+	dom_node *node = NULL;
+	size_t offset = 0;
+	double x = 0, y = 0;
+	JSValue arr;
+
+	if (priv->htmlc == NULL || host == NULL) {
+		return JS_NULL;
+	}
+	if ((!JS_IsUndefined(argv[1]) && JS_ToFloat64(ctx, &x, argv[1]) < 0) ||
+	    (!JS_IsUndefined(argv[2]) && JS_ToFloat64(ctx, &y, argv[2]) < 0)) {
+		return JS_EXCEPTION;
+	}
+	if (!html_pos_at_point(&priv->htmlc->base, host, (int)x, (int)y,
+			       &node, &offset)) {
+		return JS_NULL;
+	}
+	arr = JS_NewArray(ctx);
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	JS_SetPropertyUint32(ctx, arr, 0, nsq_node(ctx, node));
+	JS_SetPropertyUint32(ctx, arr, 1, JS_NewUint32(ctx, (uint32_t)offset));
+	return arr;
+%}
+
+method Window::___nsCaretRect()
+%{
+	dom_node *node = NSK_WIN_NODE(argv[0]);
+	struct rect rect;
+	uint32_t offset = 0;
+	JSValue arr;
+
+	if (priv->htmlc == NULL || node == NULL) {
+		return JS_NULL;
+	}
+	if (JS_IsNumber(argv[1])) {
+		JS_ToUint32(ctx, &offset, argv[1]);
+	}
+	if (!html_caret_rect(&priv->htmlc->base, node, (size_t)offset,
+			     &rect)) {
+		return JS_NULL;
+	}
+	arr = JS_NewArray(ctx);
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	JS_SetPropertyUint32(ctx, arr, 0, JS_NewInt32(ctx, rect.x0));
+	JS_SetPropertyUint32(ctx, arr, 1, JS_NewInt32(ctx, rect.y0));
+	JS_SetPropertyUint32(ctx, arr, 2, JS_NewInt32(ctx, rect.y1 - rect.y0));
+	return arr;
+%}
+
+/* __nsTrace(msg) -- one line from the polyfill into NSDBG.TXT.
+ *
+ * The polyfill is where several features now live entirely (selectionchange,
+ * the contenteditable editing path), and a bug in one of them is invisible
+ * from the C side: the log shows the keystroke going in and the DOM coming
+ * out different, with nothing in between. console.log() does not help --
+ * it goes to the JS console, which is not in the artifacts a test run
+ * leaves behind.
+ *
+ * Budgeted, so a polyfill that traces inside a loop cannot fill the disk.
+ */
+method Window::___nsTrace()
+%{
+	static int budget = 400;
+	const char *msg;
+	char b[256];
+
+	(void) priv;
+	if (budget <= 0) {
+		return JS_UNDEFINED;
+	}
+	budget--;
+	msg = JS_ToCString(ctx, argv[0]);
+	snprintf(b, sizeof(b), "JSTRACE %s\n", msg == NULL ? "(null)" : msg);
+	if (msg != NULL) {
+		JS_FreeCString(ctx, msg);
+	} else {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	}
+	nsk_log(b);
+	return JS_UNDEFINED;
+%}
+
+/* __nsCaretAt(node, offset) -- paint the caret at a DOM position.
+ *
+ * The other half of the editable caret. The core places one when the user
+ * clicks (html_content::caret_idx), but everything after that first click is
+ * the page's doing: an editor takes the keystroke, rewrites its own model,
+ * reconciles the DOM and calls Selection.setBaseAndExtent(). The core sees
+ * none of it, so the drawn caret used to sit where the click left it while
+ * the text grew somewhere else -- which on playground.lexical.dev looked
+ * like no caret at all, because the first click had not placed one either.
+ *
+ * Called from the polyfill's selectionchange path with the collapsed
+ * selection, or with null to take the caret away.
+ *
+ * Returns true when the position resolved to somewhere paintable; a node
+ * that has no box yet (the editor reconciles before layout catches up) is a
+ * false, and the next selectionchange after the re-box gets it right.
+ */
+method Window::___nsCaretAt()
+%{
+	dom_node *node = NSK_WIN_NODE(argv[0]);
+	uint32_t offset = 0;
+
+	if (priv->htmlc == NULL) {
+		return JS_FALSE;
+	}
+	if (JS_IsNumber(argv[1])) {
+		JS_ToUint32(ctx, &offset, argv[1]);
+	}
+	return JS_NewBool(ctx, html_set_caret_at(&priv->htmlc->base, node,
+						 (size_t)offset));
+%}
+
+/* __nsSetSelectionText(text) -- stash a script-made selection where
+ * document.execCommand('copy') will find it.
+ *
+ * A page that builds a Range, adds it to the selection and copies is doing
+ * the "copy this element's text" dance; the core selection knows nothing
+ * about that Range, so without this the copy would take whatever the user
+ * had highlighted instead. Same stash HTMLInputElement::select() uses. */
+method Window::___nsSetSelectionText()
+%{
+	size_t len = 0;
+	const char *text;
+
+	(void) priv;
+	text = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (text == NULL) {
+		return JS_EXCEPTION;
+	}
+	nsq_set_clip_selection(ctx, len > 0 ? text : NULL, len);
+	JS_FreeCString(ctx, text);
+	return JS_UNDEFINED;
+%}
+
+/* __nsClipboardText() -- the system clipboard, for a paste in progress.
+ *
+ * A ClipboardEvent's clipboardData has to carry the text before the page's
+ * handler runs, and only the front end can read the ColibriOS clipboard. The
+ * gate is in fire_dom_keyboard_event(): this answers with the clipboard only
+ * while a Ctrl+V keydown is being dispatched, which is the user gesture that
+ * asked for the paste, and with an empty string at every other moment. A page
+ * therefore cannot poll for what the user copied in another application.
+ */
+method Window::___nsClipboardText()
+%{
+	extern bool nsk_clipboard_read_allowed(void);
+	char *buffer = NULL;
+	size_t length = 0;
+	JSValue r;
+
+	(void) priv;
+	if (!nsk_clipboard_read_allowed()) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	guit->clipboard->get(&buffer, &length);
+	if (buffer == NULL) {
+		return JS_NewStringLen(ctx, "", 0);
+	}
+	r = JS_NewStringLen(ctx, buffer, length);
+	free(buffer);
+	return r;
+%}
+
+/* window.external carries the two IE-era search-provider calls; sites still
+ * probe for them before offering an "add to your browser" button. */
+
+getter Window::external()
+%{
+	JSValue ext = JS_NewObject(ctx);
+
+	(void) priv;
+	if (JS_IsException(ext)) {
+		return ext;
+	}
+	JS_SetPropertyStr(ctx, ext, "AddSearchProvider",
+		JS_NewCFunction(ctx, nsk_window_external_noop,
+				"AddSearchProvider", 1));
+	JS_SetPropertyStr(ctx, ext, "IsSearchProviderInstalled",
+		JS_NewCFunction(ctx, nsk_window_external_noop,
+				"IsSearchProviderInstalled", 1));
+	return ext;
+%}
+
+/* AppCache died in every engine; null is what its absence reads as. */
+getter Window::applicationCache()
+%{
+	(void) priv;
+	return JS_NULL;
+%}

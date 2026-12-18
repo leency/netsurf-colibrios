@@ -1,0 +1,91 @@
+/* HTML label element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLLabelElement(struct dom_html_element *html_label_element::html_element);
+
+getter HTMLLabelElement::htmlFor();
+setter HTMLLabelElement::htmlFor();
+
+/* label.control: the for="" target, else the first labelable descendant.
+ * This is the other direction of the labels getter, and what a click
+ * handler on a custom control library uses to find what to focus. */
+prologue HTMLLabelElement()
+%{
+#include "utils/corestrings.h"
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLLabelElement::control()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_document *doc = NULL;
+	dom_string *id = NULL;
+	dom_element *target = NULL;
+
+	if (dom_element_get_attribute((dom_element *)node,
+				      corestring_dom_for, &id) == DOM_NO_ERR &&
+	    id != NULL) {
+		if (dom_node_get_owner_document(node, &doc) == DOM_NO_ERR &&
+		    doc != NULL) {
+			if (dom_document_get_element_by_id(doc, id,
+					&target) != DOM_NO_ERR)
+				target = NULL;
+			dom_node_unref((dom_node *)doc);
+		}
+		dom_string_unref(id);
+
+		if (target != NULL) {
+			return nsq_node_take(ctx, (dom_node *)target);
+		}
+
+		return JS_NULL;
+	}
+
+	/* No for="": the first labelable descendant. */
+	{
+		static const char *const labelable[] = {
+			"input", "select", "textarea", "button", "meter",
+			"output", "progress"
+		};
+		size_t i;
+
+		for (i = 0; i < sizeof(labelable) / sizeof(labelable[0]);
+		     i++) {
+			dom_nodelist *nodes = NULL;
+			dom_string *tag = NULL;
+			dom_node *hit = NULL;
+
+			if (dom_string_create(
+					(const uint8_t *)labelable[i],
+					strlen(labelable[i]), &tag) !=
+					DOM_NO_ERR)
+				continue;
+			if (dom_element_get_elements_by_tag_name(
+					(dom_element *)node, tag,
+					&nodes) == DOM_NO_ERR &&
+			    nodes != NULL) {
+				dom_nodelist_item(nodes, 0, &hit);
+				dom_nodelist_unref(nodes);
+			}
+			dom_string_unref(tag);
+
+			if (hit != NULL) {
+				return nsq_node_take(ctx, hit);
+			}
+		}
+	}
+
+	return JS_NULL;
+%}
+
+getter HTMLLabelElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}

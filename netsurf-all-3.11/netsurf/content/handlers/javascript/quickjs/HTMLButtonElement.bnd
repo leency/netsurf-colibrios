@@ -1,0 +1,204 @@
+/* HTML button element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLButtonElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+init HTMLButtonElement(struct dom_html_element *html_button_element::html_element);
+
+getter HTMLButtonElement::disabled();
+setter HTMLButtonElement::disabled();
+getter HTMLButtonElement::name();
+setter HTMLButtonElement::name();
+getter HTMLButtonElement::value();
+setter HTMLButtonElement::value();
+
+/* type reflects limited to "submit"/"reset"/"button"; anything else --
+ * including a missing attribute -- reads back as the default, "submit". */
+getter HTMLButtonElement::type()
+%{
+	dom_string *type_str = NULL;
+	char buf[16];
+	const char *s;
+	size_t n, i;
+
+	if (dom_element_get_attribute(
+		    (dom_element *)((node_private_t *)priv)->node,
+		    corestring_dom_type, &type_str) != DOM_NO_ERR ||
+	    type_str == NULL) {
+		return JS_NewString(ctx, "submit");
+	}
+
+	s = dom_string_data(type_str);
+	n = dom_string_byte_length(type_str);
+	if (n >= sizeof(buf))
+		n = sizeof(buf) - 1;
+	for (i = 0; i < n; i++)
+		buf[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (s[i] + 32) : s[i];
+	buf[n] = '\0';
+	dom_string_unref(type_str);
+
+	if (strcmp(buf, "submit") != 0 &&
+	    strcmp(buf, "reset") != 0 &&
+	    strcmp(buf, "button") != 0) {
+		return JS_NewString(ctx, "submit");
+	}
+
+	return JS_NewString(ctx, buf);
+%}
+
+setter HTMLButtonElement::type()
+%{
+	dom_string *value = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, val, &value) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_element_set_attribute((dom_element *)((node_private_t *)priv)->node,
+					corestring_dom_type, value);
+	dom_string_unref(value);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "type");
+	}
+	return JS_UNDEFINED;
+%}
+
+
+/* Owning <form> element (same rationale as HTMLInputElement::form). */
+/* The owner is a POSITION, not a stored pointer: the `form` content
+ * attribute names one by id, and failing that it is the nearest ancestor
+ * form. libdom's own `form` field is filled in only by the HTML parser, so a
+ * control that script created -- or CLONED, which is how every Lit component
+ * is stamped -- has none of its own; asking libdom returned the form of
+ * whatever the clone was made FROM. nsk_form_owner() is the spec's rule and
+ * is what the other form-associated elements already use. */
+getter HTMLButtonElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLButtonElement::autofocus()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "autofocus");
+%}
+
+setter HTMLButtonElement::autofocus()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "autofocus", val);
+%}
+
+getter HTMLButtonElement::formNoValidate()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "formnovalidate");
+%}
+
+setter HTMLButtonElement::formNoValidate()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "formnovalidate", val);
+%}
+
+/* ---- constraint validation ----------------------------------------------
+ *
+ * Implemented once in nsk_forms.c and wired up on every control, because the
+ * IDL has always claimed all of this and nothing answered: `validity` read
+ * back as undefined while `'validity' in element` said true. */
+
+getter HTMLButtonElement::willValidate()
+%{
+	return JS_NewBool(ctx, nsk_will_validate(((node_private_t *)priv)->node));
+%}
+
+getter HTMLButtonElement::validity()
+%{
+	return nsk_push_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLButtonElement::validationMessage()
+%{
+	return nsk_push_validation_message(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLButtonElement::checkValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* reportValidity() differs only by showing the user the message; this front
+ * end has no validation bubble, so the two coincide. */
+method HTMLButtonElement::reportValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLButtonElement::setCustomValidity()
+%{
+	return nsk_set_custom_validity(ctx, ((node_private_t *)priv)->node, argv[0]);
+%}
+
+/* labels: see nsk_element_labels() in netsurf.bnd. */
+getter HTMLButtonElement::labels()
+%{
+	return nsk_element_labels(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLButtonElement::formAction()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formaction);
+%}
+
+setter HTMLButtonElement::formAction()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formaction, val);
+%}
+
+getter HTMLButtonElement::formEnctype()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formenctype);
+%}
+
+setter HTMLButtonElement::formEnctype()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formenctype, val);
+%}
+
+getter HTMLButtonElement::formMethod()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formmethod);
+%}
+
+setter HTMLButtonElement::formMethod()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formmethod, val);
+%}
+
+getter HTMLButtonElement::formTarget()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formtarget);
+%}
+
+setter HTMLButtonElement::formTarget()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formtarget, val);
+%}

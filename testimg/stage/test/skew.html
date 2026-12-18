@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>transform: skew()</title>
+<style>
+body { font: 14px sans-serif; background: #fff; margin: 16px }
+h2 { font-size: 14px; margin: 24px 0 8px }
+.row { display: block; height: 60px }
+.box { width: 60px; height: 40px; background: #23E5DB; display: inline-block;
+       margin-right: 40px }
+.sx { transform: skewX(30deg) }
+.sy { transform: skewY(20deg) }
+.sxy { transform: skew(20deg, 10deg) }
+
+/* The OLX logo: three empty spans, no image involved. The "X" is a 20x20
+ * overflow:hidden box whose ::before/::after are sheared into the strokes. */
+.logo { width: 71px; height: 41px; display: block; position: relative }
+.logo .o { width: 34px; height: 34px; border-radius: 100%; position: absolute;
+           left: -11px; top: -11px; transform: translate(12px, 15px);
+           box-shadow: 0 0 0 12px #23E5DB inset }
+.logo .l { width: 10px; position: absolute; top: 0; bottom: 0; left: 38px;
+           background: #23E5DB }
+.logo .x { width: 20px; height: 20px; overflow: hidden; display: block;
+           position: absolute; left: 1px; top: 0;
+           transform: translate(51px, 10px) }
+.logo .x:before, .logo .x:after { content: ''; position: absolute; top: 0;
+           left: 50%; width: 65%; height: 100%; background: #23E5DB }
+.logo .x:before { transform: skewX(45deg) translate(-50%, 0) }
+.logo .x:after { transform: skewX(-45deg) translate(-50%, 0) }
+</style>
+</head>
+<body>
+<h2>skewX(30deg) / skewY(20deg) / skew(20deg, 10deg)</h2>
+<div class="row">
+  <span class="box sx"></span>
+  <span class="box sy"></span>
+  <span class="box sxy"></span>
+</div>
+
+<h2>OLX logo (CSS only)</h2>
+<span class="logo">
+  <span class="o"></span>
+  <span class="l"></span>
+  <span class="x"></span>
+</span>
+
+<p>The X should read as two crossed diagonal strokes. The O still draws as a
+square: <code>border-radius</code> and <code>box-shadow</code> are not
+implemented.</p>
+</body>
+</html>

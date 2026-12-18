@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>href="#" repro</title>
+<style>
+body{font-family:sans-serif}
+.hideEl{display:none}
+#menu{border:2px solid #0a0;padding:8px;background:#efe}
+#log{border:1px solid #999;padding:6px;white-space:pre;min-height:5em}
+a.btn{display:inline-block;padding:4px 10px;border:1px solid #00c;text-decoration:none}
+</style></head>
+<body>
+<p>Reload counter (grows only if the document was refetched):
+<strong id="rc">?</strong></p>
+
+<p><a class="btn" href="#" onclick="
+document.getElementById('menu').classList.toggle('hideEl');
+log('click fired; menu hidden=' + document.getElementById('menu').className);
+return false;
+"><span>&#9660;</span> <img src="res/netsurf.png" width="23" height="17" alt="flag"></a>
+&mdash; click the IMAGE, not the text: the hit box is the child, not the anchor.</p>
+
+<nav id="menu" class="hideEl">
+<ul><li>Deutsch</li><li>English</li><li>Russkij</li></ul>
+</nav>
+
+<p><a class="btn" href="#" onclick="log('no preventDefault');">href="#" WITHOUT return false</a>
+ &mdash; must not reload either, just scroll to top.</p>
+
+<div id="log"></div>
+<script>
+var n = 0;
+function log(s) {
+  n = n + 1;
+  document.getElementById('log').innerHTML =
+      n + ': ' + s + '\n' + document.getElementById('log').innerHTML;
+}
+/* Each fresh document parse bumps this; a same-document navigation must not. */
+try {
+  var c = Number(document.cookie.replace(/^.*hashnav=([0-9]*).*$/, '$1')) || 0;
+  c = c + 1;
+  document.cookie = 'hashnav=' + c;
+  document.getElementById('rc').innerHTML = String(c);
+} catch (e) {
+  document.getElementById('rc').innerHTML = 'n/a (' + e + ')';
+}
+log('document loaded');
+</script>
+</body></html>

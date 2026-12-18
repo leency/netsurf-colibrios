@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html><head>
+<meta charset="utf-8">
+<title>utf8perf</title>
+<style>
+body { font: 13px sans-serif; margin: 12px; }
+table { border-collapse: collapse; margin-top: 8px; }
+th, td { border: 1px solid #ccc; padding: 3px 8px; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+.bad { color: #a00; font-weight: bold; }
+.ok { color: #063; }
+#out { font-weight: bold; margin-bottom: 6px; }
+#doc { margin-bottom: 6px; }
+#correct { margin-top: 8px; }
+</style>
+</head><body>
+<div id="out">running...</div>
+<div id="doc"></div>
+<table id="t"><thead><tr>
+  <th>case</th><th>bytes</th><th>runs</th><th>ms/run</th><th>MB/s</th><th>vs JS loop</th>
+</tr></thead><tbody></tbody></table>
+<div id="correct"></div>
+
+<script>
+/* What TextDecoder/TextEncoder cost, and whether they still answer right.
+ *
+ * polyfill.js used to walk UTF-8 one byte at a time in JS: utf8Decode was the
+ * hottest shim function of the 2026-09-04 sweep (600 JSPROF samples over 11
+ * sites), and utf8Encode had been 4% of Google Sheets' samples before it got
+ * __nsUtf8Encode. __nsUtf8Decode finishes the job. The last column is the
+ * whole point: the same algorithm written in JS, right here, against what the
+ * binding does -- so one run says how much the C is worth, with no before-and-
+ * after build needed.
+ *
+ * EVERY non-ASCII literal below is a \uXXXX escape ON PURPOSE. The first cut
+ * of this fixture wrote them as characters and had no <meta charset>, so
+ * NetSurf decoded the document as windows-1252 (which is what the standard
+ * says to do, and what Chrome does too), every literal came out as mojibake,
+ * and nine correctness checks failed against a decoder that was working
+ * perfectly. A codec test must not depend on the parser that reads it.
+ */
+(function () {
+  var rows = document.getElementById('t').getElementsByTagName('tbody')[0];
+
+  function cell(tr, text) {
+    var td = document.createElement('td');
+    td.appendChild(document.createTextNode(text));
+    tr.appendChild(td);
+  }
+
+  function row(name, bytes, runs, ms, ref) {
+    var tr = document.createElement('tr');
+    var per = ms / runs;
+    var mbps = ms > 0 ? (bytes * runs / 1048576) / (ms / 1000) : 0;
+
+    cell(tr, name);
+    cell(tr, String(bytes));
+    cell(tr, String(runs));
+    cell(tr, per.toFixed(2));
+    cell(tr, mbps.toFixed(1));
+    cell(tr, ref === undefined ? '-' :
+             (ms > 0 ? (ref / ms).toFixed(1) + 'x' : 'n/a'));
+    rows.appendChild(tr);
+  }
+
+  /* The guest clock ticks in 10 ms steps, so a run that takes 10 ms measures
+   * nothing. Keep going until at least 300 ms has passed, and report the
+   * count that took it. */
+  function time(fn) {
+    var t0, ms = 0, runs = 0;
+
+    fn();				/* warm anything lazy */
+    t0 = Date.now();
+    while (ms < 300 && runs < 100000) {
+      fn();
+      runs++;
+      ms = Date.now() - t0;
+    }
+    return { ms: ms, runs: runs };
+  }
+
+  /* ---- the JS loops, for the comparison column ----------------------- *
+   * Deliberately the same shape polyfill.js falls back to: charCodeAt into
+   * an array, then String.fromCharCode.apply in chunks. */
+  function jsEncode(str) {
+    var out = [], i, c, low;
+
+    str = String(str);
+    for (i = 0; i < str.length; i++) {
+      c = str.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < str.length) {
+        low = str.charCodeAt(i + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+          i++;
+        }
+      }
+      if (c >= 0xD800 && c <= 0xDFFF) { c = 0xFFFD; }
+      if (c < 0x80) { out.push(c); }
+      else if (c < 0x800) { out.push(0xC0 | (c >> 6), 0x80 | (c & 0x3F)); }
+      else if (c < 0x10000) {
+        out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F),
+                 0x80 | (c & 0x3F));
+      } else {
+        out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 0x3F),
+                 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F));
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  function jsDecode(bytes) {
+    var out = [], i = 0, len = bytes.length, str = '', k;
+    var b, needed, cp, lower, upper, seen, cb;
+
+    while (i < len) {
+      b = bytes[i++] & 0xFF;
+      lower = 0x80; upper = 0xBF;
+      if (b < 0x80) { out.push(b); continue; }
+      else if (b >= 0xC2 && b <= 0xDF) { needed = 1; cp = b & 0x1F; }
+      else if (b >= 0xE0 && b <= 0xEF) {
+        needed = 2; cp = b & 0x0F;
+        if (b === 0xE0) { lower = 0xA0; }
+        if (b === 0xED) { upper = 0x9F; }
+      } else if (b >= 0xF0 && b <= 0xF4) {
+        needed = 3; cp = b & 0x07;
+        if (b === 0xF0) { lower = 0x90; }
+        if (b === 0xF4) { upper = 0x8F; }
+      } else { out.push(0xFFFD); continue; }
+
+      seen = 0;
+      while (seen < needed && i < len) {
+        cb = bytes[i] & 0xFF;
+        if (cb < lower || cb > upper) { break; }
+        lower = 0x80; upper = 0xBF;
+        cp = (cp << 6) | (cb & 0x3F);
+        i++; seen++;
+      }
+      if (seen !== needed) { out.push(0xFFFD); continue; }
+      if (cp < 0x10000) { out.push(cp); }
+      else {
+        cp -= 0x10000;
+        out.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
+      }
+    }
+    for (k = 0; k < out.length; k += 4096) {
+      str += String.fromCharCode.apply(String, out.slice(k, k + 4096));
+    }
+    return str;
+  }
+
+  /* ---- the corpus ---------------------------------------------------- *
+   * ASCII, 2-byte Cyrillic, 3-byte CJK, 4-byte emoji -- what a real page's
+   * JSON and wasm strings look like. Escapes, not characters. */
+  var unit = 'the quick brown fox 0123456789 ' +
+             '\u043F\u0440\u0438\u0432\u0435\u0442 \u043C\u0438\u0440 ' +
+             '\u6F22\u5B57\u30C6\u30B9\u30C8 \uD83D\uDE00 ';
+  var text = '';
+  while (text.length < 20000) { text += unit; }
+
+  var enc = new TextEncoder();
+  var dec = new TextDecoder();
+  var bytes = enc.encode(text);
+
+  var r, ref;
+
+  ref = time(function () { jsEncode(text); });
+  r = time(function () { enc.encode(text); });
+  row('encode (clean)', text.length, r.runs, r.ms,
+      ref.ms * r.runs / ref.runs);
+
+  ref = time(function () { jsDecode(bytes); });
+  r = time(function () { dec.decode(bytes); });
+  row('decode (clean)', bytes.length, r.runs, r.ms,
+      ref.ms * r.runs / ref.runs);
+
+  /* One bad byte per 100 forces the sanitising copy -- the slow half of the
+   * C path, and still the fast half next to the JS loop. */
+  var dirty = new Uint8Array(bytes.length), k2;
+  dirty.set(bytes);
+  for (k2 = 0; k2 < dirty.length; k2 += 100) { dirty[k2] = 0xFE; }
+  ref = time(function () { jsDecode(dirty); });
+  r = time(function () { dec.decode(dirty); });
+  row('decode (1% bad)', dirty.length, r.runs, r.ms,
+      ref.ms * r.runs / ref.runs);
+
+  var big = new Uint8Array(1 << 20), j;
+  for (j = 0; j < big.length; j++) { big[j] = 32 + (j % 90); }
+  ref = time(function () { jsDecode(big); });
+  r = time(function () { dec.decode(big); });
+  row('decode 1 MB ASCII', big.length, r.runs, r.ms,
+      ref.ms * r.runs / ref.runs);
+
+  /* ---- correctness --------------------------------------------------- */
+  var U8 = function (a) { return new Uint8Array(a); };
+  var FFFD = '\uFFFD';
+  var checks = [
+    ['round trip', dec.decode(enc.encode(unit)) === unit],
+    ['agrees with the JS loop', dec.decode(bytes) === jsDecode(bytes) &&
+        dec.decode(dirty) === jsDecode(dirty)],
+    ['empty', dec.decode(U8([])) === ''],
+    ['no argument', dec.decode() === ''],
+    /* One U+FFFD per ill-formed run, not one per sequence. */
+    ['stray continuation',
+     dec.decode(U8([0x41, 0x80, 0x80, 0x42])) === 'A' + FFFD + FFFD + 'B'],
+    ['overlong', dec.decode(U8([0xC0, 0x80])) === FFFD + FFFD],
+    ['surrogate', dec.decode(U8([0xED, 0xA0, 0x80])) === FFFD + FFFD + FFFD],
+    ['beyond U+10FFFF',
+     dec.decode(U8([0xF4, 0x90, 0x80, 0x80])) === FFFD + FFFD + FFFD + FFFD],
+    ['U+10FFFF itself',
+     dec.decode(U8([0xF4, 0x8F, 0xBF, 0xBF])) === '\uDBFF\uDFFF'],
+    ['truncated then text',
+     dec.decode(U8([0xE2, 0x82, 0x41])) === FFFD + 'A'],
+    ['BOM stripped', dec.decode(U8([0xEF, 0xBB, 0xBF, 0x41])) === 'A'],
+    ['ignoreBOM keeps it',
+     new TextDecoder('utf-8', { ignoreBOM: true })
+        .decode(U8([0xEF, 0xBB, 0xBF, 0x41])) === '\uFEFF' + 'A'],
+    ['ArrayBuffer accepted', dec.decode(enc.encode('ok').buffer) === 'ok'],
+    ['offset view honoured', (function () {
+      var b = new Uint8Array(6);
+      b.set(enc.encode('..ok..'));
+      return dec.decode(new Uint8Array(b.buffer, 2, 2)) === 'ok';
+    })()],
+    ['lone surrogate encodes to U+FFFD', (function () {
+      var e = enc.encode('a\uD800b');
+      return e.length === 5 && e[1] === 0xEF && e[2] === 0xBF && e[3] === 0xBD;
+    })()],
+    ['fatal throws', (function () {
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(U8([0xC3]));
+        return false;
+      } catch (e) { return true; }
+    })()],
+    ['fatal passes valid', (function () {
+      try {
+        return new TextDecoder('utf-8', { fatal: true })
+                 .decode(U8([0xE2, 0x82, 0xAC])) === '\u20AC';
+      } catch (e) { return false; }
+    })()],
+    ['encodeInto', (function () {
+      var d = new Uint8Array(4);
+      var r2 = enc.encodeInto('h\u00E9', d);
+      return r2.written === 3 && d[0] === 0x68 && d[1] === 0xC3 &&
+             d[2] === 0xA9;
+    })()]
+  ];
+
+  var bad = [], c;
+  for (c = 0; c < checks.length; c++) {
+    if (!checks[c][1]) { bad.push(checks[c][0]); }
+  }
+  var el = document.getElementById('correct');
+  el.className = bad.length ? 'bad' : 'ok';
+  el.appendChild(document.createTextNode(bad.length ?
+    'WRONG: ' + bad.join(', ') :
+    'correctness: all ' + checks.length + ' checks pass'));
+
+  document.getElementById('out').firstChild.nodeValue =
+    'native decoder: ' +
+    (typeof window.__nsUtf8Decode === 'function' ? 'yes' : 'NO (JS loop)') +
+    ' | native encoder: ' +
+    (typeof window.__nsUtf8Encode === 'function' ? 'yes' : 'NO (JS loop)');
+
+  /* Did the parser read THIS file as UTF-8? Nothing above depends on it any
+   * more, but a "no" here means <meta charset> is not being honoured, which
+   * is worth knowing on its own. */
+  /* The one place a raw character is deliberate: comparing the escape
+   * against the literal IS the test. If the parser read this file as
+   * anything but UTF-8, the right-hand sides are mojibake and this is
+   * false -- which is what it is here to report. Everything else above
+   * is escaped, so a wrong answer here does not invalidate it. */
+  var docUtf8 = ('\u20AC' === '€') && ('\u00E9' === 'é');
+  var d = document.getElementById('doc');
+  d.className = docUtf8 ? 'ok' : 'bad';
+  d.appendChild(document.createTextNode('document charset: ' +
+    (document.characterSet || document.charset || '(unreported)') +
+    (docUtf8 ? ' -- source read as UTF-8' :
+               ' -- SOURCE NOT READ AS UTF-8 (checks above are escaped, so ' +
+               'they still hold; the parser is what is wrong)')));
+})();
+</script>
+</body></html>

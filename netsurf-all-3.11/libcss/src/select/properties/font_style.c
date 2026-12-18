@@ -13,13 +13,28 @@
 
 #include "select/properties/properties.h"
 #include "select/properties/helpers.h"
+#include "select/properties/misc.h"
+
+/* An <angle> in degrees, whatever unit it came in. */
+static css_fixed angle_degrees(css_fixed value, css_unit unit)
+{
+	switch (unit) {
+	case CSS_UNIT_GRAD:
+		return FMUL(value, FLTTOFIX(0.9));
+	case CSS_UNIT_RAD:
+		return FMUL(value, FLTTOFIX(57.2957795));
+	case CSS_UNIT_TURN:
+		return FMUL(value, INTTOFIX(360));
+	default:
+		return value;
+	}
+}
 
 css_error css__cascade_font_style(uint32_t opv, css_style *style,
 		css_select_state *state)
 {
 	uint16_t value = CSS_FONT_STYLE_INHERIT;
-
-	UNUSED(style);
+	css_fixed angle = 0;
 
 	if (hasFlagValue(opv) == false) {
 		switch (getValue(opv)) {
@@ -32,12 +47,32 @@ css_error css__cascade_font_style(uint32_t opv, css_style *style,
 		case FONT_STYLE_OBLIQUE:
 			value = CSS_FONT_STYLE_OBLIQUE;
 			break;
+		case FONT_STYLE_OBLIQUE_ANGLE:
+		{
+			uint32_t unit;
+
+			value = CSS_FONT_STYLE_OBLIQUE;
+			angle = *((css_fixed *) style->bytecode);
+			advance_bytecode(style, sizeof(angle));
+			unit = *((uint32_t *) style->bytecode);
+			advance_bytecode(style, sizeof(unit));
+			angle = angle_degrees(angle, css__to_css_unit(unit));
+			/* the slant range is -90deg..90deg */
+			if (angle < INTTOFIX(-90)) angle = INTTOFIX(-90);
+			if (angle > INTTOFIX(90)) angle = INTTOFIX(90);
+			break;
+		}
 		}
 	}
 
 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
 			getFlagValue(opv))) {
-		return set_font_style(state->computed, value);
+		css_error error = set_font_style(state->computed, value);
+
+		if (error == CSS_OK)
+			error = css__set_font_style_angle(state->computed,
+					angle);
+		return error;
 	}
 
 	return CSS_OK;
@@ -58,11 +93,17 @@ css_error css__copy_font_style(
 		const css_computed_style *from,
 		css_computed_style *to)
 {
+	css_error error;
+
 	if (from == to) {
 		return CSS_OK;
 	}
 
-	return set_font_style(to, get_font_style(from));
+	error = set_font_style(to, get_font_style(from));
+	if (error == CSS_OK)
+		error = css__set_font_style_angle(to,
+				css_computed_font_style_angle(from));
+	return error;
 }
 
 css_error css__compose_font_style(const css_computed_style *parent,

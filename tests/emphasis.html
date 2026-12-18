@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>text-emphasis / underline position: script did not run</title>
+<style>
+body { font: 16px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; font-size: 14px; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+p { margin: 12px 0; }
+#e1 { text-emphasis: filled circle; }
+#e2 { text-emphasis: open dot rgb(200, 0, 0); }
+#e3 { text-emphasis-style: triangle; text-emphasis-position: under right; }
+#e4 { text-emphasis-style: "*"; text-emphasis-color: rgb(0, 0, 200); }
+#e5 { text-emphasis: sesame; }
+#u1 { text-decoration: underline; }
+#u2 { text-decoration: underline; text-underline-position: under; }
+#u3 { text-decoration: underline; text-underline-position: under; text-decoration-thickness: 3px; text-decoration-color: rgb(200, 0, 0); }
+#plain { }
+#marked { text-emphasis: dot; }
+</style>
+</head>
+<body>
+
+<h1>CSS Text Decoration 3: text-emphasis marks, text-underline-position</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<p>What the eye should see:</p>
+<p id="e1">filled circle marks above each letter of this line (black dots, none over the spaces)</p>
+<p id="e2">open red dots above these words, small and centred on each glyph</p>
+<p id="e3">solid triangles BELOW this line, under the descenders of jumpy gypsy</p>
+<p id="e4">a blue asterisk above every character of this sentence</p>
+<p id="e5">sesame marks above 强调 this mixed line</p>
+<p id="u1">plain underline just under the baseline, skipping the descenders of jumpy gypsy</p>
+<p id="u2">underline-position under: the line runs BELOW the descenders of jumpy gypsy, unbroken</p>
+<p id="u3">the same, 3px thick and red: jumpy gypsy</p>
+<p id="plain">a line with no marks, for the height comparison</p>
+<p id="marked">the same line with dot marks: it is taller by half an em</p>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+function h(id) { return document.getElementById(id).getBoundingClientRect().height; }
+
+window.onload = function () {
+	check("e1 computed style", cs("e1").textEmphasisStyle, "circle");
+	check("e2 computed style", cs("e2").textEmphasisStyle, "open dot");
+	check("e2 computed color", cs("e2").textEmphasisColor, "rgb(200, 0, 0)");
+	check("e3 computed position", cs("e3").textEmphasisPosition, "under");
+	check("e4 computed string", cs("e4").textEmphasisStyle, '"*"');
+	check("u2 computed underline position", cs("u2").textUnderlinePosition, "under");
+	/* marks take room: as ruby does, the line grows by the mark's font
+	 * size, half an em (8px at 16px) */
+	check("marks make the line taller", h("marked") > h("plain"), true);
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total +
+		" (the paragraphs below are the visual check)";
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "text-emphasis / underline position: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

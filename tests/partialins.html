@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>partialins</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}#sink{display:none}</style>
+<pre id="out">running...</pre>
+<div id="sink"></div>
+
+<!-- reddit's <faceplate-partial> inserts the next feed page like this:
+       const frag = pick(template.innerHTML = html)        // Qi()
+       const text = new XMLSerializer().serializeToString(frag)
+                       .replace(/xmlns="[^"]*html[^"]*"/g, '')
+       target.insertAdjacentHTML('beforeend', text)        // Zi()
+     The 380-400 KB response arrives whole (XHRDONE says so) and not one post
+     appears, so one of those three steps drops it on the floor. This runs the
+     same three over markup of the same size and shape. -->
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('PI ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+
+/* One feed post, roughly reddit's shape: custom elements, a shadow-root
+ * template, an inline script and a data: URL, repeated until it is the size
+ * of a real page-2 response. */
+function post(i) {
+  return '<article class="w-full m-0"><shreddit-post class="block relative"' +
+    ' id="t3_' + i + '" score="' + (1000 + i) + '" permalink="/r/x/' + i + '/">' +
+    '<faceplate-tracker source="feed" action="view" noun="post">' +
+    '<div class="flex"><span class="cp">r/sub' + i + '</span>' +
+    '<faceplate-timeago ts="2026-09-10T00:00:00Z"><time>2 hr. ago</time>' +
+    '</faceplate-timeago></div></faceplate-tracker>' +
+    '<h2 class="text-16">Post number ' + i + ' about something</h2>' +
+    '<div class="md"><p>Body text for post ' + i + ', long enough to matter. ' +
+    'The quick brown fox jumps over the lazy dog, twice.</p></div>' +
+    '<shreddit-async-loader bundlename="post_media"><div class="icon">' +
+    '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" ' +
+    'alt=""></div></shreddit-async-loader>' +
+    '<rpl-action-bar><template shadowrootmode="open"><div class="bar">' +
+    '<slot></slot></div></template>' +
+    '<faceplate-number number="' + (1000 + i) + '" pretty>1K</faceplate-number>' +
+    '</rpl-action-bar>' +
+    '<script type="application/json">{"id":' + i + '}<\/script>' +
+    '</shreddit-post></article>';
+}
+
+var html = '<faceplate-loader name="PopularFeed_x" src="concat:aaa,bbb"></faceplate-loader>';
+var i = 0;
+while (html.length < 390000) { html += post(i++); }
+say('built ' + html.length + ' bytes of partial markup, ' + i + ' posts');
+
+/* 1. template.innerHTML -> content.children (Qi) */
+var t0 = Date.now();
+var tpl = document.createElement('template');
+try { tpl.innerHTML = html; } catch (e) { say('FAIL template.innerHTML threw ' + e); }
+var kids = tpl.content ? tpl.content.children.length : -1;
+say('step 1 template.innerHTML: content.children = ' + kids +
+    '  (' + (Date.now() - t0) + ' ms)');
+chk('step 1 parsed every top-level node', kids, i + 1);
+
+/* 2. move them into a fragment and serialise it (Xi/Zi) */
+var frag = document.createDocumentFragment();
+var arr = Array.prototype.slice.call(tpl.content.children);
+for (var k = 0; k < arr.length; k++) { frag.appendChild(arr[k]); }
+say('step 2 fragment childNodes = ' + frag.childNodes.length);
+
+t0 = Date.now();
+var ser = '';
+try {
+  ser = new XMLSerializer().serializeToString(frag);
+} catch (e) { say('FAIL serializeToString threw ' + e); }
+say('step 2 serializeToString -> ' + ser.length + ' bytes  (' +
+    (Date.now() - t0) + ' ms)');
+chk('step 2 serialiser kept the markup', ser.length > 300000, 'true');
+
+t0 = Date.now();
+var cleaned = ser.replace(/xmlns="[^"]*html[^"]*"/g, '');
+say('step 2b xmlns strip -> ' + cleaned.length + ' bytes  (' +
+    (Date.now() - t0) + ' ms)');
+
+/* 3. insertAdjacentHTML into the target (Zi, Append mode) */
+var sink = document.getElementById('sink');
+t0 = Date.now();
+try {
+  sink.insertAdjacentHTML('beforeend', cleaned);
+} catch (e) { say('FAIL insertAdjacentHTML threw ' + e); }
+say('step 3 insertAdjacentHTML -> ' + sink.children.length + ' children  (' +
+    (Date.now() - t0) + ' ms)');
+chk('step 3 inserted every top-level node', sink.children.length, i + 1);
+chk('step 3 posts are really there',
+    sink.querySelectorAll('shreddit-post').length, i);
+
+say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+document.getElementById('out').textContent = lines.join('\n');
+</script>

@@ -17,6 +17,10 @@ struct dom_abstract_view;
 
 typedef struct dom_mouse_event dom_mouse_event;
 
+dom_exception _dom_mouse_event_create(dom_mouse_event **evt);
+#define dom_mouse_event_create(n) \
+		_dom_mouse_event_create((dom_mouse_event **) (n))
+
 dom_exception _dom_mouse_event_get_screen_x(dom_mouse_event *evt,
 		int32_t *x);
 #define dom_mouse_event_get_screen_x(e, x) _dom_mouse_event_get_screen_x(\
@@ -61,6 +65,48 @@ dom_exception _dom_mouse_event_get_button(dom_mouse_event *evt,
 		unsigned short *button);
 #define dom_mouse_event_get_button(e, b) _dom_mouse_event_get_button(\
 		(dom_mouse_event *) (e), (unsigned short *) (b))
+
+struct dom_event;
+
+/* Whether this event really is a dom_mouse_event.
+ *
+ * A binding decides which JS wrapper an event gets, and the type string is no
+ * basis for that: dispatchEvent(new Event('click')) hands over a plain
+ * dom_event, and reading the mouse fields off it walks past the allocation.
+ */
+bool _dom_event_is_mouse_event(struct dom_event *evt);
+#define dom_event_is_mouse_event(e) \
+		_dom_event_is_mouse_event((struct dom_event *) (e))
+
+/* MouseEvent.buttons is not part of the DOM 3 Events set this module was
+ * written against, but it is the only way a script can tell whether a button
+ * is still held during a mousemove, which is what drag-like UI is built on.
+ * It is not a parameter of initMouseEvent(), hence the separate setter. */
+dom_exception _dom_mouse_event_get_buttons(dom_mouse_event *evt,
+		unsigned short *buttons);
+#define dom_mouse_event_get_buttons(e, b) _dom_mouse_event_get_buttons(\
+		(dom_mouse_event *) (e), (unsigned short *) (b))
+
+dom_exception _dom_mouse_event_set_buttons(dom_mouse_event *evt,
+		unsigned short buttons);
+#define dom_mouse_event_set_buttons(e, b) _dom_mouse_event_set_buttons(\
+		(dom_mouse_event *) (e), (unsigned short) (b))
+
+/* UI Events "wheel" payload, carried on MouseEvent because WheelEvent derives
+ * from it.  The dom_mouse_wheel_event class in this library is the withdrawn
+ * DOM 3 event -- a single wheelDelta with no axis and no unit -- and cannot
+ * answer deltaX/deltaY, which is what every scroll handler reads. */
+dom_exception _dom_mouse_event_get_deltas(dom_mouse_event *evt,
+		double *x, double *y, double *z, uint32_t *mode);
+#define dom_mouse_event_get_deltas(e, x, y, z, m) _dom_mouse_event_get_deltas(\
+		(dom_mouse_event *) (e), (double *) (x), (double *) (y), \
+		(double *) (z), (uint32_t *) (m))
+
+dom_exception _dom_mouse_event_set_deltas(dom_mouse_event *evt,
+		double x, double y, double z, uint32_t mode);
+#define dom_mouse_event_set_deltas(e, x, y, z, m) _dom_mouse_event_set_deltas(\
+		(dom_mouse_event *) (e), (double) (x), (double) (y), \
+		(double) (z), (uint32_t) (m))
 
 dom_exception _dom_mouse_event_get_related_target(dom_mouse_event *evt,
 		dom_event_target **et);

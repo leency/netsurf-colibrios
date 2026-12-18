@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>FormData: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.note { color: #777; }
+#wire { border: 1px solid #ccc; padding: 4px; margin: 4px 0; }
+#echo { white-space: pre-wrap; font: 12px monospace; }
+form.fixture { display: none; }
+</style>
+</head>
+<body>
+
+<h1>FormData</h1>
+
+<!-- Everything the polyfill provides, checked in one page in the style of
+     mutobs.html: opening a fixture on ColibriOS costs a trip through the Run
+     dialog, and results are written into the page because the port's log only
+     ships WARNING and above. If the title still reads "script did not run",
+     no script executed at all, which is a different failure from a broken
+     FormData.
+
+     The entry-list checks are synchronous. The serialisation is not
+     observable from script -- the wrapper hands the encoded body straight to
+     the native send() -- so the wire half is a real POST to the dumper on the
+     QEMU host, run only when the button is pressed. -->
+
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<form class="fixture" id="fixture" action="/post" method="post">
+  <input type="text" name="subject" value="hello">
+  <input type="text" name="tag" value="one">
+  <input type="text" name="tag" value="two">
+  <input type="text" name="skipme" value="nope" disabled>
+  <input type="text" value="unnamed">
+  <input type="checkbox" name="on" value="yes" checked>
+  <input type="checkbox" name="off" value="no">
+  <input type="radio" name="pick" value="a">
+  <input type="radio" name="pick" value="b" checked>
+  <input type="file" name="upload">
+  <textarea name="body">line</textarea>
+  <select name="one"><option value="x" selected>x<option value="y">y</select>
+  <select name="many" multiple>
+    <option value="p" selected>p<option value="q">q<option value="r" selected>r
+  </select>
+  <button name="btn" value="clicked">go</button>
+  <input type="submit" name="send" value="Send">
+  <input type="reset" name="rst" value="Reset">
+</form>
+
+<script>
+/* ---- harness --------------------------------------------------------- */
+var total = 0, failed = 0;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) { e.className = cls; }
+	if (text !== undefined) { e.textContent = text; }
+	return e;
+}
+
+function head(title) {
+	document.getElementById("report").appendChild(el("h2", null, title));
+}
+
+function row(cls, text) {
+	document.getElementById("report").appendChild(el("div", "row " + cls, text));
+}
+
+function ok(name, cond, detail) {
+	total++;
+	if (cond) {
+		row("pass", "PASS  " + name);
+	} else {
+		failed++;
+		row("fail", "FAIL  " + name +
+		    (detail === undefined ? "" : "  (" + detail + ")"));
+	}
+}
+
+function eq(name, got, want) {
+	ok(name, got === want, "got " + String(got) + ", want " + String(want));
+}
+
+function note(text) {
+	row("note", "      " + text);
+}
+
+function verdict() {
+	var v = document.getElementById("verdict");
+	v.textContent = failed === 0 ?
+		("ALL " + total + " CHECKS PASSED") :
+		(failed + " of " + total + " CHECKS FAILED");
+	v.className = failed === 0 ? "pass" : "fail";
+	document.title = "FormData: " +
+		(failed === 0 ? "pass" : failed + " failed");
+}
+
+/* Collect an entry list as "name=value name=value", which is the only thing
+ * worth comparing: order and duplicates are both observable. */
+function dump(fd) {
+	var out = [];
+	fd.forEach(function (value, name) {
+		if (value !== null && typeof value === "object") {
+			out.push(name + "=<file:" + value.name + ">");
+		} else {
+			out.push(name + "=" + value);
+		}
+	});
+	return out.join(" ");
+}
+
+/* ---- the interface exists -------------------------------------------- */
+head("constructor");
+
+ok("FormData is a function", typeof FormData === "function",
+   "typeof is " + typeof FormData);
+
+/* nsgenbind publishes unimplemented interfaces as constructors that throw
+ * "Bad constructor", so existing is not the same as working. */
+var constructs = false;
+try {
+	new FormData();
+	constructs = true;
+} catch (e) {
+	note("new FormData() threw: " + e);
+}
+ok("new FormData() works", constructs);
+
+if (!constructs) {
+	verdict();
+} else {
+
+/* ---- entry list ------------------------------------------------------ */
+head("append / get / getAll / has");
+
+var fd = new FormData();
+fd.append("a", "1");
+fd.append("a", "2");
+fd.append("b", "x");
+
+eq("get returns the first value", fd.get("a"), "1");
+eq("getAll returns every value", fd.getAll("a").join(","), "1,2");
+eq("getAll on a missing name is empty", fd.getAll("zz").length, 0);
+eq("get on a missing name is null", fd.get("zz"), null);
+eq("has finds a name", fd.has("b"), true);
+eq("has rejects a missing name", fd.has("zz"), false);
+eq("append coerces to string", (fd.append("n", 7), fd.get("n")), "7");
+eq("order and duplicates are kept", dump(fd), "a=1 a=2 b=x n=7");
+
+head("set / delete");
+
+var fd2 = new FormData();
+fd2.append("a", "1");
+fd2.append("b", "x");
+fd2.append("a", "2");
+fd2.set("a", "9");
+eq("set replaces in place and drops the rest", dump(fd2), "a=9 b=x");
+fd2.set("c", "3");
+eq("set appends a new name", dump(fd2), "a=9 b=x c=3");
+fd2["delete"]("b");
+eq("delete removes every match", dump(fd2), "a=9 c=3");
+fd2["delete"]("zz");
+eq("delete of a missing name is a no-op", dump(fd2), "a=9 c=3");
+
+head("iteration");
+
+var fd3 = new FormData();
+fd3.append("k1", "v1");
+fd3.append("k2", "v2");
+
+function drain(iter) {
+	var out = [], step;
+	while (!(step = iter.next()).done) {
+		out.push(step.value);
+	}
+	return out;
+}
+
+eq("keys()", drain(fd3.keys()).join(","), "k1,k2");
+eq("values()", drain(fd3.values()).join(","), "v1,v2");
+eq("entries()", drain(fd3.entries()).map(function (e) {
+	return e[0] + ":" + e[1];
+}).join(","), "k1:v1,k2:v2");
+
+if (typeof Symbol === "function" && Symbol.iterator) {
+	var spread = [];
+	/* for-of over the object itself, which is what bundles compile to. */
+	var it = fd3[Symbol.iterator]();
+	var s;
+	while (!(s = it.next()).done) { spread.push(s.value[0]); }
+	eq("Symbol.iterator yields entries", spread.join(","), "k1,k2");
+} else {
+	note("no Symbol.iterator in this build; skipped");
+}
+
+var seen = [];
+fd3.forEach(function (value, name, self) {
+	seen.push(name + "=" + value + (self === fd3 ? "" : "!self"));
+});
+eq("forEach passes (value, name, self)", seen.join(" "), "k1=v1 k2=v2");
+
+/* ---- construction from a form ---------------------------------------- */
+head("new FormData(form)");
+
+var ffd = new FormData(document.getElementById("fixture"));
+
+eq("text field", ffd.get("subject"), "hello");
+eq("duplicate names both survive", ffd.getAll("tag").join(","), "one,two");
+eq("disabled field is skipped", ffd.has("skipme"), false);
+eq("unnamed field is skipped", dump(ffd).indexOf("unnamed") < 0, true);
+eq("checked checkbox is included", ffd.get("on"), "yes");
+eq("unchecked checkbox is skipped", ffd.has("off"), false);
+eq("only the checked radio is included", ffd.getAll("pick").join(","), "b");
+eq("textarea", ffd.get("body"), "line");
+eq("single select sends the selection", ffd.get("one"), "x");
+eq("multiple select sends every selection",
+   ffd.getAll("many").join(","), "p,r");
+eq("submit button is skipped", ffd.has("send"), false);
+eq("reset button is skipped", ffd.has("rst"), false);
+eq("plain button is skipped", ffd.has("btn"), false);
+
+/* An empty file input still contributes a part, with the filename it has --
+ * which for an untouched input is the empty string. There is no Blob or
+ * HTMLInputElement.files in this port, so the bytes never go. */
+var upload = ffd.get("upload");
+ok("file field is present as a file entry",
+   upload !== null && typeof upload === "object" && upload.file === true,
+   "got " + String(upload));
+
+eq("new FormData(null) is empty", dump(new FormData(null)), "");
+eq("new FormData(undefined) is empty", dump(new FormData()), "");
+eq("a non-form argument is ignored, not an error",
+   dump(new FormData({ nope: 1 })), "");
+
+/* ---- append with a filename ------------------------------------------ */
+head("append(name, value, filename)");
+
+var ffd2 = new FormData();
+ffd2.append("f", "contents", "note.txt");
+var fentry = ffd2.get("f");
+ok("a filename makes it a file entry",
+   fentry !== null && typeof fentry === "object" && fentry.file === true);
+if (fentry && typeof fentry === "object") {
+	eq("filename is kept", fentry.name, "note.txt");
+	eq("contents are kept", fentry.data, "contents");
+}
+
+/* ---- send() accepts it ----------------------------------------------- */
+head("XMLHttpRequest.send(FormData)");
+
+/* The encoded body is not readable from script -- the wrapper hands it
+ * straight to the native send() -- so this only proves that send() takes a
+ * FormData without throwing and that the request leaves. The wire check
+ * below is what shows the encoding. */
+var sent = false, senderr = null;
+try {
+	var xhr = new XMLHttpRequest();
+	xhr.open("POST", "xhrdata.json");
+	xhr.setRequestHeader("X-Test", "1");
+	xhr.send(new FormData(document.getElementById("fixture")));
+	sent = true;
+	xhr.abort();
+} catch (e) {
+	senderr = e;
+}
+ok("send(FormData) does not throw", sent, String(senderr));
+
+var sent2 = false, senderr2 = null;
+try {
+	var xhr2 = new XMLHttpRequest();
+	xhr2.open("POST", "xhrdata.json");
+	xhr2.setRequestHeader("Content-Type",
+			      "application/x-www-form-urlencoded");
+	xhr2.send(new FormData(document.getElementById("fixture")));
+	sent2 = true;
+	xhr2.abort();
+} catch (e) {
+	senderr2 = e;
+}
+ok("send(FormData) with an author urlencoded Content-Type does not throw",
+   sent2, String(senderr2));
+
+if (typeof URLSearchParams === "function") {
+	var sent3 = false, senderr3 = null;
+	try {
+		var xhr3 = new XMLHttpRequest();
+		xhr3.open("POST", "xhrdata.json");
+		xhr3.send(new URLSearchParams({ q: "a b" }));
+		sent3 = true;
+		xhr3.abort();
+	} catch (e) {
+		senderr3 = e;
+	}
+	ok("send(URLSearchParams) does not throw", sent3, String(senderr3));
+}
+
+var sent4 = false, senderr4 = null;
+try {
+	var xhr4 = new XMLHttpRequest();
+	xhr4.open("GET", "xhrdata.json");
+	xhr4.setRequestHeader("X-Test", "1");
+	xhr4.send();
+	sent4 = true;
+	xhr4.abort();
+} catch (e) {
+	senderr4 = e;
+}
+ok("a plain send() still works through the wrapper", sent4, String(senderr4));
+
+verdict();
+}
+</script>
+
+<hr>
+
+<h2>wire check</h2>
+
+<div id="wire">
+<p>POSTs a FormData with <code>XMLHttpRequest</code> to the dumper running on
+the QEMU host, which prints the request it received. This is the only way to
+see the generated <code>multipart/form-data</code> body and its boundary: the
+encoding happens between the wrapper and the native <code>send()</code>, where
+no script can look.</p>
+<p>endpoint:
+<input type="text" id="url" size="34" value="http://10.0.2.2:8080/up">
+<button id="go">POST FormData</button>
+<button id="gofetch">fetch(FormData)</button></p>
+<div id="echo"></div>
+</div>
+
+<script>
+function echo(text) {
+	document.getElementById("echo").textContent = text;
+}
+
+document.getElementById("go").addEventListener("click", function () {
+	var fd = new FormData(document.getElementById("fixture"));
+	var xhr = new XMLHttpRequest();
+
+	fd.append("extra", "appended after the form");
+	fd.append("file", "file body bytes", "wire.txt");
+
+	echo("posting...");
+	xhr.open("POST", document.getElementById("url").value);
+	xhr.onload = function () {
+		echo("HTTP " + xhr.status + "\n\n" + xhr.responseText);
+	};
+	xhr.onerror = function () { echo("network error"); };
+	xhr.send(fd);
+});
+
+document.getElementById("gofetch").addEventListener("click", function () {
+	var fd = new FormData(document.getElementById("fixture"));
+
+	fd.append("via", "fetch");
+	echo("fetching...");
+	fetch(document.getElementById("url").value,
+	      { method: "POST", body: fd })
+		.then(function (r) {
+			return r.text().then(function (t) {
+				echo("HTTP " + r.status + "\n\n" + t);
+			});
+		})
+		.catch(function (e) { echo("fetch failed: " + e); });
+});
+</script>
+
+</body>
+</html>

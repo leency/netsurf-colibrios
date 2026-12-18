@@ -13,6 +13,7 @@ extern "C"
 {
 #endif
 
+#include <libcss/errors.h>
 #include <libcss/types.h>
 
 /**
@@ -147,6 +148,41 @@ css_fixed css_unit_len2device_px(
 		const css_unit_ctx *ctx,
 		const css_fixed length,
 		const css_unit unit);
+
+/**
+ * Split a CSS_UNIT_CALC value into its two parts.
+ *
+ * A length property whose unit is CSS_UNIT_CALC is a length plus a
+ * percentage -- `calc(100% - 20px)` -- which is the one value libcss cannot
+ * finish computing on its own, because the percentage resolves against a
+ * containing block only layout knows. Everything else about it is already
+ * done:  px is absolute, in CSS pixels. The used value is
+ *
+ *     css_unit_len2device_px(style, ctx, px, CSS_UNIT_PX) + pct% of the basis
+ *
+ * \param[in]  value  The value stored alongside CSS_UNIT_CALC
+ * \param[out] px     Receives the absolute part, in CSS pixels
+ * \param[out] pct    Receives the percentage part
+ * 
+eturn CSS_OK on success, CSS_INVALID if  value names no expression
+ */
+css_error css_unit_calc_parts(css_fixed value, css_fixed *px, css_fixed *pct);
+
+/**
+ * Resolve a CSS_UNIT_CALC value against a known percentage basis.
+ *
+ * Works for every shape a length property can carry under CSS_UNIT_CALC: a
+ * length plus a percentage, and a comparison -- min(), max(), clamp() --
+ * whose outcome depends on what the percentage is worth. Everything else
+ * about the value is already computed, so this is a few multiplies.
+ *
+ * \param[in]  value   The value stored alongside CSS_UNIT_CALC
+ * \param[in]  basis   What a percentage is of, in CSS pixels
+ * \param[out] result  Receives the used value, in CSS pixels
+ * eturn CSS_OK on success, CSS_INVALID if  value names no expression
+ */
+css_error css_unit_calc_resolve(css_fixed value, css_fixed basis,
+		css_fixed *result);
 
 #ifdef __cplusplus
 }

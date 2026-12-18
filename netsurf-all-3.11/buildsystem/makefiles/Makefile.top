@@ -412,7 +412,15 @@ $(OUTPUT): $(BUILDDIR)/stamp $(OBJECTS)
 ifeq ($(COMPONENT_TYPE),lib-static)
 	$(VQ)$(ECHO) $(ECHOFLAGS) "      AR: $@"
 	$(Q)$(RM) $(RMFLAGS) $@
-	$(Q)$(AR) $(ARFLAGS) $@ $(OBJECTS)
+# The object list is passed in a response file rather than on the command
+# line. libcss crossed the Windows 32k command-line limit at 488 objects and
+# the archive step died with "kos32-ar: Argument list too long" -- after every
+# object had compiled, so the failure looks like a link problem and not like
+# one more source file having been added. binutils ar reads @file everywhere,
+# so this costs nothing on hosts with a roomier limit.
+	$(Q)$(ECHO) $(ECHOFLAGS) $(ARFLAGS) $@ $(OBJECTS) > $@.rsp
+	$(Q)$(AR) @$@.rsp
+	$(Q)$(RM) $(RMFLAGS) $@.rsp
 else
 	$(VQ)$(ECHO) $(ECHOFLAGS) "    LINK: $@"
   ifeq ($(CXX_IN_BUILD),yes)

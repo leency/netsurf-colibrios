@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>CSSOM insertRule: one sheet object per &lt;style&gt;</title>
+<!--
+  The regression this pins down (2026-08-27, nike.com):
+
+  styleEl.sheet used to mint a FRESH CSSStyleSheet object on every read, and
+  that object carried the pending-rule model insertRule() edits plus the
+  scheduled flush that folds the model back into the element's text. Every
+  CSS-in-JS runtime in speedy mode looks the sheet up per rule --
+  emotion's insert() is literally
+
+      const sheet = sheetForTag(tag)
+      sheet.insertRule(rule, sheet.cssRules.length)
+
+  -- so rule 2 built its model from text rule 1 had not flushed yet, the
+  flushes overwrote one another, and the finaliser cancelled whichever had
+  not fired before the object was collected. Net result on nike.com: eleven
+  <style> elements, one per micro-frontend, ALL EMPTY. The cookie modal came
+  out with no styles, laid out in flow at the top of a <body> its own
+  scroll-lock had pinned at top:-2657px -- off screen, undismissable, and
+  with body out of flow the document was 637px tall and would not scroll.
+
+  So the assertions below are deliberately not just "cssRules.length is
+  right": each inserted rule has to reach libcss and change a box, because
+  that is the part that was broken. Open it in Chrome first -- everything
+  should be green there.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+h2 {
+	font-size: 1.05em; margin: 28px 0 8px; padding-bottom: 4px;
+	border-bottom: 2px solid #8884;
+}
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 26em; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+
+/* The probes the inserted rules have to reach. Each is a block, so
+ * offsetWidth is its border box and does not need an inline context; the
+ * baseline width here is what a probe reports when its rule went missing.
+ *
+ * A BARE class selector, deliberately: anything with an id in it -- even
+ * `#probes .probe` -- outranks the `#pN` rules the test inserts, so every
+ * probe would keep the baseline and the check would fail in Chrome too. */
+#probes { position: absolute; left: -9999px; top: 0; width: 600px; }
+.probe { width: 7px; height: 3px; }
+</style>
+
+<h1>CSSOM insertRule</h1>
+<p class=lede>Rules pushed in one at a time through <code>styleEl.sheet</code>,
+the way a CSS-in-JS runtime in speedy mode does it — and then checked for
+having actually reached the boxes.</p>
+
+<div id=summary>running…</div>
+
+<table id=results>
+<thead><tr><th class=n>check<th>expected<th>got<th class=st>
+<tbody></tbody>
+</table>
+
+<div id=probes></div>
+
+<script>
+(function () {
+	'use strict';
+
+	var tbody = document.querySelector('#results tbody');
+	var pass = 0, fail = 0;
+
+	function show(v) {
+		if (typeof v === 'string') return JSON.stringify(v);
+		if (v === undefined) return 'undefined';
+		if (v === null) return 'null';
+		if (typeof v === 'object') {
+			try { return Object.prototype.toString.call(v); }
+			catch (e) { return '[object?]'; }
+		}
+		return String(v);
+	}
+
+	/* fn returns [gotValue, okBoolean] or throws. */
+	function check(name, want, fn) {
+		var got, ok, cls;
+		try {
+			var r = fn();
+			got = r[0];
+			ok = r[1];
+		} catch (e) {
+			got = 'threw: ' + e;
+			ok = false;
+		}
+		if (ok) { pass++; cls = 'ok'; }
+		else { fail++; cls = 'bad'; }
+
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td class=n></td><td class=v></td>' +
+			'<td class="v ' + cls + '"></td>' +
+			'<td class="st ' + cls + '"></td>';
+		tr.cells[0].textContent = name;
+		tr.cells[1].textContent = want;
+		tr.cells[2].textContent = show(got);
+		tr.cells[3].textContent = ok ? 'pass' : 'FAIL';
+		tbody.appendChild(tr);
+	}
+
+	function group(title) {
+		var tr = document.createElement('tr');
+		tr.innerHTML = '<td colspan=4 style="padding-top:10px;' +
+			'font-weight:600;border-bottom:none"></td>';
+		tr.cells[0].textContent = title;
+		tbody.appendChild(tr);
+	}
+
+	var probes = document.getElementById('probes');
+
+	function styleEl() {
+		var s = document.createElement('style');
+		document.head.appendChild(s);
+		return s;
+	}
+
+	/* Exactly emotion's sheetForTag(): consult the element every time,
+	 * never cache. This is the call the fix is about. */
+	function sheetFor(tag) {
+		if (tag.sheet) return tag.sheet;
+		for (var i = 0; i < document.styleSheets.length; i++) {
+			if (document.styleSheets[i].ownerNode === tag)
+				return document.styleSheets[i];
+		}
+		return null;
+	}
+
+	function insertSpeedy(tag, rule) {
+		var sheet = sheetFor(tag);
+		sheet.insertRule(rule, sheet.cssRules.length);
+	}
+
+	/* ---------------- identity ------------------------------------ */
+	group('identity — one object per element');
+
+	var idEl = styleEl();
+	idEl.appendChild(document.createTextNode('.idtest { color: red }'));
+
+	check('styleEl.sheet is the same object each read', 'true', function () {
+		var a = idEl.sheet, b = idEl.sheet;
+		return [a === b, a === b];
+	});
+
+	check('styleEl.sheet.ownerNode is the element', 'true', function () {
+		var o = idEl.sheet.ownerNode;
+		return [o === idEl, o === idEl];
+	});
+
+	check('document.styleSheets entry is that same object', 'true',
+	      function () {
+		var viaDoc = null;
+		for (var i = 0; i < document.styleSheets.length; i++) {
+			if (document.styleSheets[i].ownerNode === idEl)
+				viaDoc = document.styleSheets[i];
+		}
+		return [viaDoc === idEl.sheet,
+			viaDoc !== null && viaDoc === idEl.sheet];
+	});
+
+	check('rule.parentStyleSheet is that same object', 'true', function () {
+		var r = idEl.sheet.cssRules[0];
+		if (!r) return ['no rule 0', false];
+		return [r.parentStyleSheet === idEl.sheet,
+			r.parentStyleSheet === idEl.sheet];
+	});
+
+	check('two elements do not share a sheet', 'true', function () {
+		var other = styleEl();
+		var differ = other.sheet !== idEl.sheet;
+		other.parentNode.removeChild(other);
+		return [differ, differ];
+	});
+
+	/* ---------------- the speedy burst ----------------------------- */
+	group('the speedy burst — N rules, one sheet lookup each');
+
+	var N = 40;
+	var burstEl = styleEl();
+	var i;
+
+	for (i = 0; i < N; i++) {
+		var d = document.createElement('div');
+		d.id = 'p' + i;
+		d.className = 'probe';
+		probes.appendChild(d);
+	}
+
+	var burstThrew = null;
+	for (i = 0; i < N; i++) {
+		try {
+			insertSpeedy(burstEl,
+				'#p' + i + ' { width: ' + (100 + i) + 'px }');
+		} catch (e) {
+			if (burstThrew === null)
+				burstThrew = 'rule ' + i + ': ' + e;
+		}
+	}
+
+	check('no insert threw', 'null', function () {
+		return [burstThrew, burstThrew === null];
+	});
+
+	check('cssRules.length after ' + N + ' inserts', String(N), function () {
+		var n = burstEl.sheet.cssRules.length;
+		return [n, n === N];
+	});
+
+	check('the FIRST rule is still there', '#p0 { width: 100px }',
+	      function () {
+		var r = burstEl.sheet.cssRules[0];
+		var t = r && r.cssText;
+		return [t, !!t && t.indexOf('#p0') === 0];
+	});
+
+	check('the LAST rule is there', '#p' + (N - 1), function () {
+		var r = burstEl.sheet.cssRules[N - 1];
+		var t = r && r.cssText;
+		return [t, !!t && t.indexOf('#p' + (N - 1)) === 0];
+	});
+
+	check('cssRules.item(n) agrees with cssRules[n]', 'true', function () {
+		var l = burstEl.sheet.cssRules;
+		var a = l.item(3), b = l[3];
+		return [a === b || (a && b && a.cssText === b.cssText),
+			!!a && !!b && a.cssText === b.cssText];
+	});
+
+	/* ---------------- indices are honoured ------------------------- */
+	group('indices — the styled-components pattern');
+
+	var idxEl = styleEl();
+	idxEl.sheet.insertRule('.z { color: #001 }', 0);
+	idxEl.sheet.insertRule('.y { color: #002 }', 0);
+	idxEl.sheet.insertRule('.x { color: #003 }', 1);
+
+	check('insertRule(rule, 0) puts it first', '.y', function () {
+		var t = idxEl.sheet.cssRules[0].cssText;
+		return [t, t.indexOf('.y') === 0];
+	});
+
+	check('insertRule(rule, 1) puts it second', '.x', function () {
+		var t = idxEl.sheet.cssRules[1].cssText;
+		return [t, t.indexOf('.x') === 0];
+	});
+
+	check('insertRule returns the index used', '1', function () {
+		var n = idxEl.sheet.insertRule('.w { color: #004 }', 1);
+		return [n, n === 1];
+	});
+
+	check('deleteRule removes that one and no other', '.y .z',
+	      function () {
+		/* now: .y .w .x .z -- drop .w and .x */
+		idxEl.sheet.deleteRule(1);
+		idxEl.sheet.deleteRule(1);
+		var l = idxEl.sheet.cssRules, out = [];
+		for (var k = 0; k < l.length; k++)
+			out.push(l[k].cssText.split(' ')[0]);
+		var got = out.join(' ');
+		return [got, got === '.y .z'];
+	});
+
+	/* ---------------- reaching the boxes --------------------------- */
+	group('reaching the boxes (measured after load)');
+
+	function measure() {
+		var bad = [], k;
+
+		for (k = 0; k < N; k++) {
+			var el = document.getElementById('p' + k);
+			var w = el ? el.offsetWidth : -1;
+			if (w !== 100 + k)
+				bad.push('#p' + k + '=' + w);
+		}
+
+		check('every one of the ' + N + ' rules changed its box',
+		      'all ' + N + ' at 100..' + (100 + N - 1) + 'px',
+		      function () {
+			return [bad.length ? bad.slice(0, 6).join(' ') +
+					(bad.length > 6 ? ' …+' +
+					 (bad.length - 6) : '')
+				      : 'all ' + N + ' correct',
+				bad.length === 0];
+		});
+
+		/* Not checked: whether the rules are visible in
+		 * burstEl.textContent. This port folds them back into the
+		 * element's text and a real browser keeps the CSSOM sheet
+		 * separate, so the boxes above are the portable proof that
+		 * the rules reached the engine. */
+
+		/* A rule inserted long after load, with every reference to the
+		 * sheet dropped and some allocation pressure behind it: the
+		 * flush is scheduled, not immediate, and used to be cancelled
+		 * when the sheet object was collected before it fired. */
+		var lateEl = styleEl();
+		var lateProbe = document.createElement('div');
+		lateProbe.id = 'plate';
+		lateProbe.className = 'probe';
+		probes.appendChild(lateProbe);
+		insertSpeedy(lateEl, '#plate { width: 321px }');
+		for (var j = 0; j < 20000; j++) { void ({ j: j }); }
+
+		setTimeout(function () {
+			check('a rule survives the collector and the flush',
+			      '321', function () {
+				var w = document.getElementById('plate')
+						.offsetWidth;
+				return [w, w === 321];
+			});
+			summarise();
+			report();
+		}, 250);
+	}
+
+	function summarise() {
+		var s = document.getElementById('summary');
+
+		s.innerHTML = '<span class=ok><b>' + pass + '</b> pass</span> · ' +
+			'<span class="' + (fail ? 'bad' : 'ok') + '"><b>' +
+			fail + '</b> fail</span>';
+	}
+
+	/* One line for the log, so a headless run does not need the box dump. */
+	function report() {
+		try {
+			console.log('CSSOMINSERT pass=' + pass +
+				    ' fail=' + fail);
+		} catch (e) { }
+	}
+
+	summarise();
+
+	if (document.readyState === 'complete') {
+		setTimeout(measure, 100);
+	} else {
+		window.addEventListener('load', function () {
+			setTimeout(measure, 100);
+		});
+	}
+}());
+</script>

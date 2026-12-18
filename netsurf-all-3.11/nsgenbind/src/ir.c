@@ -429,6 +429,46 @@ get_extended_value(struct webidl_node *node, const char *key)
 
 
 /**
+ * determine if a bare (valueless) extended attribute is present
+ *
+ * get_extended_value() only answers for the `Key=Value` form, so a flag like
+ * [Replaceable] -- which carries no value -- was invisible to the generator.
+ */
+static int
+has_extended_attribute(struct webidl_node *node, const char *key)
+{
+        char *ident;
+        struct webidl_node *ext_attr;
+        struct webidl_node *elem;
+
+        /* walk each extended attribute */
+        ext_attr = webidl_node_find_type(
+                webidl_node_getnode(node),
+                NULL,
+                WEBIDL_NODE_TYPE_EXTENDED_ATTRIBUTE);
+        while (ext_attr != NULL) {
+
+                elem = webidl_node_find_type(
+                        webidl_node_getnode(ext_attr),
+                        NULL,
+                        WEBIDL_NODE_TYPE_IDENT);
+                ident = webidl_node_gettext(elem);
+
+                if ((ident != NULL) && (strcmp(ident, key) == 0)) {
+                        return 1;
+                }
+
+                ext_attr = webidl_node_find_type(
+                        webidl_node_getnode(node),
+                        ext_attr,
+                        WEBIDL_NODE_TYPE_EXTENDED_ATTRIBUTE);
+        }
+
+        return 0;
+}
+
+
+/**
  * Create IR entry for a type
  */
 static int
@@ -610,6 +650,25 @@ attribute_map_new(struct webidl_node *interface,
                         /* check for treatnullas extended attribute */
                         cure->treatnullas = get_extended_value(at_node,
                                                                "TreatNullAs");
+
+                        /* [Replaceable]: a readonly attribute that a script
+                         * may nonetheless assign, the assignment shadowing
+                         * the accessor with a plain data property. Without it
+                         * the accessor has no setter at all, so in strict
+                         * mode the assignment throws -- and the classic
+                         * console shim `e.console = e.console || {}` (still
+                         * shipped by web.telegram.org) took the whole bundle
+                         * down with it. */
+                        cure->replaceable = has_extended_attribute(at_node,
+                                                                "Replaceable");
+
+                        if ((cure->replaceable != 0) &&
+                            (cure->modifier != WEBIDL_TYPE_MODIFIER_READONLY)) {
+                                WARN(WARNING_WEBIDL,
+                                     "replaceable on a writable attribute (%s) has no effect",
+                                     cure->name);
+                                cure->replaceable = 0;
+                        }
 
                         /* move to next attribute */
                         cure++;
@@ -869,6 +928,14 @@ entry_map_new(struct genbind_node *genbind,
                          * primary globals.
                          */
                         cure->u.interface.primary_global = true;
+                }
+
+                /* is the interface constructible from script */
+                if (webidl_node_find_type_ident(
+                            webidl_node_getnode(node),
+                            WEBIDL_NODE_TYPE_EXTENDED_ATTRIBUTE,
+                            "Constructor") != NULL) {
+                        cure->u.interface.constructor = true;
                 }
 
                 /* enumerate and map the interface operations */

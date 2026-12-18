@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>classList/relList assignment</title>
+<!--
+`el.classList = "a b"` is legal: in the DOM standard classList is
+[SameObject, PutForwards=value], so the assignment forwards to
+classList.value and rewrites the class attribute. relList is the same shape.
+
+Without PutForwards the accessor has no setter and the assignment throws
+"TypeError: no setter for property 'classList'". oracle.com's sequoia chunk
+681 does exactly `t.classList = "acs-arrow show"` on a fresh <span>, and the
+throw killed the timer building the country selector -- after which
+`document.querySelector(".acs-arrow").remove()` died on the element that was
+never created.
+
+Every line also goes to the console, so it lands in the log as JSLOG and
+`тяни лог` alone settles this fixture.
+-->
+<pre id="out">running...</pre>
+<a id="a" href="https://example.com/" rel="nofollow">a</a>
+<link id="l" rel="stylesheet" href="data:text/css,">
+<script>
+var lines = [];
+var bad = 0;
+
+function check(name, fn) {
+  var line;
+
+  try {
+    var v = fn();
+    line = (v === true ? 'ok   ' : 'BAD  ') + name +
+           (v === true ? '' : ': ' + v);
+    if (v !== true) {
+      bad++;
+    }
+  } catch (e) {
+    line = 'THREW ' + name + ': ' + e;
+    bad++;
+  }
+  lines.push(line);
+  console.log('TOKENPUT ' + line);
+}
+
+/* --- classList ------------------------------------------------------- */
+
+check('classList = string sets the class attribute', function () {
+  var d = document.createElement('span');
+  d.classList = 'acs-arrow show';
+  return d.getAttribute('class') === 'acs-arrow show' ||
+         ('attr=' + d.getAttribute('class'));
+});
+
+check('...and the list itself sees it', function () {
+  var d = document.createElement('span');
+  d.classList = 'one two';
+  return (d.classList.length === 2 && d.classList.contains('two')) ||
+         ('length=' + d.classList.length +
+          ' contains(two)=' + d.classList.contains('two'));
+});
+
+check('classList = replaces, not appends', function () {
+  var d = document.createElement('span');
+  d.className = 'old';
+  d.classList = 'new';
+  return d.className === 'new' || ('className=' + d.className);
+});
+
+check('assignment on an element in the document', function () {
+  var d = document.getElementById('out');
+  var was = d.className;
+  d.classList = 'put-test';
+  var got = d.className;
+  d.className = was;
+  return got === 'put-test' || ('className=' + got);
+});
+
+check('classList is still the same object after assigning', function () {
+  var d = document.createElement('span');
+  var before = d.classList;
+  d.classList = 'x';
+  return before === d.classList || 'identity changed';
+});
+
+check('reading classList still gives a DOMTokenList', function () {
+  var d = document.createElement('span');
+  d.classList = 'x y';
+  return (typeof d.classList.add === 'function' &&
+          typeof d.classList.contains === 'function') ||
+         ('add=' + typeof d.classList.add);
+});
+
+/* --- relList --------------------------------------------------------- */
+
+check('a.relList = string sets rel', function () {
+  var a = document.getElementById('a');
+  a.relList = 'noopener noreferrer';
+  return a.rel === 'noopener noreferrer' || ('rel=' + a.rel);
+});
+
+check('link.relList = string sets rel', function () {
+  var l = document.getElementById('l');
+  l.relList = 'preload';
+  return l.rel === 'preload' || ('rel=' + l.rel);
+});
+
+/* --- the token lists that already carried [PutForwards=value] ---------
+   They shared one getter with relList, and that getter cleared the value
+   stack before the generated setter read its argument back -- so these
+   assigned the stringified ELEMENT, silently, long before classList was
+   ever given the extended attribute. */
+
+check('iframe.sandbox = string sets sandbox', function () {
+  var f = document.createElement('iframe');
+  f.sandbox = 'allow-scripts allow-forms';
+  return f.getAttribute('sandbox') === 'allow-scripts allow-forms' ||
+         ('attr=' + f.getAttribute('sandbox'));
+});
+
+check('label.htmlFor is a plain string attribute', function () {
+  var l = document.createElement('label');
+  l.htmlFor = 'field1';
+  return l.getAttribute('for') === 'field1' ||
+         ('attr=' + l.getAttribute('for'));
+});
+
+check('output.htmlFor = string sets for', function () {
+  var o = document.createElement('output');
+  o.htmlFor = 'a b';
+  return o.getAttribute('for') === 'a b' || ('attr=' + o.getAttribute('for'));
+});
+
+lines.unshift(bad === 0 ? 'PASS (' + lines.length + '/' + lines.length + ')'
+                        : 'FAIL (' + bad + ' of ' + lines.length + ')');
+console.log('TOKENPUT ' + lines[0]);
+document.getElementById('out').textContent = lines.join('\n');
+</script>

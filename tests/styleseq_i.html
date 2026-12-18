@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>styleseq iframe half</title>
+<meta name="ns-sweep" content="helper"></head>
+<body>
+<div id="t">iframe probe</div>
+<script>
+/* Same sequence as the parent, but run entirely in the iframe's own realm --
+ * the consent modal's renderer runs in its iframe, so this is the half that
+ * mirrors it. */
+window.onload = function () {
+  var el = document.getElementById('t');
+  var st = el.style;
+  var steps = [
+    ['padding', '0px'],
+    ['margin', '0px'],
+    ['borderWidth', '0px'],
+    ['borderColor', 'rgb(0, 0, 0)'],
+    ['borderRadius', '0px'],
+    ['borderStyle', 'solid'],
+    ['width', 'calc(100% - 0px)'],
+    ['height', 'auto'],
+    ['justifyContent', 'center'],
+    ['alignItems', 'flex-start']
+  ];
+  var i;
+
+  for (i = 0; i < steps.length; i++) {
+    var k = steps[i][0], v = steps[i][1];
+    try {
+      st[k] = v;
+      console.log('STYLESEQ iframe set ' + k + ' ok attr=[' +
+                  el.getAttribute('style') + ']');
+    } catch (e) {
+      console.log('STYLESEQ iframe set ' + k + ' THREW ' + e);
+    }
+  }
+
+  try {
+    var cs = window.getComputedStyle(el);
+    console.log('STYLESEQ iframe computed jc=' + cs.justifyContent +
+                ' ai=' + cs.alignItems + ' w=' + cs.width);
+  } catch (e) {
+    console.log('STYLESEQ iframe computed THREW ' + e);
+  }
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Intl.DateTimeFormat: the shapes pages read back</title>
+<style>
+body { font: 14px sans-serif; margin: 16px; }
+td { padding: 2px 8px; font-family: monospace; }
+.ok { color: #080; } .bad { color: #c00; font-weight: bold; }
+</style>
+<h1 id="verdict">running...</h1>
+<p>Highcharts 12 splits its own <code>es</code> output on <code>", " " " "/" ":"</code>
+to get calendar parts, rebuilds the timestamp with <code>Date.UTC</code>, and
+walks a datetime axis from there. A formatter answering in en-US order turned
+2 September into 9 February and a 1 ms tick walk into a 129 s watchdog kill on
+speedtest.net/results (2026-09-02). Each row prints what the engine gives,
+what a real browser gives, and whether they agree.</p>
+<table id="t"></table>
+<script>
+(function () {
+  var ts = Date.UTC(2026, 8, 2, 15, 7, 32, 250);   /* Wed 2 Sep 2026 15:07:32.250 */
+  var HC = { weekday: 'narrow', day: 'numeric', month: 'numeric', year: 'numeric',
+             hour: 'numeric', minute: 'numeric', second: 'numeric', timeZone: 'UTC' };
+  var cases = [
+    ['es Highcharts toParts', 'es', HC, ts, 'X, 2/9/2026, 15:07:32'],
+    ['es toParts at 00:30', 'es', HC, Date.UTC(2026, 1, 9, 0, 30, 0), 'L, 9/2/2026, 0:30:00'],
+    ['en-US numeric', 'en-US', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone: 'UTC' }, ts, '9/2/2026'],
+    ['en 12-hour', 'en', { hour: 'numeric', minute: 'numeric', timeZone: 'UTC' }, ts, '3:07 PM'],
+    ['en-GB padded', 'en-GB', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone: 'UTC' }, ts, '02/09/2026'],
+    ['ru dotted', 'ru', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone: 'UTC' }, ts, '02.09.2026'],
+    ['ru long date', 'ru', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }, ts, 'среда, 2 сентября 2026 г.'],
+    ['es long date', 'es', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }, ts, 'miércoles, 2 de septiembre de 2026'],
+    ['Etc/GMT-3 shifts +3h', 'es', { hour: 'numeric', minute: 'numeric', timeZone: 'Etc/GMT-3' }, ts, '18:07'],
+    ['shortOffset UTC', 'en', { timeZoneName: 'shortOffset', timeZone: 'UTC' }, 0, /^1\/1\/1970, GMT(\+0)?$/],
+    ['shortOffset Etc/GMT-3', 'en', { timeZoneName: 'shortOffset', timeZone: 'Etc/GMT-3' }, 0, '1/1/1970, GMT+3']
+  ];
+  var t = document.getElementById('t'), fails = 0, i, got, want, pass, tr;
+
+  for (i = 0; i < cases.length; i++) {
+    try {
+      got = new Intl.DateTimeFormat(cases[i][1], cases[i][2]).format(cases[i][3]);
+    } catch (e) {
+      got = 'THROW ' + e;
+    }
+    want = cases[i][4];
+    pass = (want instanceof RegExp) ? want.test(got) : got === want;
+    if (!pass) fails++;
+    tr = document.createElement('tr');
+    tr.className = pass ? 'ok' : 'bad';
+    tr.innerHTML = '<td>' + cases[i][0] + '</td><td>' + got + '</td><td>' +
+                   (want instanceof RegExp ? want.source : want) + '</td><td>' +
+                   (pass ? 'PASS' : 'FAIL') + '</td>';
+    t.appendChild(tr);
+    console.log('INTLDATE ' + (pass ? 'PASS ' : 'FAIL ') + cases[i][0] + ' got=[' + got + ']');
+  }
+
+  /* The Highcharts walk itself, capped: with the fix it is 0 steps. */
+  var s = new Intl.DateTimeFormat('es', HC).format(ts).split(/(?:, | |\/|:)/g);
+  var start = Date.UTC(+s[3], s[2] - 1, +s[1], +s[0 + 4], +s[5], +s[6], ts % 1e3);
+  var n = 0, cur = start;
+  while (cur < ts && n < 1e6) { n++; cur += 1; }
+  pass = start === ts && n === 0;
+  if (!pass) fails++;
+  console.log('INTLDATE ' + (pass ? 'PASS' : 'FAIL') + ' tick walk start=' +
+              new Date(start).toISOString() + ' steps=' + n + (n >= 1e6 ? '+' : ''));
+  document.getElementById('verdict').textContent =
+    fails ? fails + ' FAILED' : 'all passed';
+  document.getElementById('verdict').className = fails ? 'bad' : 'ok';
+})();
+</script>

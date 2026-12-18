@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<title>flex item sized by aspect-ratio</title>
+<style>
+  body { font: 14px sans-serif; }
+  .row { display: flex; width: 800px; }
+  /* youtube's ytd-thumbnail: a flex item whose only height is its ratio,
+     holding nothing but an absolutely positioned, clipping link. */
+  .thumb { flex: 1 1 0; max-width: 400px; aspect-ratio: 16 / 9;
+           position: relative; background: #ddd; }
+  .thumb a { position: absolute; top: 0; left: 0; right: 0;
+             height: 100%; overflow: hidden; display: block; }
+  .thumb img { width: 100%; height: 100%; }
+  .text { flex: 1 1 0; }
+  #out { white-space: pre; font-family: monospace; }
+</style>
+<div class="row">
+  <div class="thumb" id="t">
+    <a href="#" id="a"><img id="i" src="data:image/gif;base64,R0lGODlhEAAJAIAAAP8AAAAAACH5BAAAAAAALAAAAAAQAAkAAAIKhI+py+0Po5yUFQA7"></a>
+  </div>
+  <div class="text"><h3>A Modern Operating System in 1.44MBs</h3>
+    <p>The thumbnail beside this text must be 400x225.</p></div>
+</div>
+<div id="out">running...</div>
+<script>
+window.onload = function () {
+  var t = document.getElementById('t');
+  var a = document.getElementById('a');
+  var lines = [];
+  function chk(name, got, want) {
+    var ok = Math.abs(got - want) <= 2;
+    lines.push((ok ? 'PASS ' : 'FAIL ') + name + ' = ' + got + ' (want ' + want + ')');
+  }
+  chk('thumb.offsetWidth', t.offsetWidth, 400);
+  chk('thumb.offsetHeight', t.offsetHeight, 225);
+  chk('a.offsetHeight', a.offsetHeight, 225);
+  document.getElementById('out').textContent = lines.join('\n');
+};
+</script>

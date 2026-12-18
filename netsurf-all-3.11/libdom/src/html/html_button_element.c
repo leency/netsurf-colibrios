@@ -174,9 +174,32 @@ dom_exception _dom_html_button_element_copy_internal(
 		return err;
 	}
 
-	/* TODO: We don't seem to keep a ref to form element, so just
-	 *       copy the pointer for now. */
-	new->form = old->form;
+	/* A CLONE HAS NO FORM OWNER. The spec resets it: "form owner" is
+	 * recomputed from the clone's own position once it is inserted (or
+	 * from its `form` content attribute), and a node that has not been
+	 * inserted anywhere has none at all.
+	 *
+	 * Copying the pointer instead was invisible until a component library
+	 * turned up. Lit parses each template literal ONCE into a detached
+	 * `<template>` -- so the HTML parser gives every control in it a form
+	 * owner, the template's own `<form>` -- and then CLONES that content
+	 * for every instance it stamps. Every cloned control therefore
+	 * pointed at the prototype form inside the template, not at the form
+	 * beside it in the shadow root.
+	 *
+	 * archive.org's Wayback box is that shape. Pressing Return in it
+	 * submitted `FORM/TEMPLATE/` -- a form parented to a detached
+	 * template, with no listeners on it -- so the `submit` event went
+	 * nowhere, the component's handleSubmit() never called
+	 * preventDefault(), and the browser fell through to the default
+	 * action: POST to the page, because the real form deliberately has
+	 * `method="post"` and no action. archive.org answered 405.
+	 *
+	 * NULL is not a loss of information: forms.c asks libdom first and
+	 * falls back to nsk_owner_form(), which walks the ancestors exactly
+	 * as the spec defines the owner -- the same path a control built by
+	 * document.createElement() already took. */
+	new->form = NULL;
 
 	return DOM_NO_ERR;
 }

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>gsan -- Google SafeHtml sanitiser path</title>
+<style>body{font:14px monospace} .bad{color:#c00} .ok{color:#070}</style>
+<h1>SafeHtml sanitiser path</h1>
+<div id="log"></div>
+<script>
+/* support.google.com renders every search-result title through Google's
+ * SafeHtml sanitiser.  Minified, the two functions that matter are:
+ *
+ *   um.prototype.oe = function (a) {
+ *     var b = document.implementation.createHTMLDocument("");
+ *     a = Uga(this, a, b);
+ *     b = b.body; b.appendChild(a);
+ *     b = (new XMLSerializer).serializeToString(b);
+ *     ...
+ *   };
+ *   function Uga(a, b, c) {
+ *     b = Jga(b, c);
+ *     b = document.createTreeWalker(b, 5, function (l) { ... });
+ *     ...
+ *   }
+ *   function Jga(a, b) {
+ *     var c = b.createRange();
+ *     c.selectNode(b.body);
+ *     a = Vl(a);
+ *     return c.createContextualFragment(Xl(a));
+ *   }
+ *
+ * On this port Jga throws "TypeError: undefined is not a function", so every
+ * title comes out empty and the results list never renders.  Walk the same
+ * calls in the same order and say which one is missing.
+ */
+(function () {
+  var out = document.getElementById('log');
+
+  function say(s, bad) {
+    console.log('GSAN ' + s);
+    var d = document.createElement('div');
+    d.className = bad ? 'bad' : 'ok';
+    d.appendChild(document.createTextNode(s));
+    out.appendChild(d);
+  }
+
+  function ty(v) {
+    if (v === null) { return 'null'; }
+    if (v === undefined) { return 'undefined'; }
+    return typeof v;
+  }
+
+  var impl = document.implementation;
+  var doc, range, frag, walker, ser, n, seen;
+
+  say('implementation=' + ty(impl) +
+      ' createHTMLDocument=' + (impl ? ty(impl.createHTMLDocument) : '-'));
+  if (!impl || typeof impl.createHTMLDocument !== 'function') {
+    say('STOP no createHTMLDocument', 1);
+    return;
+  }
+
+  try {
+    doc = impl.createHTMLDocument('');
+  } catch (e) { say('createHTMLDocument threw ' + e, 1); return; }
+
+  say('doc=' + ty(doc) + ' nodeName=' + (doc && doc.nodeName) +
+      ' docElem=' + (doc && doc.documentElement ?
+		     doc.documentElement.nodeName :
+		     ty(doc && doc.documentElement)) +
+      ' body=' + (doc && doc.body ? doc.body.nodeName : ty(doc && doc.body)));
+
+  say('doc.createRange=' + ty(doc.createRange),
+      typeof doc.createRange !== 'function');
+  if (typeof doc.createRange !== 'function') { return; }
+
+  try {
+    range = doc.createRange();
+  } catch (e2) { say('doc.createRange() threw ' + e2, 1); return; }
+
+  say('range=' + ty(range) +
+      ' ctor=' + (range && range.constructor ? range.constructor.name : '-'));
+  say('range.selectNode=' + ty(range.selectNode),
+      typeof range.selectNode !== 'function');
+  say('range.createContextualFragment=' + ty(range.createContextualFragment),
+      typeof range.createContextualFragment !== 'function');
+  say('Range.prototype.createContextualFragment=' +
+      (typeof Range === 'function' && Range.prototype ?
+       ty(Range.prototype.createContextualFragment) : 'no Range'),
+      !(typeof Range === 'function' && Range.prototype &&
+	typeof Range.prototype.createContextualFragment === 'function'));
+  say('main doc range ccf=' + ty(document.createRange().createContextualFragment));
+
+  try {
+    range.selectNode(doc.body);
+    say('selectNode(doc.body) ok');
+  } catch (e3) { say('selectNode(doc.body) threw ' + e3, 1); }
+
+  try {
+    frag = range.createContextualFragment('<b>hi</b> <i>there</i>');
+    n = frag && frag.childNodes ? frag.childNodes.length : -1;
+    say('createContextualFragment ok childNodes=' + n +
+	' first=' + (n > 0 ? frag.childNodes[0].nodeName : '-') +
+	' ownerDoc=' + (frag && frag.ownerDocument === doc ? 'foreign(ok)' :
+			frag && frag.ownerDocument === document ? 'MAIN(wrong)' :
+			'other'), n < 1);
+  } catch (e4) { say('createContextualFragment threw ' + e4, 1); return; }
+
+  /* The other caller in the same bundle: an unpositioned range on the main
+   * document. Its start node IS the document, which has no ownerDocument --
+   * the binding used to give up there and return undefined, and the page
+   * read .childNodes off it. */
+  try {
+    var f2 = document.createRange().createContextualFragment('<b>a</b><i>b</i>');
+    say('bare-range ccf childNodes=' +
+	(f2 && f2.childNodes ? f2.childNodes.length : -1) +
+	' first=' + (f2 && f2.childNodes && f2.childNodes.length ?
+		     f2.childNodes[0].nodeName : '-'),
+	!(f2 && f2.childNodes && f2.childNodes.length === 2));
+  } catch (e7) { say('bare-range ccf threw ' + e7, 1); }
+
+  say('document.createTreeWalker=' + ty(document.createTreeWalker),
+      typeof document.createTreeWalker !== 'function');
+  try {
+    walker = document.createTreeWalker(frag, 5, function () { return 1; });
+    seen = 0;
+    while (walker.nextNode()) { seen++; if (seen > 20) { break; } }
+    say('createTreeWalker(fragment) ok nodes=' + seen, seen < 1);
+  } catch (e5) { say('createTreeWalker threw ' + e5, 1); }
+
+  say('XMLSerializer=' + (typeof XMLSerializer),
+      typeof XMLSerializer !== 'function');
+  try {
+    doc.body.appendChild(frag);
+    ser = new XMLSerializer();
+    say('serializeToString=' +
+	String(ser.serializeToString(doc.body)).slice(0, 100));
+  } catch (e6) { say('XMLSerializer threw ' + e6, 1); }
+
+  say('DONE');
+}());
+</script>

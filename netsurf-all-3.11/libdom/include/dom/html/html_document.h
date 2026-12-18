@@ -241,5 +241,21 @@ static inline dom_exception dom_html_document_get_elements_by_name(dom_html_docu
 		dom_html_document_get_elements_by_name((dom_html_document *) (d), \
 			(n), (struct dom_nodelist **) (l))
 
+/* Live, document-rooted collections (document.forms and friends). */
+typedef enum {
+	DOM_HTML_DOCUMENT_FORMS,
+	DOM_HTML_DOCUMENT_IMAGES,
+	DOM_HTML_DOCUMENT_LINKS,
+	DOM_HTML_DOCUMENT_ANCHORS,
+	DOM_HTML_DOCUMENT_SCRIPTS,
+	DOM_HTML_DOCUMENT_EMBEDS,
+	DOM_HTML_DOCUMENT_ALL,		/**< every element */
+	DOM_HTML_DOCUMENT_APPLETS	/**< always empty */
+} dom_html_document_collection;
+
+dom_exception dom_html_document_get_collection(dom_html_document *doc,
+		dom_html_document_collection which,
+		struct dom_html_collection **col);
+
 #endif
 

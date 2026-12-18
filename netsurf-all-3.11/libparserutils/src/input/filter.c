@@ -22,12 +22,23 @@
 
 /** Input filter */
 struct parserutils_filter {
+	bool passthrough;		/**< Input encoding == internal (UTF-8):
+					 * valid input can be copied verbatim
+					 * instead of round-tripping through
+					 * the converter (iconv or the codec
+					 * pair alike); see process_chunk. */
+	bool slowpath;			/**< An invalid or chunk-split sequence
+					 * was handed to the converter, which
+					 * now owns undrained state; stay off
+					 * the passthrough until a reset. */
 #ifndef WITHOUT_ICONV_FILTER
 	iconv_t cd;			/**< Iconv conversion descriptor */
 	uint16_t int_enc;		/**< The internal encoding */
 #else
 	parserutils_charset_codec *read_codec;	/**< Read codec */
 	parserutils_charset_codec *write_codec;	/**< Write codec */
+
+	uint16_t int_mib;		/**< MIB of the internal encoding */
 
 	uint32_t pivot_buf[64];		/**< Conversion pivot buffer */
 
@@ -68,6 +79,9 @@ parserutils_error parserutils__filter_create(const char *int_enc,
 	if (f == NULL)
 		return PARSERUTILS_NOMEM;
 
+	f->passthrough = false;
+	f->slowpath = false;
+
 #ifndef WITHOUT_ICONV_FILTER
 	f->cd = (iconv_t) -1;
 	f->int_enc = parserutils_charset_mibenum_from_name(
@@ -80,6 +94,8 @@ parserutils_error parserutils__filter_create(const char *int_enc,
 	f->leftover = false;
 	f->pivot_left = NULL;
 	f->pivot_len = 0;
+	f->int_mib = parserutils_charset_mibenum_from_name(
+			int_enc, strlen(int_enc));
 #endif
 
 	error = filter_set_defaults(f);
@@ -183,6 +199,91 @@ parserutils_error parserutils__filter_process_chunk(parserutils_filter *input,
 	if (input == NULL || data == NULL || *data == NULL || len == NULL ||
 			output == NULL || *output == NULL || outlen == NULL)
 		return PARSERUTILS_BADPARM;
+
+	/* UTF-8 in, UTF-8 out: the conversion is the identity on valid
+	 * input, and on ibm.com's megabyte bundles the round trip through
+	 * the converter was a measurable slice of the whole libcss parse.
+	 * Copy the longest valid, COMPLETE-sequence prefix verbatim; the
+	 * first byte the strict validator refuses (invalid lead, bad
+	 * continuation, overlong, surrogate, > U+10FFFF, or a sequence the
+	 * chunk cuts short) hands the remainder to the converter below,
+	 * which handles it exactly as before -- and the filter stays off
+	 * the fast path until a reset, because the converter now owns
+	 * undrained state.
+	 *
+	 * Sequences are never split across output chunks: the converter
+	 * never emits half a character, and inputstream_peek computes a
+	 * char's byte length from the buffered lead byte, so a split would
+	 * let it read past the buffer end. */
+	if (input->passthrough && !input->slowpath
+#ifdef WITHOUT_ICONV_FILTER
+			&& !input->leftover
+#endif
+			) {
+		const uint8_t *s = *data;
+		size_t n = *len;
+		size_t space = *outlen;
+		size_t lim = n < space ? n : space;
+		size_t i = 0;
+		bool clean = true;
+
+		while (i < lim) {
+			uint8_t c = s[i];
+
+			if (c < 0x80) {
+				i++;
+				continue;
+			}
+			if (c < 0xc2 || c > 0xf4) {
+				clean = false;	/* bare cont / invalid lead */
+				break;
+			}
+			{
+				size_t need = c < 0xe0 ? 2 :
+						c < 0xf0 ? 3 : 4;
+				uint8_t lo = 0x80, hi = 0xbf;
+
+				if (i + need > n) {
+					clean = false;	/* cut short */
+					break;
+				}
+				if (i + need > space)
+					break;	/* out of output space */
+				/* RFC 3629 second-byte restrictions */
+				if (c == 0xe0)
+					lo = 0xa0;
+				else if (c == 0xed)
+					hi = 0x9f;	/* no surrogates */
+				else if (c == 0xf0)
+					lo = 0x90;
+				else if (c == 0xf4)
+					hi = 0x8f;	/* <= U+10FFFF */
+				if (s[i + 1] < lo || s[i + 1] > hi ||
+				    (need > 2 && (s[i + 2] & 0xc0) != 0x80) ||
+				    (need > 3 && (s[i + 3] & 0xc0) != 0x80)) {
+					clean = false;
+					break;
+				}
+				i += need;
+			}
+		}
+
+		if (i > 0) {
+			memcpy(*output, s, i);
+			*output += i;
+			*outlen -= i;
+			*data += i;
+			*len -= i;
+		}
+
+		if (*len == 0)
+			return PARSERUTILS_OK;
+		if (clean)	/* stopped on output space, not on bytes */
+			return PARSERUTILS_NOMEM;
+
+		input->slowpath = true;
+		/* fall through: the converter takes the remainder */
+	}
 
 #ifndef WITHOUT_ICONV_FILTER
 	if (iconv(input->cd, (void *) data, len, 
@@ -307,11 +408,13 @@ parserutils_error parserutils__filter_reset(parserutils_filter *input)
 
 #ifndef WITHOUT_ICONV_FILTER
 	iconv(input->cd, NULL, 0, NULL, 0);
+	input->slowpath = false;
 #else
 	/* Clear pivot buffer leftovers */
 	input->pivot_left = NULL;
 	input->pivot_len = 0;
 	input->leftover = false;
+	input->slowpath = false;
 
 	/* Reset read codec */
 	error = parserutils_charset_codec_reset(input->read_codec);
@@ -390,6 +493,13 @@ parserutils_error filter_set_encoding(parserutils_filter *input,
 		return (errno == EINVAL) ? PARSERUTILS_BADENCODING
 					 : PARSERUTILS_NOMEM;
 	}
+
+	/* Same encoding both sides means the conversion is the identity on
+	 * valid input; a fresh descriptor holds no cross-chunk state. */
+	input->passthrough = (mibenum == input->int_enc &&
+			mibenum == parserutils_charset_mibenum_from_name(
+					"UTF-8", SLEN("UTF-8")));
+	input->slowpath = false;
 #else
 	if (input->read_codec != NULL) {
 		parserutils_charset_codec_destroy(input->read_codec);
@@ -399,6 +509,13 @@ parserutils_error filter_set_encoding(parserutils_filter *input,
 	error = parserutils_charset_codec_create(enc, &input->read_codec);
 	if (error != PARSERUTILS_OK)
 		return error;
+
+	/* Both sides UTF-8 means the pivot round trip below is the identity
+	 * on valid input; a fresh read codec holds no cross-chunk state. */
+	input->passthrough = (mibenum == input->int_mib &&
+			mibenum == parserutils_charset_mibenum_from_name(
+					"UTF-8", SLEN("UTF-8")));
+	input->slowpath = false;
 #endif
 
 	input->settings.encoding = mibenum;

@@ -179,6 +179,28 @@ void textarea_destroy(struct textarea *ta);
 
 
 /**
+ * Set the placeholder hint shown while the text area is empty and unfocused.
+ *
+ * \param ta Text area
+ * \param text UTF-8 hint text, or NULL/"" to clear it
+ * \return true on success, false on memory exhaustion
+ */
+bool textarea_set_placeholder(struct textarea *ta, const char *text);
+
+
+/**
+ * Set the colour an author `::placeholder` rule gave the hint.
+ *
+ * \param ta Text area
+ * \param col Placeholder text colour
+ * \param alpha 0..255 blend towards the field background; 0 hides the hint
+ *              entirely (github.com's floating-label pattern)
+ */
+void textarea_set_placeholder_colour(struct textarea *ta, colour col,
+		uint8_t alpha);
+
+
+/**
  * Set the text in a text area, discarding any current text
  *
  * \param ta Text area
@@ -231,6 +253,13 @@ const char * textarea_data(struct textarea *ta, unsigned int *len);
  * \return true on success false otherwise
  */
 bool textarea_set_caret(struct textarea *ta, int caret);
+
+/**
+ * Re-announce the caret where it already is, if the textarea has one.
+ *
+ * \param ta	Text area
+ */
+void textarea_refresh_caret(struct textarea *ta);
 
 
 /**
@@ -293,6 +322,43 @@ char *textarea_get_selection(struct textarea *ta);
 
 
 /**
+ * Get the selection as character offsets.
+ *
+ * This is what HTMLInputElement.selectionStart / selectionEnd report.  With
+ * no selection both are the caret position, which is how the DOM describes a
+ * collapsed one; the caret being hidden counts as position 0.
+ *
+ * Offsets are counted in characters rather than bytes, because that is the
+ * unit the DOM API is defined in.  (Strictly the DOM counts UTF-16 code
+ * units, so a character outside the BMP is one here and two there; nothing
+ * in this port can produce one from the keyboard.)
+ *
+ * \param ta     Textarea widget
+ * \param start  Receives the first selected character index
+ * \param end    Receives the index one past the last selected character
+ * \return true on success
+ */
+bool textarea_get_selection_range(struct textarea *ta,
+		unsigned int *start, unsigned int *end);
+
+
+/**
+ * Set the selection from character offsets.
+ *
+ * Backs HTMLInputElement.setSelectionRange() and the selectionStart /
+ * selectionEnd setters.  A collapsed range just moves the caret.  Offsets
+ * past the end of the text are clamped to it, as the DOM requires.
+ *
+ * \param ta     Textarea widget
+ * \param start  First character to select
+ * \param end    One past the last character to select
+ * \return true on success
+ */
+bool textarea_set_selection_range(struct textarea *ta,
+		unsigned int start, unsigned int end);
+
+
+/**
  * Gets the dimensions of a textarea
  *
  * \param ta		textarea widget
@@ -301,6 +367,12 @@ char *textarea_get_selection(struct textarea *ta);
  */
 void textarea_get_dimensions(struct textarea *ta, int *width, int *height);
 
+
+/**
+ * Whether a CARET_UPDATE now comes from set_layout/set_dimensions putting
+ * the caret back after a reflow, not from the caret actually moving.
+ */
+bool textarea_caret_restoring(const struct textarea *ta);
 
 /**
  * Set the dimensions of a textarea.

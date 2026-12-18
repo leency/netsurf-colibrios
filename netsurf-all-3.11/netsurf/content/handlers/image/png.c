@@ -26,6 +26,8 @@
 #include "netsurf/inttypes.h"
 #include "utils/utils.h"
 #include "utils/log.h"
+
+#include "kolibrios/kolibri_prof.h"
 #include "utils/messages.h"
 #include "netsurf/bitmap.h"
 #include "content/llcache.h"
@@ -457,8 +459,19 @@ static png_bytep *calc_row_pointers(struct bitmap *bitmap)
  *
  * This routine generates a bitmap object from a PNG image content
  */
+static struct bitmap *png_cache_convert_inner(struct content *c);
+
 static struct bitmap *
 png_cache_convert(struct content *c)
+{
+	uint64_t nsk_t0 = nsk_prof_begin();
+	struct bitmap *nsk_r = png_cache_convert_inner(c);
+	nsk_prof_end(NSK_PROF_DEC_PNG, nsk_t0);
+	return nsk_r;
+}
+
+static struct bitmap *
+png_decode_memory(const uint8_t *data, size_t size)
 {
 	png_structp png_ptr;
 	png_infop info_ptr;
@@ -468,10 +481,10 @@ png_cache_convert(struct content *c)
 	png_uint_32 width, height;
 	volatile png_bytep * volatile row_pointers = NULL;
 
-	png_cache_read_data.data = 
-		content__get_source_data(c, &png_cache_read_data.size);
+	png_cache_read_data.data = data;
+	png_cache_read_data.size = size;
 
-	if ((png_cache_read_data.data == NULL) || 
+	if ((png_cache_read_data.data == NULL) ||
 	    (png_cache_read_data.size <= 8)) {
 		return NULL;
 	}
@@ -550,6 +563,23 @@ png_cache_convert_error:
 	return (struct bitmap *)bitmap;
 }
 
+static struct bitmap *
+png_cache_convert_inner(struct content *c)
+{
+	const uint8_t *data;
+	size_t size = 0;
+
+	data = content__get_source_data(c, &size);
+
+	return png_decode_memory(data, size);
+}
+
+/* exported interface documented in image/png.h */
+struct bitmap *nspng_decode_buffer(const uint8_t *data, size_t size)
+{
+	return png_decode_memory(data, size);
+}
+
 static bool nspng_convert(struct content *c)
 {
 	nspng_content *png_c = (nspng_content *) c;
@@ -624,7 +654,7 @@ static nserror nspng_clone(const struct content *old_c, struct content **new_c)
 
 	if ((old_c->status == CONTENT_STATUS_READY) ||
 	    (old_c->status == CONTENT_STATUS_DONE)) {
-		if (nspng_convert(&clone_png_c->base) == false) {
+		if (content__clone_convert(&clone_png_c->base) == false) {
 			content_destroy(&clone_png_c->base);
 			return NSERROR_CLONE_FAILED;
 		}

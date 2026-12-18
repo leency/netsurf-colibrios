@@ -16,9 +16,12 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
+#include "utils/ascii.h"
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
 #include "utils/log.h"
@@ -242,6 +245,64 @@ static bool parse_dimension(const char *data, bool strict, css_fixed *length,
 		*unit = CSS_UNIT_PCT;
 	else
 		*unit = CSS_UNIT_PX;
+
+	return true;
+}
+
+/**
+ * Parse an SVG length attribute (SVG 1.1 s4.2).
+ *
+ * Unlike an HTML presentational dimension, an SVG length carries a CSS unit
+ * suffix: bbc.com's masthead logo is `<svg width="7em" height="2em">`, and
+ * reading that with parse_dimension() yields 7 *pixels*, shrinking the logo
+ * to an invisible speck. Recognise the unit and hand libcss the real one.
+ *
+ * \param data    Data to parse (NUL-terminated)
+ * \param length  Pointer to location to receive dimension's length
+ * \param unit    Pointer to location to receive dimension's unit
+ * \return true on success, false on invalid input
+ */
+static bool parse_svg_dimension(const char *data, css_fixed *length,
+		css_unit *unit)
+{
+	static const struct {
+		const char *suffix;
+		css_unit unit;
+	} units[] = {
+		{ "%",   CSS_UNIT_PCT },
+		{ "em",  CSS_UNIT_EM  },
+		{ "ex",  CSS_UNIT_EX  },
+		{ "rem", CSS_UNIT_REM },
+		{ "ch",  CSS_UNIT_CH  },
+		{ "px",  CSS_UNIT_PX  },
+		{ "pt",  CSS_UNIT_PT  },
+		{ "pc",  CSS_UNIT_PC  },
+		{ "mm",  CSS_UNIT_MM  },
+		{ "cm",  CSS_UNIT_CM  },
+		{ "in",  CSS_UNIT_IN  },
+	};
+	size_t read;
+	css_fixed value;
+	const char *rest;
+	size_t i;
+
+	if (parse_number(data, false, true, &value, &read) == false)
+		return false;
+
+	*length = value;
+	*unit = CSS_UNIT_PX;
+
+	rest = data + read;
+	for (i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
+		size_t sl = strlen(units[i].suffix);
+
+		if (strncasecmp(rest, units[i].suffix, sl) == 0 &&
+				(rest[sl] == '\0' ||
+				 ascii_is_space(rest[sl]))) {
+			*unit = units[i].unit;
+			break;
+		}
+	}
 
 	return true;
 }
@@ -604,6 +665,16 @@ void css_hint_fini(void)
 
 static void css_hint_clean(void)
 {
+	/* Zeroed, not merely rewound: libcss hashes each hint it is handed so
+	 * that two elements with identical hints can share a computed style
+	 * (see css__hints_hash() in libcss select.c), and the hash covers the
+	 * whole css_hint including the unused half of its data union. Leaving
+	 * last element's bytes in there made the hash depend on which element
+	 * came before, so no two cells ever matched and every one of a table's
+	 * cells paid for a full cascade. 32 hints of a couple of dozen bytes
+	 * is nothing next to the selection it saves. */
+	memset(hint_ctx.hints, 0,
+	       sizeof(struct css_hint) * MAX_HINTS_PER_ELEMENT);
 	hint_ctx.len = 0;
 }
 
@@ -1192,6 +1263,99 @@ static void css_hint_width(
 	}
 }
 
+/* width/height of an inline <svg>: same idea as css_hint_width/_height, but
+ * the attribute value is an SVG length (may carry a CSS unit suffix). */
+static void css_hint_svg_height_width(
+		nscss_select_ctx *ctx,
+		dom_node *node)
+{
+	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+	dom_string *attr = NULL;
+	dom_exception err;
+
+	err = dom_element_get_attribute(node,
+			corestring_dom_height, &attr);
+	if (err == DOM_NO_ERR && attr != NULL) {
+		if (parse_svg_dimension(
+				(const char *)dom_string_data(attr),
+				&hint->data.length.value,
+				&hint->data.length.unit)) {
+			hint->prop = CSS_PROP_HEIGHT;
+			hint->status = CSS_HEIGHT_SET;
+			css_hint_advance(&hint);
+		}
+		dom_string_unref(attr);
+	}
+
+	attr = NULL;
+	err = dom_element_get_attribute(node,
+			corestring_dom_width, &attr);
+	if (err == DOM_NO_ERR && attr != NULL) {
+		if (parse_svg_dimension(
+				(const char *)dom_string_data(attr),
+				&hint->data.length.value,
+				&hint->data.length.unit)) {
+			hint->prop = CSS_PROP_WIDTH;
+			hint->status = CSS_WIDTH_SET;
+			css_hint_advance(&hint);
+		}
+		dom_string_unref(attr);
+	}
+}
+
+/**
+ * `fill` and `stroke` on an SVG element.
+ *
+ * SVG 1.1 6.4 gives a presentation attribute the weight of an author rule of
+ * specificity 0: any real declaration beats it, and it beats inheritance.
+ * Reading the attribute off the DOM afterwards cannot reproduce that order --
+ * a rule that names the same colour as the parent is indistinguishable from
+ * the parent's value arriving by inheritance, and then there is no way to
+ * tell whether the attribute was overridden. vimeo.com's navigation icons
+ * are exactly that case: `[&_g]:fill-current` and `[&_path]:fill-current`
+ * paint both the group and the path in currentColor, so the path's own
+ * `fill="rgb(0,0,0)"` looked inherited and stood, and every icon glyph came
+ * out black -- invisible on the dark bottom bar.
+ *
+ * Handing the attribute to the cascade as a hint puts it where the spec says
+ * it goes, and the computed paint is then the answer on its own.
+ */
+static void css_hint_svg_paint(
+		nscss_select_ctx *ctx,
+		dom_node *node)
+{
+	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+	dom_string *attr = NULL;
+	dom_exception err;
+	css_color colour;
+	uint8_t type;
+
+	err = dom_element_get_attribute(node, corestring_dom_fill, &attr);
+	if (err == DOM_NO_ERR && attr != NULL) {
+		if (nscss_parse_svg_paint((const char *) dom_string_data(attr),
+				&type, &colour)) {
+			hint->prop = CSS_PROP_FILL;
+			hint->status = type;
+			hint->data.color = colour;
+			css_hint_advance(&hint);
+		}
+		dom_string_unref(attr);
+	}
+
+	attr = NULL;
+	err = dom_element_get_attribute(node, corestring_dom_stroke, &attr);
+	if (err == DOM_NO_ERR && attr != NULL) {
+		if (nscss_parse_svg_paint((const char *) dom_string_data(attr),
+				&type, &colour)) {
+			hint->prop = CSS_PROP_STROKE;
+			hint->status = type;
+			hint->data.color = colour;
+			css_hint_advance(&hint);
+		}
+		dom_string_unref(attr);
+	}
+}
+
 static void css_hint_height_width_textarea(
 		nscss_select_ctx *ctx,
 		dom_node *node)
@@ -1233,67 +1397,59 @@ static void css_hint_height_width_textarea(
 	}
 }
 
-static void css_hint_height_width_canvas(
+/**
+ * A list box is as tall as the rows it shows.
+ *
+ * `<select size="20">` is not a dropdown -- it is a box showing twenty
+ * options at once, and the attribute is the only thing that says how tall it
+ * is. Map it the way rows= is mapped on a textarea: an em height that
+ * layout_find_dimensions() recognises by its shape and rescales to twenty
+ * LINE heights (see layout_internal.h). `multiple` with no size shows four.
+ *
+ * A presentational hint, so page CSS setting a height still wins -- which is
+ * what a styled list box wants.
+ */
+static void css_hint_height_select(
 		nscss_select_ctx *ctx,
 		dom_node *node)
 {
 	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
 	dom_string *attr = NULL;
 	dom_exception err;
-	bool set_dim = false;
+	int rows = 0;
+	bool multiple = false;
 
-	err = dom_element_get_attribute(node,
-			corestring_dom_height, &attr);
-
+	err = dom_element_get_attribute(node, corestring_dom_size, &attr);
 	if (err == DOM_NO_ERR && attr != NULL) {
-		if (parse_dimension(
-				(const char *)dom_string_data(attr), true,
-				&hint->data.length.value,
-				&hint->data.length.unit)) {
-			hint->prop = CSS_PROP_HEIGHT;
-			hint->data.length.unit = CSS_UNIT_PX;
-			hint->status = CSS_HEIGHT_SET;
-			css_hint_advance(&hint);
-			set_dim = true;
-		}
+		rows = (int) strtol(dom_string_data(attr), NULL, 10);
 		dom_string_unref(attr);
 	}
-	if (set_dim == false) {
-		/* canvas defaults to 150px tall */
+
+	if (rows <= 1) {
+		rows = 0;
+
+		err = dom_element_has_attribute(node, corestring_dom_multiple,
+				&multiple);
+		if (err == DOM_NO_ERR && multiple) {
+			rows = 4;
+		}
+	}
+
+	if (rows > 0) {
 		hint->prop = CSS_PROP_HEIGHT;
-		hint->data.length.unit = CSS_UNIT_PX;
-		hint->data.length.value = INTTOFIX(150);
 		hint->status = CSS_HEIGHT_SET;
-		css_hint_advance(&hint);
-	} else {
-		set_dim = false;
-	}
-
-	err = dom_element_get_attribute(node,
-			corestring_dom_width, &attr);
-
-	if (err == DOM_NO_ERR && attr != NULL) {
-		if (parse_dimension(
-				(const char *)dom_string_data(attr), true,
-				&hint->data.length.value,
-				&hint->data.length.unit)) {
-			hint->prop = CSS_PROP_WIDTH;
-			hint->data.length.unit = CSS_UNIT_PX;
-			hint->status = CSS_WIDTH_SET;
-			css_hint_advance(&hint);
-			set_dim = true;
-		}
-		dom_string_unref(attr);
-	}
-	if (set_dim == false) {
-		/* canvas defaults to 300px wide */
-		hint->prop = CSS_PROP_WIDTH;
-		hint->data.length.unit = CSS_UNIT_PX;
-		hint->data.length.value = INTTOFIX(300);
-		hint->status = CSS_WIDTH_SET;
+		hint->data.length.value = INTTOFIX(rows);
+		hint->data.length.unit = CSS_UNIT_EM;
 		css_hint_advance(&hint);
 	}
 }
+
+/* A canvas' width/height attributes are its BITMAP size, not presentational
+ * hints: mapping them to the CSS properties left `height: 240px` standing
+ * after an author `width:100%; max-width:640px` overrode the width, so a
+ * scaled canvas kept its unscaled height (640x240 instead of 640x480).
+ * The attributes only feed the intrinsic size and ratio, which layout
+ * resolves per replaced-element rules -- see layout_canvas_dimensions(). */
 
 static void css_hint_width_input(
 		nscss_select_ctx *ctx,
@@ -1489,6 +1645,55 @@ static void css_hint_float(
 	}
 }
 
+/**
+ * float plus the 3px side margin the HTML rendering spec gives a floated
+ * replaced element (img/embed/iframe/object with align=left|right).
+ *
+ * Without it a floated icon touches the text it sits next to --
+ * menuetos.net's download list has `<img width=25 src=floppy40.jpg
+ * align=left>` immediately followed by its label. A table with align=left
+ * gets no such margin, which is why this is separate from css_hint_float().
+ *
+ * hspace, emitted just before this for <img>, is the author being explicit
+ * about the same margins, so it wins: skip the default when it is present.
+ */
+static void css_hint_float_replaced(
+		nscss_select_ctx *ctx,
+		dom_node *node)
+{
+	struct css_hint *hint;
+	dom_exception err;
+	dom_string *align;
+	bool left;
+
+	css_hint_float(ctx, node);
+
+	err = dom_element_get_attribute(node, corestring_dom_align, &align);
+	if (err != DOM_NO_ERR || align == NULL)
+		return;
+
+	left = dom_string_caseless_lwc_isequal(align, corestring_lwc_left);
+	if (left == false && dom_string_caseless_lwc_isequal(align,
+			corestring_lwc_right) == false) {
+		dom_string_unref(align);
+		return;
+	}
+	dom_string_unref(align);
+
+	err = dom_element_get_attribute(node, corestring_dom_hspace, &align);
+	if (err == DOM_NO_ERR && align != NULL) {
+		dom_string_unref(align);
+		return;
+	}
+
+	hint = &hint_ctx.hints[hint_ctx.len];
+	hint->prop = left ? CSS_PROP_MARGIN_RIGHT : CSS_PROP_MARGIN_LEFT;
+	hint->data.length.value = INTTOFIX(3);
+	hint->data.length.unit = CSS_UNIT_PX;
+	hint->status = CSS_MARGIN_SET;
+	css_hint_advance(&hint);
+}
+
 static void css_hint_caption_side(
 		nscss_select_ctx *ctx,
 		dom_node *node)
@@ -1661,6 +1866,9 @@ css_error node_presentational_hint(void *pw, void *node,
 		/* fall through */
 	case DOM_HTML_ELEMENT_TYPE_COL:
 		css_hint_vertical_align_table_cells(pw, node);
+		/* <col width>: what a fixed-layout table sizes its column by */
+		if (tag_type == DOM_HTML_ELEMENT_TYPE_COL)
+			css_hint_width(pw, node);
 		break;
 	case DOM_HTML_ELEMENT_TYPE_APPLET:
 	case DOM_HTML_ELEMENT_TYPE_IMG:
@@ -1672,7 +1880,7 @@ css_error node_presentational_hint(void *pw, void *node,
 		css_hint_height(pw, node);
 		css_hint_width(pw, node);
 		css_hint_vertical_align_replaced(pw, node);
-		css_hint_float(pw, node);
+		css_hint_float_replaced(pw, node);
 		break;
 	case DOM_HTML_ELEMENT_TYPE_P:
 	case DOM_HTML_ELEMENT_TYPE_H1:
@@ -1706,6 +1914,9 @@ css_error node_presentational_hint(void *pw, void *node,
 	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
 		css_hint_height_width_textarea(pw, node);
 		break;
+	case DOM_HTML_ELEMENT_TYPE_SELECT:
+		css_hint_height_select(pw, node);
+		break;
 	case DOM_HTML_ELEMENT_TYPE_INPUT:
 		css_hint_width_input(pw, node);
 		break;
@@ -1718,13 +1929,35 @@ css_error node_presentational_hint(void *pw, void *node,
 	case DOM_HTML_ELEMENT_TYPE_BODY:
 		css_hint_body_color(pw, node);
 		break;
-	case DOM_HTML_ELEMENT_TYPE_CANVAS:
-		css_hint_height_width_canvas(pw, node);
-		break;
 	case DOM_HTML_ELEMENT_TYPE_OL:
 		css_hint_list(pw, node);
 		break;
 	default:
+		/* An inline <svg> is a foreign element, so it has no HTML tag
+		 * type and never reached the width/height hints above: its box
+		 * was sized purely by the image object nsk_box_svg() builds.
+		 * When that object fails to decode -- an <use> pointing at an
+		 * external sprite is the common case (rozetka's "Каталог"
+		 * button) -- the box fell back to the default replaced size
+		 * and ballooned, pushing the button's label off-centre.
+		 * Browsers treat the width/height attributes as presentational
+		 * hints, so the declared size holds whatever the content does.
+		 */
+		if (tag_type == DOM_HTML_ELEMENT_TYPE__UNKNOWN) {
+			dom_string *nname = NULL;
+
+			if (dom_node_get_node_name(node, &nname) ==
+					DOM_NO_ERR && nname != NULL) {
+				if (strcasecmp(dom_string_data(nname),
+						"svg") == 0) {
+					css_hint_svg_height_width(pw, node);
+				}
+				dom_string_unref(nname);
+			}
+			/* Foreign elements are the only ones built with no
+			 * HTML type, so this is where an SVG subtree lands. */
+			css_hint_svg_paint(pw, node);
+		}
 		break;
 	}
 

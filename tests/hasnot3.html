@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hasnot3</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}
+span[class^=cp]{display:inline-block;height:0}
+/* Does the enclosing :not() invert what is INSIDE the :has() argument?
+   If it does, a second negation there cancels it and the answers flip. */
+#p .lc:has(textarea:not(:placeholder-shown)) .cpp{height:21px}
+#q .lc:not(:has(textarea:not(:placeholder-shown))) .cpq{height:22px}
+/* other pseudo-classes inside a negated :has() */
+#r .lc:not(:has(textarea:enabled)) .cpr{height:23px}
+#s .lc:not(:has(span:first-child)) .cps{height:24px}
+#t .lc:not(:has([placeholder])) .cpt{height:25px}
+/* and the state one, for the record */
+#u .lc:not(:has(textarea:placeholder-shown)) .cpu{height:26px}
+</style>
+<pre id="out">running...</pre>
+
+<div id="p"><div class="lc"><span class="cpp">p</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="q"><div class="lc"><span class="cpq">q</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="r"><div class="lc"><span class="cpr">r</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="s"><div class="lc"><span class="cps">s</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="t"><div class="lc"><span class="cpt">t</span><span><textarea placeholder="hint"></textarea></span></div></div>
+<div id="u"><div class="lc"><span class="cpu">u</span><span><textarea placeholder="hint"></textarea></span></div></div>
+
+<script>
+var lines = [], fails = 0;
+function say(s) { lines.push(s); try { console.log('HN3 ' + s); } catch (e) {} }
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+setTimeout(function () {
+  function h(id, c) {
+    return getComputedStyle(document.querySelector('#' + id + ' .' + c)).height;
+  }
+  chk('p  :has(textarea:not(:placeholder-shown))       no', h('p', 'cpp'), '0px');
+  chk('q  :not(:has(textarea:not(:placeholder-shown))) yes', h('q', 'cpq'), '22px');
+  chk('r  :not(:has(textarea:enabled))                 no', h('r', 'cpr'), '0px');
+  chk('s  :not(:has(span:first-child))                 no', h('s', 'cps'), '0px');
+  chk('t  :not(:has([placeholder]))                    no', h('t', 'cpt'), '0px');
+  chk('u  :not(:has(textarea:placeholder-shown))       no', h('u', 'cpu'), '0px');
+  say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+  document.getElementById('out').textContent = lines.join('\n');
+}, 350);
+</script>

@@ -37,6 +37,26 @@ interface MouseEvent : UIEvent {
     // Introduced in this specification
     readonly    attribute unsigned short buttons;
     boolean getModifierState (DOMString keyArg);
+    // CSSOM View: document-relative coordinates, and the clientX/clientY
+    // aliases. Scripts positioning menus and tooltips reach for these first.
+    readonly    attribute long           pageX;
+    readonly    attribute long           pageY;
+    readonly    attribute long           x;
+    readonly    attribute long           y;
+    // ColibriOS: the legacy button number, 1/2/3 rather than button's 0/1/2,
+    // and 0 when no button is pressed. Declared here rather than being left
+    // to the UIEvent stub the spec puts it under, because an own attribute on
+    // MouseEvent is what shadows that stub.
+    //
+    // Deprecated for twenty years and still the first thing a mouse handler
+    // reads. CodeMirror's e_button() is the case in hand: `var b = e.which;
+    // if (b == null) { legacy IE bitmask on e.button }`. Undefined `which`
+    // sent it down the IE path, where a left press (button === 0) fails every
+    // bit test, so it returned undefined -- and onMouseDown's `if (button ==
+    // 1)` then matched nothing at all. No selection, no focus, no
+    // preventDefault, and no error either: beautifier.io's editor took the
+    // click and did absolutely nothing with it.
+    readonly    attribute unsigned long  which;
 };
 
 dictionary MouseEventInit : EventModifierInit {
@@ -183,3 +203,48 @@ interface MutationEvent : Event {
     void initMutationEvent (DOMString typeArg, boolean bubblesArg, boolean cancelableArg, Node? relatedNodeArg, DOMString prevValueArg, DOMString newValueArg, DOMString attrNameArg, unsigned short attrChangeArg);
 };
 
+
+// Pointer Events (https://www.w3.org/TR/pointerevents/).
+//
+// Everything below MouseEvent is a device description, and the device here is
+// always the one mouse: a single primary pointer, no tilt, no contact area.
+// The interface still has to exist, because a page that listens for
+// pointerdown instead of mousedown is otherwise deaf to the pointer entirely.
+[Constructor(DOMString typeArg, optional PointerEventInit pointerEventInitDict)]
+interface PointerEvent : MouseEvent {
+    readonly    attribute long             pointerId;
+    readonly    attribute double           width;
+    readonly    attribute double           height;
+    readonly    attribute float            pressure;
+    readonly    attribute float            tangentialPressure;
+    readonly    attribute long             tiltX;
+    readonly    attribute long             tiltY;
+    readonly    attribute long             twist;
+    readonly    attribute double           altitudeAngle;
+    readonly    attribute double           azimuthAngle;
+    readonly    attribute DOMString        pointerType;
+    readonly    attribute boolean          isPrimary;
+    sequence<PointerEvent> getCoalescedEvents ();
+    sequence<PointerEvent> getPredictedEvents ();
+};
+
+dictionary PointerEventInit : MouseEventInit {
+    long      pointerId = 0;
+    double    width = 1;
+    double    height = 1;
+    float     pressure = 0;
+    float     tangentialPressure = 0;
+    long      tiltX = 0;
+    long      tiltY = 0;
+    long      twist = 0;
+    DOMString pointerType = "";
+    boolean   isPrimary = false;
+};
+
+// Pointer capture. Element rather than a mixin, which is where the spec puts
+// it and where scripts look for it.
+partial interface Element {
+    void setPointerCapture (long pointerId);
+    void releasePointerCapture (long pointerId);
+    boolean hasPointerCapture (long pointerId);
+};

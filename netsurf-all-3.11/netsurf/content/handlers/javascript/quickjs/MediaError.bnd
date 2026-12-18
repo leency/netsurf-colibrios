@@ -1,0 +1,26 @@
+/* MediaError binding using duktape and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Copyright 2026 KolibriOS NetSurf port
+ */
+
+/*
+ * The object HTMLMediaElement.error hands back once a load has been asked
+ * for and has failed. There is only ever one reason for the failure here --
+ * nothing can be decoded -- so the code is always MEDIA_ERR_SRC_NOT_SUPPORTED,
+ * which is what a browser also reports for a source it cannot play.
+ *
+ * The constants themselves live on the prototype; nsgenbind emits them from
+ * the IDL, so only the instance state is needed here.
+ */
+
+init MediaError();
+
+getter MediaError::code()
+%{
+	return JS_NewUint32(ctx, 4 /* MEDIA_ERR_SRC_NOT_SUPPORTED */);
+%}

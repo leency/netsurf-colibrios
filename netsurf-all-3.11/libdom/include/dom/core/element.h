@@ -20,6 +20,36 @@ struct dom_type_info;
 
 typedef struct dom_element dom_element;
 
+/* Port hardening (x.com, 2026-08-26): callers all over the tree hand these
+ * inlines whatever dom_node they hold -- the root box's node is the
+ * #document, a text box's node is a Text -- and on a non-element the vtable
+ * slot a dom_element_* method occupies belongs to a DIFFERENT method with a
+ * different signature. Two were caught in the wild: get_attribute on a
+ * Document dispatched get_implementation(), which wrote a pointer to the
+ * literal "libdom" over corestring_dom_class's refcount; get_tag_name on a
+ * Document dispatched get_doctype(), whose returned NODE was then read as a
+ * dom_string and the byte-length came out 0x34000000. The node's type sits
+ * at a fixed offset in the internal struct (five pointers: base,
+ * protect vtable, name, value -- asserted in src/core/node.c), so one load refuses the
+ * whole misdispatch class. Out-params are left untouched: every caller in
+ * the tree initialises them and checks the exception. */
+/* base 8 + protect vtable 4 + name 4 + value 4 on the 32-bit target --
+ * but all five of those are pointers, so say so rather than writing
+ * 20. The literal made every HOST harness that links libdom fail to
+ * BUILD, on the static assertion in src/core/node.c that exists to
+ * catch exactly this: the offset is 40 in a 64-bit build, so
+ * attrtest, hastest and the rest stopped compiling and quietly ran
+ * whatever .exe was last built. */
+#define NSK_DOM_ELEMENT_TYPE_OFFSET (5 * sizeof(void *))
+
+#define NSK_DOM_ELEMENT_GUARD(e) \
+	do { \
+		if (*(const uint32_t *) ((const char *) (e) + \
+				NSK_DOM_ELEMENT_TYPE_OFFSET) != \
+				(uint32_t) DOM_ELEMENT_NODE) \
+			return DOM_NOT_SUPPORTED_ERR; \
+	} while (0)
+
 /* The DOMElement vtable */
 typedef struct dom_element_vtable {
 	struct dom_node_vtable base;
@@ -101,6 +131,7 @@ typedef struct dom_element_vtable {
 static inline dom_exception dom_element_get_tag_name(
 		struct dom_element *element, dom_string **name)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_tag_name(element, name);
 }
@@ -108,9 +139,10 @@ static inline dom_exception dom_element_get_tag_name(
 		(dom_element *) (e), (n))
 
 static inline dom_exception dom_element_get_attribute(
-		struct dom_element *element, dom_string *name, 
+		struct dom_element *element, dom_string *name,
 		dom_string **value)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_attribute(element, name, value);
 }
@@ -121,6 +153,7 @@ static inline dom_exception dom_element_set_attribute(
 		struct dom_element *element, dom_string *name, 
 		dom_string *value)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_set_attribute(element, name, value);
 }
@@ -130,6 +163,7 @@ static inline dom_exception dom_element_set_attribute(
 static inline dom_exception dom_element_remove_attribute(
 		struct dom_element *element, dom_string *name)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_remove_attribute(element, name);
 }
@@ -140,6 +174,7 @@ static inline dom_exception dom_element_get_attribute_node(
 		struct dom_element *element, dom_string *name, 
 		struct dom_attr **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_attribute_node(element, name, result);
 }
@@ -151,6 +186,7 @@ static inline dom_exception dom_element_set_attribute_node(
 		struct dom_element *element, struct dom_attr *attr, 
 		struct dom_attr **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_set_attribute_node(element, attr, result);
 }
@@ -162,6 +198,7 @@ static inline dom_exception dom_element_remove_attribute_node(
 		struct dom_element *element, struct dom_attr *attr, 
 		struct dom_attr **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_remove_attribute_node(element, attr, 
 			result);
@@ -175,6 +212,7 @@ static inline dom_exception dom_element_get_elements_by_tag_name(
 		struct dom_element *element, dom_string *name,
 		struct dom_nodelist **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_elements_by_tag_name(element, name,
 			result);
@@ -187,6 +225,7 @@ static inline dom_exception dom_element_get_attribute_ns(
 		struct dom_element *element, dom_string *namespace, 
 		dom_string *localname, dom_string **value)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_attribute_ns(element, namespace, 
 			localname, value);
@@ -199,6 +238,7 @@ static inline dom_exception dom_element_set_attribute_ns(
 		struct dom_element *element, dom_string *namespace, 
 		dom_string *qname, dom_string *value)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_set_attribute_ns(element, namespace, 
 			qname, value);
@@ -212,6 +252,7 @@ static inline dom_exception dom_element_remove_attribute_ns(
 		struct dom_element *element, dom_string *namespace, 
 		dom_string *localname)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_remove_attribute_ns(element, namespace, 
 			localname);
@@ -225,6 +266,7 @@ static inline dom_exception dom_element_get_attribute_node_ns(
 		struct dom_element *element, dom_string *namespace, 
 		dom_string *localname, struct dom_attr **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_attribute_node_ns(element, namespace, 
 			localname, result);
@@ -238,6 +280,7 @@ static inline dom_exception dom_element_set_attribute_node_ns(
 		struct dom_element *element, struct dom_attr *attr, 
 		struct dom_attr **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_set_attribute_node_ns(element, attr,
 			result);
@@ -250,6 +293,7 @@ static inline dom_exception dom_element_get_elements_by_tag_name_ns(
 		struct dom_element *element, dom_string *namespace,
 		dom_string *localname, struct dom_nodelist **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_elements_by_tag_name_ns(element, 
 			namespace, localname, result);
@@ -262,6 +306,7 @@ static inline dom_exception dom_element_has_attribute(
 		struct dom_element *element, dom_string *name, 
 		bool *result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_has_attribute(element, name, result);
 }
@@ -272,6 +317,7 @@ static inline dom_exception dom_element_has_attribute_ns(
 		struct dom_element *element, dom_string *namespace, 
 		dom_string *localname, bool *result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_has_attribute_ns(element, namespace, 
 			localname, result);
@@ -282,6 +328,7 @@ static inline dom_exception dom_element_has_attribute_ns(
 static inline dom_exception dom_element_get_schema_type_info(
 		struct dom_element *element, struct dom_type_info **result)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_schema_type_info(element, result);
 }
@@ -293,6 +340,7 @@ static inline dom_exception dom_element_set_id_attribute(
 		struct dom_element *element, dom_string *name, 
 		bool is_id)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_set_id_attribute(element, name, is_id);
 }
@@ -304,6 +352,7 @@ static inline dom_exception dom_element_set_id_attribute_ns(
 		struct dom_element *element, dom_string *namespace, 
 		dom_string *localname, bool is_id)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_set_id_attribute_ns(element, namespace,
 			localname, is_id);
@@ -316,6 +365,7 @@ static inline dom_exception dom_element_set_id_attribute_node(
 		struct dom_element *element, struct dom_attr *id_attr, 
 		bool is_id)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_set_id_attribute_node(element, id_attr,
 			is_id);
@@ -328,6 +378,7 @@ static inline dom_exception dom_element_get_classes(
 		struct dom_element *element,
 		lwc_string ***classes, uint32_t *n_classes)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_get_classes(element, classes, n_classes);
 }
@@ -338,6 +389,7 @@ static inline dom_exception dom_element_get_classes(
 static inline dom_exception dom_element_has_class(
 		struct dom_element *element, lwc_string *name, bool *match)
 {
+	NSK_DOM_ELEMENT_GUARD(element);
 	return ((dom_element_vtable *) ((dom_node *) element)->vtable)->
 			dom_element_has_class(element, name, match);
 }

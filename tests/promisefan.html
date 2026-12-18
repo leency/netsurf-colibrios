@@ -1,0 +1,100 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>promisefan</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- Reddit's partial requests resolve their fetch and the generator waiting on
+     it never resumes -- with or without a macrotask hop, so it is not when the
+     continuation is scheduled. The one thing left in that path is HOW MANY
+     continuations a single promise carries: faceplate awaits the fetch through
+     `Promise.resolve(p).then(u, d)`, which is a second reaction on a promise
+     the fetch polyfill (and, while probing, the probe) already subscribed to.
+     A promise that only remembers its first reaction would behave exactly like
+     this. -->
+
+<script>
+var lines = [], fails = 0, pending = 0;
+function say(s) {
+  lines.push(s);
+  try { console.log('PF ' + s); } catch (e) {}
+  var o = document.getElementById('out');
+  if (o) { o.textContent = lines.join('\n'); }
+}
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+
+function collect(label, make, expect, done) {
+  var got = [];
+  var p = make();
+  p.then(function (v) { got.push('A' + v); });
+  p.then(function (v) { got.push('B' + v); });
+  Promise.resolve(p).then(function (v) { got.push('C' + v); });
+  p.then(function (v) { got.push('D' + v); });
+  setTimeout(function () {
+    chk(label, got.sort().join(','), expect);
+    done();
+  }, 3000);
+}
+
+var steps = [
+  /* already resolved when the reactions are added */
+  function (next) {
+    collect('1 four reactions on a resolved promise',
+      function () { return Promise.resolve(1); }, 'A1,B1,C1,D1', next);
+  },
+  /* resolved later, from a timer */
+  function (next) {
+    collect('2 four reactions, resolved from a timer',
+      function () {
+        return new Promise(function (r) {
+          setTimeout(function () { r(2); }, 300);
+        });
+      }, 'A2,B2,C2,D2', next);
+  },
+  /* resolved later, from the network -- the shape faceplate is in */
+  function (next) {
+    collect('3 four reactions on a fetch()',
+      function () {
+        return fetch('phshown.html').then(function (r) { return r.status; });
+      }, 'A200,B200,C200,D200', next);
+  },
+  /* the raw fetch promise, subscribed twice */
+  function (next) {
+    var got = [];
+    var p = fetch('hasnot.html');
+    p.then(function (r) { got.push('first' + r.status); });
+    Promise.resolve(p).then(function (r) { got.push('second' + r.status); });
+    setTimeout(function () {
+      chk('4 two reactions on the raw fetch promise', got.sort().join(','),
+          'first200,second200');
+      next();
+    }, 3000);
+  },
+  /* a second reaction added only AFTER the first one has run */
+  function (next) {
+    var p = fetch('slot.html');
+    var got = [];
+    p.then(function (r) {
+      got.push('early' + r.status);
+      p.then(function (r2) { got.push('late' + r2.status); });
+    });
+    setTimeout(function () {
+      chk('5 a reaction added after the promise settled', got.sort().join(','),
+          'early200,late200');
+      next();
+    }, 3000);
+  }
+];
+
+(function run(i) {
+  if (i >= steps.length) {
+    say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+    return;
+  }
+  steps[i](function () { run(i + 1); });
+}(0));
+</script>

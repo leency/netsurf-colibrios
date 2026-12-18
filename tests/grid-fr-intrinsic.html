@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8>
+<title>fr tracks under an intrinsic width</title>
+<style>
+  body { font: 16px/1.25 sans-serif; margin: 8px; }
+  .g { display: inline-grid; grid-template-columns: repeat(2, 1fr); gap: 16px;
+       background: #eef; }
+  .g > div { background: #ccf; white-space: normal; }
+  /* Reference: 200px + 300px items. Two 1fr columns must BOTH be 300 wide,
+   * so the grid is 300+300+16 = 616 -- not 200+300+16 = 516. */
+  .a { width: 200px; height: 20px; }
+  .b { width: 300px; height: 20px; }
+  #out { font: 12px monospace; white-space: pre; }
+</style>
+<div class="g" id="g"><div class="a"></div><div class="b"></div></div>
+<div id="out">running...</div>
+<script>
+window.onload = function () {
+  var g = document.getElementById('g');
+  var kids = g.children;
+  var want = 616;
+  var got = Math.round(g.getBoundingClientRect().width);
+  document.getElementById('out').textContent =
+    'grid width = ' + got + ' (want ' + want + ')\n' +
+    'col pitch = ' + Math.round(kids[1].getBoundingClientRect().left -
+      kids[0].getBoundingClientRect().left) + ' (want 316)\n' +
+    'item widths = ' + Math.round(kids[0].getBoundingClientRect().width) +
+      ', ' + Math.round(kids[1].getBoundingClientRect().width) + '\n' +
+    (got === want ? 'PASS' : 'FAIL');
+};
+</script>

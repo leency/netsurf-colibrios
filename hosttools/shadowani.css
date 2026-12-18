@@ -1,0 +1,14 @@
+:host { visibility: hidden; }
+:host{visibility:visible}
+:host,:root{--glnv-rtl-direction:-1}
+:host(.open) .panel{display:block}
+:host-context(.dark) .p{color:#fff}
+::slotted(span){color:red}
+.a::part(x){color:red}
+._hero_2{height:100vh;position:sticky;top:0;opacity:0;will-change:opacity,transform;animation:.7s cubic-bezier(.37,.34,.26,.9) 1 _background-entry_1;animation-fill-mode:forwards;animation-delay:.2s}
+._txt_54{opacity:0;animation:.7s ease 1 _text-entry_1;animation-fill-mode:forwards}
+.fadeout{opacity:1;animation:fade 1s forwards}
+.reset{opacity:0;animation:none}
+.plain{opacity:0}
+@keyframes k{from{opacity:0}to{opacity:1;visibility:hidden}}
+@media (prefers-reduced-motion: reduce){._hero_2{animation-name:_none_1;opacity:1}}

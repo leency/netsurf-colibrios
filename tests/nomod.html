@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>nomodule / noModule / javaEnabled</title>
+<!-- Three things tv.apple.com needs and this port did not have:
+
+     1. navigator.javaEnabled() is a METHOD (HTML NavigatorPlugins). It was a
+        readonly attribute here, so ac-analytics threw
+        "Object.javaEnabled is not a function" mid-submit.
+     2. "noModule" in a script element is THE feature test for module
+        support. MusicKit read it as false and loaded the components bundle
+        without type="module"; the bundle is `export * from ...`, so it died
+        with "unsupported keyword: export".
+     3. A classic script carrying `nomodule` must NOT run in a browser that
+        runs modules -- otherwise vite's legacy build executes alongside the
+        module build and the whole application runs twice. -->
+<style>body{font:14px sans-serif;padding:16px}pre{background:#eee;padding:8px}</style>
+
+<script nomodule>window.legacyRan = true;</script>
+<script type="module">window.moduleRan = true;</script>
+
+<pre id="out">running...</pre>
+<script>
+window.onload = function () {
+	var s = document.createElement('script');
+	var lines = [], fails = 0;
+	function t(name, cond, got) {
+		lines.push((cond ? 'ok   ' : 'FAIL ') + name +
+			(got === undefined ? '' : '  (' + got + ')'));
+		if (!cond) fails++;
+	}
+
+	t('typeof navigator.javaEnabled', typeof navigator.javaEnabled === 'function',
+		typeof navigator.javaEnabled);
+	t('navigator.javaEnabled() === false',
+		typeof navigator.javaEnabled === 'function' &&
+		navigator.javaEnabled() === false);
+
+	t('"noModule" in script element', 'noModule' in s);
+	t('noModule defaults false', s.noModule === false, String(s.noModule));
+	s.noModule = true;
+	t('noModule reflects the attribute', s.hasAttribute('nomodule'));
+	s.noModule = false;
+	t('clearing noModule removes it', !s.hasAttribute('nomodule'));
+
+	t('module script ran', window.moduleRan === true);
+	t('nomodule script skipped', window.legacyRan === undefined,
+		'legacyRan=' + window.legacyRan);
+
+	lines.push(fails ? 'FAIL (' + fails + ')' : 'PASS');
+	document.getElementById('out').textContent = lines.join('\n');
+};
+</script>

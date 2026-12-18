@@ -1,0 +1,136 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
+<html>
+<head>
+<title>Webbin' the Internets</title>
+<style type="text/css">
+
+html,body{margin:0;padding:0;}
+
+body{color:#000;background:#fff;font-family:sans-serif;margin:0 auto;}
+
+a:link{text-decoration:underline;color:#004e92;}
+a:visited{text-decoration:underline;color:#60a;}
+a:hover{text-decoration:none;}
+a:active{text-decoration:underline;color:#f00;}
+
+.websearch{
+	margin:1.5em auto;
+	padding:1.2em 0.3em;
+	background:#d8e2ff;
+	border:2px solid #c5d3ff;
+	width:80%;
+	text-align:center;
+}
+
+input {
+	padding: 4px 6px;
+	margin:2px;
+	color:#000;
+	border-width: 2px;
+}
+input[type=text]{
+	border-color: #b6c7ff;
+	border-style: solid;
+	background: #f9faff;
+}
+input[type=submit]{
+	border-color: #cedaff;
+	border-style: outset;
+	background: #cedaff;
+}
+
+.newlinks, .websearch {
+	max-width: 650px;
+}
+
+.newlinks.top {
+	max-width: 540px;
+}
+
+.header { 
+	background: linear-gradient(to bottom, #83a8ff, #ffffff);
+	width: 100%;
+	text-align: center;
+	height: 146px;
+}
+.newlinks {
+	width: auto;
+	display: flex;
+	justify-content: space-between;
+	list-style: none;
+	margin: auto;
+	text-align: center;
+}
+img {
+	padding-top: 35px;
+	padding-bottom: 50px;
+}
+ul {
+	padding-left: 0;
+}
+li {
+	display: inline-block;
+	padding: 0 5px 10px 10px;
+}
+.intro{
+	width: 90%;
+	margin:1em auto;
+	color:#666;
+	text-align: center;
+}
+footer {
+	padding-right: 10px;
+}
+footer, footer a {
+	text-align: right;
+	color: #aaa !important;
+	font-size: smaller;
+}
+</style>
+</head>
+
+<body>
+<div class="header">
+	<img src="about:logo" width="266" height="61">
+</div>
+
+<ul class="newlinks top">
+<li><kosicon n=58>&thinsp;<a href="http://kolibrios.org/download">KolibriOS</a>
+<li><kosicon n=13>&thinsp;<a href="http://board.kolibrios.org/">Forum</a>
+<li><kosicon n=09>&thinsp;<a href="http://builds.kolibrios.org/">Night-Builds</a>
+<li><kosicon n=18>&thinsp;<a href="http://wiki.kolibrios.org/">Wiki</a>
+<li><kosicon n=54>&thinsp;<a href="http://git.kolibrios.org/KolibriOS/kolibrios">Git</a>
+<li><kosicon n=50>&thinsp;<a href="http://ftp.kolibrios.org/">FTP</a>
+</ul>
+
+<p class="intro">NetSurf is a small, fast open source web browser.</p>
+
+<form method="get" action="https://html.duckduckgo.com/html/">
+<div class="websearch">
+<input type="text" name="q" id="q" size="42" maxlength="255" placeholder="Search the web...">
+<input type="submit" value="Search" name="btnG">
+</div>
+</form>
+
+<div class="newlinks">
+	<ul>
+	<li><a href="http://menuetos.net/">MenuetOS</a></li>
+	<li><a href="http://board.flatassembler.net/index.php">FASM Forum</a></li>
+	<li><a href="http://th99.infania.net">Total Hardware</a></li>
+	<li><a href="https://old.reddit.com/">Old Reddit</a></li>
+	<li><a href=https://www.notebookcheck.com/>Notebookcheck</a></li>
+	<li><a href=http://www.tomshardware.com>Tom's Hardware</a></li>
+	<li><a href=https://www.osnews.com>OSNews</a></li>
+	<li><a href=http://www.bbc.com>BBC</a></li>
+	</ul>
+</div>
+
+<footer>
+NetSurf is licensed under GNU GPL 2.0<br>
+Source code: <a href=https://git.colibrios.org/>https://git.colibrios.org/</a>
+</footer>
+
+</div>
+
+</body>
+</html>

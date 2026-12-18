@@ -32,6 +32,7 @@ static struct {
 	{ 0, "Windows-1256", SLEN("Windows-1256"), w1256 },
 	{ 0, "Windows-1257", SLEN("Windows-1257"), w1257 },
 	{ 0, "Windows-1258", SLEN("Windows-1258"), w1258 },
+	{ 0, "IBM866", SLEN("IBM866"), ibm866 },
 };
 
 /**

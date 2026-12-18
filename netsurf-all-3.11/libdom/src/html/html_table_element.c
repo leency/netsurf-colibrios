@@ -299,8 +299,10 @@ dom_exception dom_html_table_element_set_t_head(
 	if (check_node == NULL) {
 		return DOM_HIERARCHY_REQUEST_ERR;
 	}
+	/* The assigned node must be a THEAD -- comparing against CAPTION
+	 * here made every tHead assignment raise HIERARCHY_REQUEST_ERR. */
 	if (!dom_string_caseless_isequal(
-			doc->elements[DOM_HTML_ELEMENT_TYPE_CAPTION],
+			doc->elements[DOM_HTML_ELEMENT_TYPE_THEAD],
 			check_node->name)) {
 		return DOM_HIERARCHY_REQUEST_ERR;
 	}
@@ -804,32 +806,40 @@ dom_exception dom_html_table_element_insert_row(
 			return exp;
 		}
 
-		exp = dom_html_table_section_element_get_rows(t_head, &rows);
-		if(exp != DOM_NO_ERR) {
-			dom_node_unref(t_head);
-			return exp;
-		}
-
-		exp = dom_html_collection_get_length(rows, &section_len);
-		dom_html_collection_unref(rows);
-		if(exp != DOM_NO_ERR) {
-			dom_node_unref(t_head);
-			return exp;
-		}
-
-		if(window_len + section_len > (uint32_t)index ||
-				window_len + section_len == len) {
-			exp = dom_html_table_section_element_insert_row(t_head,
-					index-window_len, &row);
-			dom_node_unref(t_head);
-			if (exp == DOM_NO_ERR) {
-				*row_out = row;
+		/* A table with rows need not have a thead: get_t_head()
+		 * reports that as DOM_NO_ERR with a NULL section, and
+		 * walking a NULL section's rows dereferenced NULL here. */
+		if (t_head != NULL) {
+			exp = dom_html_table_section_element_get_rows(t_head,
+					&rows);
+			if(exp != DOM_NO_ERR) {
+				dom_node_unref(t_head);
+				return exp;
 			}
-			return exp;
-		}
-		dom_node_unref(t_head);
 
-		window_len += section_len;
+			exp = dom_html_collection_get_length(rows,
+					&section_len);
+			dom_html_collection_unref(rows);
+			if(exp != DOM_NO_ERR) {
+				dom_node_unref(t_head);
+				return exp;
+			}
+
+			if(window_len + section_len > (uint32_t)index ||
+					window_len + section_len == len) {
+				exp = dom_html_table_section_element_insert_row(
+						t_head,
+						index-window_len, &row);
+				dom_node_unref(t_head);
+				if (exp == DOM_NO_ERR) {
+					*row_out = row;
+				}
+				return exp;
+			}
+			dom_node_unref(t_head);
+
+			window_len += section_len;
+		}
 
 		n = (dom_node_internal *)element;
 
@@ -870,30 +880,35 @@ dom_exception dom_html_table_element_insert_row(
 			return exp;
 		}
 
-		exp = dom_html_table_section_element_get_rows(t_foot, &rows);
-		if(exp != DOM_NO_ERR) {
-			dom_node_unref(t_foot);
-			return exp;
-		}
-
-		exp = dom_html_collection_get_length(rows, &section_len);
-		dom_html_collection_unref(rows);
-		if(exp != DOM_NO_ERR) {
-			dom_node_unref(t_foot);
-			return exp;
-		}
-
-		if(window_len + section_len > (uint32_t)index ||
-				window_len +section_len == len) {
-			exp = dom_html_table_section_element_insert_row(t_foot,
-					index-window_len, &row);
-			dom_node_unref(t_foot);
-			if (exp == DOM_NO_ERR) {
-				*row_out = row;
+		if (t_foot != NULL) {
+			exp = dom_html_table_section_element_get_rows(t_foot,
+					&rows);
+			if(exp != DOM_NO_ERR) {
+				dom_node_unref(t_foot);
+				return exp;
 			}
-			return exp;
+
+			exp = dom_html_collection_get_length(rows,
+					&section_len);
+			dom_html_collection_unref(rows);
+			if(exp != DOM_NO_ERR) {
+				dom_node_unref(t_foot);
+				return exp;
+			}
+
+			if(window_len + section_len > (uint32_t)index ||
+					window_len +section_len == len) {
+				exp = dom_html_table_section_element_insert_row(
+						t_foot,
+						index-window_len, &row);
+				dom_node_unref(t_foot);
+				if (exp == DOM_NO_ERR) {
+					*row_out = row;
+				}
+				return exp;
+			}
+			dom_node_unref(t_foot);
 		}
-		dom_node_unref(t_foot);
 		exp = DOM_INDEX_SIZE_ERR;
 	}
 
@@ -942,28 +957,33 @@ dom_exception dom_html_table_element_delete_row(
 		if(exp != DOM_NO_ERR)
 			return exp;
 
-		exp = dom_html_table_section_element_get_rows(t_head, &rows);
-		if (exp != DOM_NO_ERR) {
-			dom_node_unref(t_head);
-			return DOM_NO_ERR;
-		}
+		/* No thead is a normal state, not a NULL to walk. */
+		if (t_head != NULL) {
+			exp = dom_html_table_section_element_get_rows(t_head,
+					&rows);
+			if (exp != DOM_NO_ERR) {
+				dom_node_unref(t_head);
+				return exp;
+			}
 
-		exp = dom_html_collection_get_length(rows, &section_len);
-		dom_html_collection_unref(rows);
-		if(exp != DOM_NO_ERR) {
-			dom_node_unref(t_head);
-			return exp;
-		}
+			exp = dom_html_collection_get_length(rows,
+					&section_len);
+			dom_html_collection_unref(rows);
+			if(exp != DOM_NO_ERR) {
+				dom_node_unref(t_head);
+				return exp;
+			}
 
-		if(window_len + section_len > (uint32_t)index) {
-			exp = dom_html_table_section_element_delete_row(t_head,
-					index-window_len);
+			if(window_len + section_len > (uint32_t)index) {
+				exp = dom_html_table_section_element_delete_row(
+						t_head, index-window_len);
+				dom_node_unref(t_head);
+				return exp;
+			}
 			dom_node_unref(t_head);
-			return exp;
-		}
-		dom_node_unref(t_head);
 
-		window_len += section_len;
+			window_len += section_len;
+		}
 		n = (dom_node_internal *)element;
 
 		for (n = n->first_child; n != NULL; n = n->next) {
@@ -995,23 +1015,28 @@ dom_exception dom_html_table_element_delete_row(
 		if(exp != DOM_NO_ERR)
 			return exp;
 
-		exp = dom_html_table_section_element_get_rows(t_foot, &rows);
-		if(exp != DOM_NO_ERR) {
-			dom_node_unref(t_foot);
-			return exp;
-		}
-		exp = dom_html_collection_get_length(rows, &section_len);
-		dom_html_collection_unref(rows);
-		if (exp != DOM_NO_ERR) {
-			dom_node_unref(t_foot);
-			return exp;
-		}
+		if (t_foot != NULL) {
+			exp = dom_html_table_section_element_get_rows(t_foot,
+					&rows);
+			if(exp != DOM_NO_ERR) {
+				dom_node_unref(t_foot);
+				return exp;
+			}
+			exp = dom_html_collection_get_length(rows,
+					&section_len);
+			dom_html_collection_unref(rows);
+			if (exp != DOM_NO_ERR) {
+				dom_node_unref(t_foot);
+				return exp;
+			}
 
-		if(window_len + section_len > (uint32_t)index) {
-			exp = dom_html_table_section_element_delete_row(t_foot,
-					index-window_len);
+			if(window_len + section_len > (uint32_t)index) {
+				exp = dom_html_table_section_element_delete_row(
+						t_foot, index-window_len);
+				dom_node_unref(t_foot);
+				return exp;
+			}
 			dom_node_unref(t_foot);
-			return exp;
 		}
 		return DOM_INDEX_SIZE_ERR;
 	}

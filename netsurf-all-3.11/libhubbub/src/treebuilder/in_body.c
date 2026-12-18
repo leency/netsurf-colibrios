@@ -322,10 +322,18 @@ hubbub_error process_start_tag(hubbub_treebuilder *treebuilder,
 				current_table(treebuilder)].tainted = false;
 			treebuilder->context.mode = IN_TABLE;
 		}
-	} else if (type == AREA || type == BASEFONT || 
-			type == BGSOUND || type == BR || 
+	} else if (type == AREA || type == BASEFONT ||
+			type == BGSOUND || type == BR ||
 			type == EMBED || type == IMG || type == INPUT ||
-			type == PARAM || type == SPACER || type == WBR) {
+			type == KOSICON ||
+			type == PARAM || type == SOURCE || type == SPACER ||
+			type == TRACK || type == WBR) {
+		/* KOSICON is the ColibriOS <kosicon n=X> icon extension. It is
+		 * written unclosed, like <img>, so it has to be void here: left
+		 * as an unknown element it went on the stack of open elements
+		 * and swallowed the whole rest of its parent, which put the
+		 * following text inside the icon's box and leaked the icon's
+		 * non-inherited properties onto it. */
 		err = reconstruct_active_formatting_list(treebuilder);
 		if (err != HUBBUB_OK)
 			return err;
@@ -467,6 +475,7 @@ hubbub_error process_end_tag(hubbub_treebuilder *treebuilder,
 			type == IMAGE || type == IMG ||
 			type == INPUT || type == ISINDEX ||
 			type == NOEMBED || type == NOFRAMES ||
+			type == KOSICON ||
 			type == PARAM || type == SELECT ||
 			type == SPACER || type == TABLE ||
 			type == TEXTAREA || type == WBR ||
@@ -2362,12 +2371,43 @@ hubbub_error process_0br_in_body(hubbub_treebuilder *treebuilder)
 }
 
 /**
+ * Whether the generic end tag walk has to give up at a stack entry
+ *
+ * The walk stops at a "special" element, and the special category is a list
+ * of HTML elements plus a few integration points -- never a foreign element
+ * that merely shares an HTML name. An entry's type comes from its tag name
+ * alone, so SVG's <image> is IMAGE and SVG's <style> is STYLE, and taking
+ * them for special swallowed every end tag behind them: lit writes
+ * `<image href=...>` without the slash, the </svg> and </span>s after it
+ * were ignored, and the next <span> broke out of foreign content INTO the
+ * avatar -- reddit's post author and the highlight card's vote line drawn
+ * inside a 24px avatar, centred off its left edge (2026-09-11).
+ */
+static bool generic_end_stops_at(const element_context *e)
+{
+	switch (e->ns) {
+	case HUBBUB_NS_HTML:
+		return !is_formatting_element(e->type) &&
+				!is_phrasing_element(e->type);
+	case HUBBUB_NS_SVG:
+		return e->type == FOREIGNOBJECT || e->type == DESC ||
+				e->type == TITLE;
+	case HUBBUB_NS_MATHML:
+		return e->type == MI || e->type == MO || e->type == MN ||
+				e->type == MS || e->type == MTEXT ||
+				e->type == ANNOTATION_XML;
+	default:
+		return false;
+	}
+}
+
+/**
  * Process a generic end tag as if in "in body"
  *
  * \param treebuilder  The treebuilder instance
  * \param type         The element type
  */
-hubbub_error process_0generic_in_body(hubbub_treebuilder *treebuilder, 
+hubbub_error process_0generic_in_body(hubbub_treebuilder *treebuilder,
 		element_type type)
 {
 	element_context *stack = treebuilder->context.element_stack;
@@ -2402,8 +2442,7 @@ hubbub_error process_0generic_in_body(hubbub_treebuilder *treebuilder,
 			}
 
 			break;
-		} else if (!is_formatting_element(stack[node].type) && 
-				!is_phrasing_element(stack[node].type)) {
+		} else if (generic_end_stops_at(&stack[node])) {
 			/** \todo parse error */
 			break;
 		}

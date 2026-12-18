@@ -1,0 +1,68 @@
+// Web Cryptography API, cut down to the part that does not need a crypto
+// implementation behind it.
+// https://w3c.github.io/webcrypto/#crypto-interface
+//
+// getRandomValues() and randomUUID() are the whole of Crypto that scripts on
+// ordinary pages use: uuid libraries, session-id generators, cache busters and
+// every ad stack's bid identifier. They need randomness, not algorithms.
+//
+// SubtleCrypto carries digest() and nothing else. The rest of the interface --
+// key generation, import/export, encrypt, sign, deriveBits -- needs a key store
+// and algorithm negotiation that this port has no use for; those stay absent so
+// feature detection sees them missing rather than finding a method that
+// rejects. digest() is here because it is the one SubtleCrypto method ordinary
+// pages reach for outside cryptography proper: content hashes, cache keys, and
+// the SHA-256 proof-of-work that bot walls put in front of a page load. A
+// browser without it does not get past them.
+//
+// The hashes come from mbedtls, which is linked already for TLS.
+//
+// The spec types the argument and return as ArrayBufferView. nsgenbind has no
+// binding for that type, so it is `any` here and the binding does the type
+// checking the spec asks for -- including the TypeMismatchError for float and
+// bigint arrays and the 65536-byte QuotaExceededError.
+//
+// digest() is specified to return a Promise of an ArrayBuffer. The binding is
+// synchronous -- hashing a buffer cannot block -- and polyfill.js wraps it into
+// the promise and unwraps the view to its ArrayBuffer, so scripts see the
+// specified shape.
+
+// Beyond digest(), the binding carries the primitives and nothing else: HMAC,
+// AES-GCM, AES-CBC, PBKDF2 and HKDF, each taking raw bytes and returning raw
+// bytes. Everything the API proper is made of -- CryptoKey, the key store,
+// format conversion, the promises -- lives in polyfill.js, where a key's bytes
+// can be held in a closure that page script cannot reach. That is what makes a
+// non-extractable key genuinely non-extractable here; a hidden property on a
+// key object would not be.
+//
+// The names carry three underscores because the WebIDL parser strips one as
+// the reserved-word escape, so `___hmac` is `__hmac` in JavaScript. They are
+// visible on crypto.subtle, which is harmless -- they are primitives, not a
+// second API -- and the leading underscores say they are not the web one.
+//
+// Public-key cryptography (RSA, ECDSA, ECDH) is deliberately absent: mbedtls
+// has it, but a key store for it means ASN.1 parsing and JWK curve handling
+// for something no ordinary page does.
+interface SubtleCrypto {
+  any digest(any algorithm, any data);
+
+  any ___hmac(DOMString hash, any key, any data);
+  any ___aesGcm(boolean encrypt, any key, any iv, any data, any additional,
+                long tagBits);
+  any ___aesCbc(boolean encrypt, any key, any iv, any data);
+  /* CTR is its own inverse, so there is no direction argument. */
+  any ___aesCtr(any key, any counter, long counterBits, any data);
+  any ___pbkdf2(DOMString hash, any password, any salt, long iterations,
+                long bits);
+  any ___hkdf(DOMString hash, any key, any salt, any info, long bits);
+};
+
+interface Crypto {
+  any getRandomValues(any array);
+  DOMString randomUUID();
+  [SameObject] readonly attribute SubtleCrypto subtle;
+};
+
+partial interface Window {
+  [SameObject] readonly attribute Crypto crypto;
+};

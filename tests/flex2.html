@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>flex 2/2: item properties</title>
+<link rel="stylesheet" href="fgcheck.css">
+<style>
+.box { width: 240px; }
+.f { display: flex; }
+
+/* --- order ------------------------------------------------------------ */
+.ord #ord-a { order: 3; } .ord #ord-b { order: 1; } .ord #ord-c { order: 2; }
+.ordn #on-a { order: 0; } .ordn #on-c { order: -1; }
+
+/* --- flex-grow / flex-shrink ------------------------------------------ */
+.gw .i { flex-basis: 40px; width: auto; }
+.gw #gw-a { flex-grow: 0; } .gw #gw-b { flex-grow: 1; }
+.gw #gw-c { flex-grow: 2; }
+.gwf .i { flex-basis: 40px; width: auto; flex-grow: 0.5; }
+.sh .i { flex-basis: 100px; width: auto; }
+.sh #sh-a { flex-shrink: 0; } .sh #sh-b { flex-shrink: 1; }
+.sh #sh-c { flex-shrink: 2; }
+
+/* --- flex-basis ------------------------------------------------------- */
+.ba .i { width: 60px; flex-basis: auto; }
+.b0 .i { width: 20px; flex: 1 1 0; }
+.bpx .i { width: 20px; flex-basis: 80px; flex-grow: 0; flex-shrink: 0; }
+.bpc .i { width: 20px; flex-basis: 25%; flex-grow: 0; flex-shrink: 0; }
+.bct .i { width: 20px; flex-basis: content; flex-grow: 0; flex-shrink: 0;
+	  white-space: nowrap; }
+.bcol { display: flex; flex-direction: column; height: 200px; }
+.bcol .i { flex-basis: 50%; height: auto; flex-grow: 0; flex-shrink: 0; }
+
+/* --- the flex shorthand ------------------------------------------------ */
+.fi .i { width: 60px; flex: initial; }
+.fa .i { width: 60px; flex: auto; }
+.fn #fn-a { width: 60px; flex: none; }
+.fn #fn-b { width: 20px; flex: 1; }
+.f1 .i { width: 20px; flex: 1; }
+.f2 #f2-a { width: 20px; flex: 2 1 100px; }
+.f2 #f2-b { width: 20px; flex: 1 1 40px; }
+
+/* --- align-self -------------------------------------------------------- */
+.as { display: flex; align-items: center; height: 60px; }
+.as #as-x { align-self: auto; }
+.ass #as-s { align-self: flex-start; }
+.ase #as-e { align-self: flex-end; }
+.asc { align-items: flex-start; }
+.asc #as-c { align-self: center; }
+.asst #as-st { align-self: stretch; height: auto; }
+.asbl { display: flex; align-items: flex-end; height: 60px; }
+.asbl .i { align-self: baseline; }
+.asbl #asbl-b { padding-top: 10px; }
+
+/* --- auto margins ------------------------------------------------------- */
+.ma #ma-a { margin: 0 auto; }
+.ml #ml-b { margin-left: auto; }
+
+/* --- min-width:auto (the flex minimum) ---------------------------------- */
+.mw { display: flex; }
+.mw .i { width: auto; flex: 1 1 0; white-space: nowrap;
+	 font: 10px/20px monospace;
+	 /* the automatic minimum only applies while overflow is visible, and
+	    fgcheck.css hides it on .i */
+	 overflow: visible; }
+.mw0 .i { min-width: 0; }
+
+/* --- nesting ------------------------------------------------------------ */
+.nest { display: flex; }
+.nest .in { display: flex; flex: 1; }
+.nest .in .i { flex: 1; width: auto; }
+</style>
+</head>
+<body>
+<h1>flex, part 2 &mdash; item properties
+	<span class="sub">(flex1.html = container properties)</span></h1>
+<nav><a href="flex1.html">flex1.html</a> | flex2.html |
+	<a href="grid1.html">grid1.html</a> | <a href="grid2.html">grid2.html</a> |
+	<a href="fgindex.html">index</a></nav>
+<div id="banner">running...</div>
+
+<h2 class="sec">order</h2>
+
+<div class="case" id="c-ord">
+<h3>order: 3 / 1 / 2</h3><div class="desc">painted b c a</div>
+<div class="box f ord" id="ord"><div class="i" id="ord-a">a</div
+	><div class="i b" id="ord-b">b</div><div class="i c" id="ord-c">c</div></div>
+</div>
+
+<div class="case" id="c-ordn">
+<h3>order: -1 on c</h3><div class="desc">c jumps to the front</div>
+<div class="box f ordn" id="on"><div class="i" id="on-a">a</div
+	><div class="i b" id="on-b">b</div><div class="i c" id="on-c">c</div></div>
+</div>
+
+<h2 class="sec">flex-grow / flex-shrink</h2>
+
+<div class="case" id="c-gw">
+<h3>flex-grow: 0 / 1 / 2</h3><div class="desc">40 / 80 / 120</div>
+<div class="box f gw" id="gw"><div class="i" id="gw-a">a</div
+	><div class="i b" id="gw-b">b</div><div class="i c" id="gw-c">c</div></div>
+</div>
+
+<div class="case" id="c-gwf">
+<h3>flex-grow: 0.5 (sum &lt; 1)</h3><div class="desc">only half the free space</div>
+<div class="box f gwf" id="gwf"><div class="i" id="gwf-a">a</div></div>
+</div>
+
+<div class="case" id="c-sh">
+<h3>flex-shrink: 0 / 1 / 2</h3><div class="desc">100 / 80 / 60</div>
+<div class="box f sh" id="sh"><div class="i" id="sh-a">a</div
+	><div class="i b" id="sh-b">b</div><div class="i c" id="sh-c">c</div></div>
+</div>
+
+<h2 class="sec">flex-basis</h2>
+
+<div class="case" id="c-ba">
+<h3>flex-basis: auto</h3><div class="desc">width wins: 60</div>
+<div class="box f ba" id="ba"><div class="i" id="ba-a">a</div
+	><div class="i b" id="ba-b">b</div></div>
+</div>
+
+<div class="case" id="c-b0">
+<h3>flex-basis: 0 (flex: 1 1 0)</h3><div class="desc">equal 120 / 120</div>
+<div class="box f b0" id="b0"><div class="i" id="b0-a">a</div
+	><div class="i b" id="b0-b">bbbbbbbbbb</div></div>
+</div>
+
+<div class="case" id="c-bpx">
+<h3>flex-basis: 80px</h3><div class="desc">beats width: 20px</div>
+<div class="box f bpx" id="bpx"><div class="i" id="bpx-a">a</div
+	><div class="i b" id="bpx-b">b</div></div>
+</div>
+
+<div class="case" id="c-bpc">
+<h3>flex-basis: 25%</h3><div class="desc">60 of 240</div>
+<div class="box f bpc" id="bpc"><div class="i" id="bpc-a">a</div
+	><div class="i b" id="bpc-b">b</div></div>
+</div>
+
+<div class="case" id="c-bct">
+<h3>flex-basis: content</h3><div class="desc">content basis ignores width:20px</div>
+<div class="box f bct" id="bct"><div class="i" id="bct-a">a</div
+	><div class="i b" id="bct-b">bbbbbbbbbbbb</div></div>
+</div>
+
+<div class="case" id="c-bcol">
+<h3>flex-basis: 50% in a column</h3><div class="desc">% of the 200px height</div>
+<div class="box f bcol" id="bcol"><div class="i" id="bcol-a">a</div
+	><div class="i b" id="bcol-b">b</div></div>
+</div>
+
+<h2 class="sec">the flex shorthand</h2>
+
+<div class="case" id="c-fi">
+<h3>flex: initial (0 1 auto)</h3><div class="desc">no growing: 60 / 60</div>
+<div class="box f fi" id="fi"><div class="i" id="fi-a">a</div
+	><div class="i b" id="fi-b">b</div></div>
+</div>
+
+<div class="case" id="c-fa">
+<h3>flex: auto (1 1 auto)</h3><div class="desc">60 + half of 120 = 120</div>
+<div class="box f fa" id="fa"><div class="i" id="fa-a">a</div
+	><div class="i b" id="fa-b">b</div></div>
+</div>
+
+<div class="case" id="c-fn">
+<h3>flex: none vs flex: 1</h3><div class="desc">60 / 180</div>
+<div class="box f fn" id="fn"><div class="i" id="fn-a">a</div
+	><div class="i b" id="fn-b">b</div></div>
+</div>
+
+<div class="case" id="c-f1">
+<h3>flex: 1 x3</h3><div class="desc">80 / 80 / 80</div>
+<div class="box f f1" id="f1"><div class="i" id="f1-a">a</div
+	><div class="i b" id="f1-b">b</div><div class="i c" id="f1-c">c</div></div>
+</div>
+
+<div class="case" id="c-f2">
+<h3>flex: 2 1 100px / 1 1 40px</h3><div class="desc">166.7 / 73.3</div>
+<div class="box f f2" id="f2"><div class="i" id="f2-a">a</div
+	><div class="i b" id="f2-b">b</div></div>
+</div>
+
+<h2 class="sec">align-self (container align-items: center, h=60)</h2>
+
+<div class="case" id="c-asx">
+<h3>align-self: auto</h3><div class="desc">follows align-items: y=20</div>
+<div class="box as" id="asx"><div class="i" id="as-x">x</div></div>
+</div>
+
+<div class="case" id="c-ass">
+<h3>align-self: flex-start</h3><div class="desc">y = 0</div>
+<div class="box as ass" id="ass"><div class="i" id="as-s">s</div></div>
+</div>
+
+<div class="case" id="c-ase">
+<h3>align-self: flex-end</h3><div class="desc">y = 40</div>
+<div class="box as ase" id="ase"><div class="i" id="as-e">e</div></div>
+</div>
+
+<div class="case" id="c-asc">
+<h3>align-self: center</h3><div class="desc">overrides flex-start: y=20</div>
+<div class="box as asc" id="asc"><div class="i" id="as-c">c</div></div>
+</div>
+
+<div class="case" id="c-asst">
+<h3>align-self: stretch</h3><div class="desc">h = 60</div>
+<div class="box as asst" id="asst"><div class="i" id="as-st">s</div></div>
+</div>
+
+<div class="case" id="c-asbl">
+<h3>align-self: baseline</h3><div class="desc">beats align-items: flex-end</div>
+<div class="box asbl" id="asbl"><div class="i" id="asbl-a">a</div
+	><div class="i b" id="asbl-b">b</div></div>
+</div>
+
+<h2 class="sec">auto margins &amp; the flex minimum</h2>
+
+<div class="case" id="c-ma">
+<h3>margin: 0 auto</h3><div class="desc">centred: x = 100</div>
+<div class="box f ma" id="ma"><div class="i" id="ma-a">a</div></div>
+</div>
+
+<div class="case" id="c-ml">
+<h3>margin-left: auto on b</h3><div class="desc">b pinned right: x = 200</div>
+<div class="box f ml" id="ml"><div class="i" id="ml-a">a</div
+	><div class="i b" id="ml-b">b</div></div>
+</div>
+
+<div class="case" id="c-mw">
+<h3>min-width: auto</h3><div class="desc">a cannot shrink under its word</div>
+<div class="box mw" id="mw"><div class="i" id="mw-a">supercalifragilisticexpial</div
+	><div class="i b" id="mw-b">b</div></div>
+</div>
+
+<div class="case" id="c-mw0">
+<h3>min-width: 0</h3><div class="desc">the same, now 120 / 120</div>
+<div class="box mw mw0" id="mw0"><div class="i" id="mw0-a">supercalifragilisticexpial</div
+	><div class="i b" id="mw0-b">b</div></div>
+</div>
+
+<div class="case" id="c-nest">
+<h3>nested flex</h3><div class="desc">2 x (2 x 60)</div>
+<div class="box nest" id="nest"><div class="in" id="nest-1"
+	><div class="i" id="nest-a">a</div><div class="i b" id="nest-b">b</div></div
+	><div class="in" id="nest-2"><div class="i c" id="nest-c">c</div
+	><div class="i d" id="nest-d">d</div></div></div>
+</div>
+
+<div id="log">running...</div>
+
+<script src="fgcheck.js"></script>
+<script>
+(function () {
+	var dx = FG.dx, dy = FG.dy, w = FG.w, h = FG.h, test = FG.test;
+
+	test("c-ord", function (t) {
+		t.eq("b.x", dx("ord-b", "ord"), 0);
+		t.eq("c.x", dx("ord-c", "ord"), 40);
+		t.eq("a.x", dx("ord-a", "ord"), 80);
+	});
+	test("c-ordn", function (t) {
+		t.eq("c.x", dx("on-c", "on"), 0);
+		t.eq("a.x", dx("on-a", "on"), 40);
+		t.eq("b.x", dx("on-b", "on"), 80);
+	});
+
+	test("c-gw", function (t) {
+		t.eq("a.w", w("gw-a"), 40);
+		t.eq("b.w", w("gw-b"), 80);
+		t.eq("c.w", w("gw-c"), 120);
+		t.eq("c.x", dx("gw-c", "gw"), 120);
+	});
+	test("c-gwf", function (t) {
+		/* 200 free, grow sums to 0.5, so only 100 is handed out. */
+		t.eq("a.w", w("gwf-a"), 140);
+	});
+	test("c-sh", function (t) {
+		t.eq("a.w", w("sh-a"), 100);
+		t.eq("b.w", w("sh-b"), 80);
+		t.eq("c.w", w("sh-c"), 60);
+	});
+
+	test("c-ba", function (t) {
+		t.eq("a.w", w("ba-a"), 60);
+		t.eq("b.x", dx("ba-b", "ba"), 60);
+	});
+	test("c-b0", function (t) {
+		t.eq("a.w", w("b0-a"), 120);
+		t.eq("b.w", w("b0-b"), 120);
+	});
+	test("c-bpx", function (t) {
+		t.eq("a.w", w("bpx-a"), 80);
+		t.eq("b.x", dx("bpx-b", "bpx"), 80);
+	});
+	test("c-bpc", function (t) {
+		t.eq("a.w", w("bpc-a"), 60);
+		t.eq("b.x", dx("bpc-b", "bpc"), 60);
+	});
+	test("c-bct", function (t) {
+		/* content basis = the item's own max-content, so the wide one is
+		   wider than the narrow one and both beat width:20px. */
+		/* `content` means "size me by my own content", so the declared
+		   width:20px is not used at all -- a ends up narrower than it. */
+		t.lt("a.w vs width:20px", w("bct-a"), 20);
+		t.gt("b.w vs a.w", w("bct-b"), w("bct-a"));
+		t.eq("b.x", dx("bct-b", "bct"), w("bct-a"));
+	});
+	test("c-bcol", function (t) {
+		t.eq("a.h", h("bcol-a"), 100);
+		t.eq("b.y", dy("bcol-b", "bcol"), 100);
+	});
+
+	test("c-fi", function (t) {
+		t.eq("a.w", w("fi-a"), 60);
+		t.eq("b.x", dx("fi-b", "fi"), 60);
+	});
+	test("c-fa", function (t) {
+		t.eq("a.w", w("fa-a"), 120);
+		t.eq("b.x", dx("fa-b", "fa"), 120);
+	});
+	test("c-fn", function (t) {
+		t.eq("a.w", w("fn-a"), 60);
+		t.eq("b.w", w("fn-b"), 180);
+	});
+	test("c-f1", function (t) {
+		t.eq("a.w", w("f1-a"), 80);
+		t.eq("c.x", dx("f1-c", "f1"), 160);
+	});
+	test("c-f2", function (t) {
+		t.eq("a.w", w("f2-a"), 166.67, 1.5);
+		t.eq("b.w", w("f2-b"), 73.33, 1.5);
+	});
+
+	test("c-asx", function (t) { t.eq("x.y", dy("as-x", "asx"), 20); });
+	test("c-ass", function (t) { t.eq("s.y", dy("as-s", "ass"), 0); });
+	test("c-ase", function (t) { t.eq("e.y", dy("as-e", "ase"), 40); });
+	test("c-asc", function (t) { t.eq("c.y", dy("as-c", "asc"), 20); });
+	test("c-asst", function (t) {
+		t.eq("s.h", h("as-st"), 60);
+		t.eq("s.y", dy("as-st", "asst"), 0);
+	});
+	test("c-asbl", function (t) {
+		t.eq("a.y", dy("asbl-a", "asbl"), 10);
+		t.eq("b.y", dy("asbl-b", "asbl"), 0);
+	});
+
+	test("c-ma", function (t) { t.eq("a.x", dx("ma-a", "ma"), 100); });
+	test("c-ml", function (t) {
+		t.eq("a.x", dx("ml-a", "ml"), 0);
+		t.eq("b.x", dx("ml-b", "ml"), 200);
+	});
+
+	test("c-mw", function (t) {
+		/* flex-basis 0 would give 120/120; the automatic minimum keeps a at
+		   its min-content width, which is wider than that. */
+		t.gt("a.w", w("mw-a"), 130);
+		t.eq("a+b", w("mw-a") + w("mw-b"), 240);
+		t.eq("b.x", dx("mw-b", "mw"), w("mw-a"));
+	});
+	test("c-mw0", function (t) {
+		t.eq("a.w", w("mw0-a"), 120);
+		t.eq("b.w", w("mw0-b"), 120);
+	});
+
+	test("c-nest", function (t) {
+		t.eq("in1.w", w("nest-1"), 120);
+		t.eq("a.w", w("nest-a"), 60);
+		t.eq("c.x", dx("nest-c", "nest"), 120);
+		t.eq("d.x", dx("nest-d", "nest"), 180);
+	});
+
+	FG.go();
+})();
+</script>
+</body>
+</html>

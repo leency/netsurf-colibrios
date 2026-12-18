@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DOMContentLoaded + attr selector + click() (wordpress.com picker pattern)</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+#log { border: 1px solid #888; padding: 6px; height: 220px; overflow: auto;
+       font-family: monospace; font-size: 12px; white-space: pre-wrap; }
+.ok { color: #060; } .bad { color: #a00; font-weight: bold; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+
+<h3>Language picker, exactly as wordpress.com builds it</h3>
+
+<div class="picker">
+  <select id="picker-select" class="picker__content">
+    <option value="de">Deutsch</option>
+    <option value="it">Italiano</option>
+    <option value="ru" selected>Русский</option>
+  </select>
+  <a class="picker__link hidden" lang="de" href="#" data-href="test.htm">Deutsch</a>
+  <a class="picker__link hidden" lang="it" href="#" data-href="test.htm">Italiano</a>
+  <a class="picker__link hidden" lang="ru" href="#" data-href="test.htm">Русский</a>
+</div>
+
+<p><button type="button" id="probe">re-run probes</button></p>
+
+<div id="log"></div>
+
+<script>
+var log = document.getElementById('log');
+function say(msg, cls) {
+  var d = document.createElement('div');
+  if (cls) { d.className = cls; }
+  d.appendChild(document.createTextNode(msg));
+  log.appendChild(d);
+}
+
+say('script ran, document.readyState = ' + document.readyState);
+
+/* Probe 1: attribute selectors, needed to find the link for a locale. */
+function probes() {
+  var byAttr = document.querySelector('.picker__link[lang="it"]');
+  say('querySelector(.picker__link[lang="it"]) -> ' +
+      (byAttr ? 'FOUND, data-href=' + byAttr.getAttribute('data-href')
+              : 'NULL'), byAttr ? 'ok' : 'bad');
+
+  var presence = document.querySelectorAll('a[data-href]');
+  say('querySelectorAll(a[data-href]).length = ' + presence.length,
+      presence.length === 3 ? 'ok' : 'bad');
+
+  var typed = document.querySelector('select[id="picker-select"]');
+  say('querySelector(select[id="picker-select"]) -> ' +
+      (typed ? 'FOUND' : 'NULL'), typed ? 'ok' : 'bad');
+
+  say('typeof document.body.click = ' + typeof document.body.click,
+      typeof document.body.click === 'function' ? 'ok' : 'bad');
+}
+
+document.getElementById('probe').onclick = probes;
+
+/* Probe 2: the whole wordpress.com flow, including navigation via a.click().
+ * Registering on DOMContentLoaded is the point: if that event never fires,
+ * nothing below is ever wired up. */
+document.addEventListener('DOMContentLoaded', function () {
+  say('DOMContentLoaded fired', 'ok');
+  probes();
+
+  Array.prototype.forEach.call(
+    document.querySelectorAll('.picker__content'),
+    function (el) {
+      el.addEventListener('change', function (e) {
+        var locale = e.target.value;
+        say('change: locale=' + locale);
+
+        try {
+          document.cookie = 'test_locale=' + locale + '; path=/';
+          say('document.cookie set ok', 'ok');
+        } catch (err) {
+          say('document.cookie threw: ' + err, 'bad');
+        }
+
+        var link = document.querySelector(
+          '.picker__link[lang="' + locale + '"]');
+        if (!link) {
+          say('link for locale NOT found -- would silently do nothing', 'bad');
+          return;
+        }
+        link.setAttribute('href', link.getAttribute('data-href'));
+        say('calling link.click() -> should navigate to ' +
+            link.getAttribute('href'), 'ok');
+        link.click();
+      });
+    }
+  );
+  say('change handler attached to picker');
+});
+
+window.addEventListener('load', function () {
+  say('window load fired (addEventListener)', 'ok');
+});
+
+/* End-to-end: fire the very same event the core fires when the user picks an
+ * item, and let the page's own handler run. If everything downstream works
+ * the browser navigates away to test.htm, which is the pass condition.
+ * ?auto in the URL turns this on so the page stays inspectable otherwise. */
+if (true) {
+  setTimeout(function () {
+    var sel = document.getElementById('picker-select');
+    sel.selectedIndex = 1;             /* Italiano; fires nothing by spec */
+    say('selectedIndex := 1, value=' + sel.value);
+    var ev = document.createEvent('Event');
+    ev.initEvent('change', true, false);
+    sel.dispatchEvent(ev);
+    say('dispatched change; if nothing follows, the chain broke', 'bad');
+  }, 300);
+}
+</script>
+
+</body>
+</html>

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>document listener identity</title>
+<style>body{font:13px monospace;margin:10px}.bad{color:#a00;font-weight:bold}
+.ok{color:#060}</style></head>
+<body>
+<div id="el">element</div>
+<div id="out"></div>
+<script>
+var out = document.getElementById('out');
+function p(label, val, expect) {
+  var d = document.createElement('div');
+  var got = String(val);
+  d.className = (got === expect) ? 'ok' : 'bad';
+  d.appendChild(document.createTextNode(
+    label + ' = ' + got + '  (want ' + expect + ')'));
+  out.appendChild(d);
+}
+
+/* Is the JS wrapper for document stable? Listener maps hang off the wrapper,
+ * so a fresh object per access would silently lose every listener. */
+p('document === document', document === document, 'true');
+p('body === body', document.body === document.body, 'true');
+
+var elHit = 0, docHit = 0, winHit = 0;
+
+document.getElementById('el').addEventListener('probe', function () { elHit++; });
+document.addEventListener('probe', function () { docHit++; });
+window.addEventListener('probe', function () { winHit++; });
+
+function fire(target) {
+  var ev = document.createEvent('Event');
+  ev.initEvent('probe', true, false);
+  target.dispatchEvent(ev);
+}
+
+fire(document.getElementById('el'));
+p('listener on element ran', elHit, '1');
+p('bubbled to document', docHit, '1');
+
+docHit = 0;
+fire(document);
+p('listener on document ran (direct)', docHit, '1');
+
+/* The real-world shape: DOMContentLoaded-style registration on document. */
+var dclHit = 0;
+document.addEventListener('DOMContentLoaded', function () { dclHit++; });
+setTimeout(function () {
+  p('DOMContentLoaded listener ran', dclHit, '1');
+}, 50);
+</script>
+</body>
+</html>

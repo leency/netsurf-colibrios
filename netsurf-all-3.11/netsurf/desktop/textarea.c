@@ -90,6 +90,8 @@ struct textarea_undo {
 
 struct textarea {
 
+	bool restoring_caret;		/**< caret put back after a reflow */
+
 	int scroll_x, scroll_y;		/**< scroll offsets for the textarea */
 
 	struct scrollbar *bar_x;	/**< Horizontal scroll. */
@@ -112,6 +114,10 @@ struct textarea {
 
 	plot_font_style_t fstyle;	/**< Text style, inc. textarea bg col */
 	plot_font_style_t sel_fstyle;	/**< Selected text style */
+	/** The font-family list both styles above point at: the widget's own
+	 * copy, since the computed style it was read from does not outlive
+	 * the next re-box while the widget does. */
+	lwc_string **own_families;
 	int line_height;		/**< Line height obtained from style */
 
 	struct textarea_utf8 text;	/**< Textarea text content */
@@ -120,6 +126,11 @@ struct textarea {
 	struct textarea_utf8 password;	/**< Text for obscured display */
 
 	struct textarea_utf8 *show;	/**< Points at .text or .password */
+
+	char *placeholder;	/**< Greyed hint shown while empty, or NULL */
+	colour placeholder_col;	/**< `::placeholder` colour when styled */
+	uint8_t placeholder_alpha;	/**< 0..255 blend towards the bg */
+	bool placeholder_styled;	/**< Author styled it; else UA grey */
 
 	struct {
 		int line;		/**< Line caret is on */
@@ -131,6 +142,12 @@ struct textarea {
 
 	int sel_start;	/**< Character index of sel start (inclusive) */
 	int sel_end;	/**< Character index of sel end (exclusive) */
+
+	/** Fixed end of a keyboard (Shift+movement) selection, or -1 when no
+	 * such selection is being built. sel_start/sel_end are always ordered,
+	 * so they cannot say which end the caret is at -- without this,
+	 * Shift+Left after Shift+Right would shrink the wrong side. */
+	int sel_anchor;
 
 	int h_extent;			/**< Width of content in px */
 	int v_extent;			/**< Height of content in px */
@@ -214,6 +231,7 @@ static void textarea_normalise_text(struct textarea *ta,
 static inline void textarea_reset_selection(struct textarea *ta)
 {
 	ta->sel_start = ta->sel_end = -1;
+	ta->sel_anchor = -1;
 }
 
 
@@ -818,6 +836,7 @@ static bool textarea_reflow_singleline(struct textarea *ta, size_t b_off,
 {
 	int x;
 	int shift;
+	int redraw_width;
 	int retained_width = 0;
 	int w = ta->vis_width - 2 * ta->border_width -
 			ta->pad_left - ta->pad_right;
@@ -886,8 +905,30 @@ static bool textarea_reflow_singleline(struct textarea *ta, size_t b_off,
 
 	shift = ta->border_width + ta->pad_left - ta->scroll_x;
 
+	/* What has to be repainted is the widest thing the field has SHOWN, and
+	 * while the value was empty that was the placeholder -- which is not in
+	 * ta->show and so is not in either width above. The first keystroke
+	 * therefore asked for a repaint one glyph wide and the rest of the hint
+	 * was left on screen with the new text printed over its head:
+	 * bing.com's box read "kolibrioshe web" after typing "kolibrios" over
+	 * "Search the web". lines[0].b_length is still the PREVIOUS length here
+	 * (it is assigned below), so this covers the keystroke that empties the
+	 * field and brings the hint back as well as the one that hides it. */
+	redraw_width = max(x, ta->lines[0].width);
+
+	if (ta->placeholder != NULL &&
+			(ta->lines[0].b_length == 0 || ta->show->len <= 1)) {
+		int placeholder_width = 0;
+
+		guit->layout->width(&ta->fstyle, ta->placeholder,
+				strlen(ta->placeholder), &placeholder_width);
+
+		if (placeholder_width > redraw_width)
+			redraw_width = placeholder_width;
+	}
+
 	r->x0 = max(r->x0, retained_width + shift - 1);
-	r->x1 = min(r->x1, max(x, ta->lines[0].width) + shift + 1);
+	r->x1 = min(r->x1, redraw_width + shift + 1);
 
 	ta->lines[0].b_start = 0;
 	ta->lines[0].b_length = ta->show->len - 1;
@@ -1673,8 +1714,11 @@ static bool textarea_undo(struct textarea *ta, bool forward,
 
 	if (forward) {
 		/* Redo */
-		if (ta->undo.next_detail > ta->undo.last_detail)
-			/* Nothing to redo */
+		if (ta->undo.next_detail >= ta->undo.details_alloc ||
+				ta->undo.next_detail > ta->undo.last_detail)
+			/* Nothing to redo.  next_detail == last_detail == 0
+			 * on an untouched textarea, so the second test alone
+			 * lets the redo through onto a NULL details array. */
 			return false;
 
 		detail_n = ta->undo.next_detail;
@@ -1814,15 +1858,38 @@ static void textarea_setup_text_offsets(struct textarea *ta)
 		text_y_offset_baseline +=
 				(ta->line_height * 3 + 2) / 4 + ta->pad_top;
 	} else {
-		/* Single line text area; text is vertically centered */
-		int vis_height = ta->vis_height - 2 * ta->border_width;
-		text_y_offset += (vis_height - ta->line_height + 1) / 2;
-		text_y_offset_baseline +=
+		/* Single line text area; text is vertically centered in the
+		 * CONTENT box, not the whole widget.  With symmetric padding
+		 * the two agree, but github.com's email field carries
+		 * `padding: 18px 12px 0` to make room for a floating label,
+		 * and centering over the full height drew the value up into
+		 * that label. */
+		int vis_height = ta->vis_height - 2 * ta->border_width -
+				ta->pad_top - ta->pad_bottom;
+		text_y_offset += ta->pad_top +
+				(vis_height - ta->line_height + 1) / 2;
+		text_y_offset_baseline += ta->pad_top +
 				(2 * vis_height + ta->line_height + 2) / 4;
 	}
 
 	ta->text_y_offset = text_y_offset;
 	ta->text_y_offset_baseline = text_y_offset_baseline;
+}
+
+
+/** Drop the widget's own copy of its font-family list. */
+static void textarea_free_families(struct textarea *ta)
+{
+	if (ta->own_families != NULL) {
+		size_t i;
+
+		for (i = 0; ta->own_families[i] != NULL; i++)
+			lwc_string_unref(ta->own_families[i]);
+		free(ta->own_families);
+		ta->own_families = NULL;
+	}
+	ta->fstyle.families = NULL;
+	ta->sel_fstyle.families = NULL;
 }
 
 
@@ -1840,9 +1907,34 @@ static void textarea_set_text_style(
 		colour selected_text,
 		colour selected_bg)
 {
-	ta->fstyle = *fstyle;
+	lwc_string **own = NULL;
 
-	ta->sel_fstyle = *fstyle;
+	/* `families` is the computed style's array. The widget outlives that
+	 * style: a re-box keeps the widget (box_textarea_create_textarea) and
+	 * frees the boxes' old styles, and if no layout has refreshed this
+	 * style by the time something -- a web font arriving -- redraws the
+	 * field, the pointer is into freed memory. instagram.com's login
+	 * fields page-faulted in fb_webfont_lookup() that way (autotest
+	 * 2026-09-05). So the list is copied, one reference per name. */
+	if (fstyle->families != NULL) {
+		size_t n = 0, i;
+
+		while (fstyle->families[n] != NULL)
+			n++;
+		own = malloc((n + 1) * sizeof(*own));
+		if (own != NULL) {
+			for (i = 0; i < n; i++)
+				own[i] = lwc_string_ref(fstyle->families[i]);
+			own[n] = NULL;
+		}
+	}
+	textarea_free_families(ta);
+	ta->own_families = own;
+
+	ta->fstyle = *fstyle;
+	ta->fstyle.families = own;
+
+	ta->sel_fstyle = ta->fstyle;
 	ta->sel_fstyle.foreground = selected_text;
 	ta->sel_fstyle.background = selected_bg;
 }
@@ -1865,7 +1957,9 @@ struct textarea *textarea_create(const textarea_flags flags,
 		return NULL;
 	}
 
-	ret = malloc(sizeof(struct textarea));
+	/* Zeroed: fields added later (restoring_caret) are not all set below,
+	 * and a stray non-zero there swallowed the first caret of the field. */
+	ret = calloc(1, sizeof(struct textarea));
 	if (ret == NULL) {
 		NSLOG(netsurf, INFO, "malloc failed");
 		return NULL;
@@ -1886,6 +1980,7 @@ struct textarea *textarea_create(const textarea_flags flags,
 	ret->border_width = setup->border_width;
 	ret->border_col = setup->border_col;
 
+	ret->own_families = NULL;
 	textarea_set_text_style(ret,
 			&setup->text,
 			setup->selected_text,
@@ -1946,6 +2041,11 @@ struct textarea *textarea_create(const textarea_flags flags,
 		ret->show = &ret->text;
 	}
 
+	ret->placeholder = NULL;
+	ret->placeholder_col = 0;
+	ret->placeholder_alpha = 0;
+	ret->placeholder_styled = false;
+
 	ret->line_height = FIXTOINT(FMUL(FLTTOFIX(1.3), FDIV(FMUL(
 			nscss_screen_dpi, FDIV(INTTOFIX(setup->text.size),
 			INTTOFIX(PLOT_STYLE_SCALE))), F_72)));
@@ -1955,6 +2055,7 @@ struct textarea *textarea_create(const textarea_flags flags,
 	ret->caret_y = 0;
 	ret->sel_start = -1;
 	ret->sel_end = -1;
+	ret->sel_anchor = -1;
 
 	ret->line_count = 0;
 	ret->lines = NULL;
@@ -1986,8 +2087,38 @@ void textarea_destroy(struct textarea *ta)
 	free(ta->undo.details);
 
 	free(ta->text.data);
+	free(ta->placeholder);
 	free(ta->lines);
+	textarea_free_families(ta);
 	free(ta);
+}
+
+
+/* exported interface, documented in textarea.h */
+bool textarea_set_placeholder(struct textarea *ta, const char *text)
+{
+	char *copy = NULL;
+
+	if (text != NULL && *text != '\0') {
+		copy = strdup(text);
+		if (copy == NULL)
+			return false;
+	}
+
+	free(ta->placeholder);
+	ta->placeholder = copy;
+
+	return true;
+}
+
+
+/* exported interface, documented in textarea.h */
+void textarea_set_placeholder_colour(struct textarea *ta, colour col,
+		uint8_t alpha)
+{
+	ta->placeholder_col = col;
+	ta->placeholder_alpha = alpha;
+	ta->placeholder_styled = true;
 }
 
 
@@ -2051,7 +2182,7 @@ bool textarea_drop_text(struct textarea *ta, const char *text,
 			return false;
 
 		caret_pos = ta->sel_end;
-		ta->sel_start = ta->sel_end = -1;
+		textarea_reset_selection(ta);
 	} else {
 		if (!textarea_replace_text(ta, caret_pos, caret_pos,
 				text, text_length, false, &byte_delta, &r))
@@ -2128,6 +2259,16 @@ bool textarea_set_caret(struct textarea *ta, int caret)
 
 
 /* exported interface, documented in textarea.h */
+void textarea_refresh_caret(struct textarea *ta)
+{
+	if (ta->caret_pos.byte_off < 0)
+		return;
+
+	textarea_set_caret_internal(ta, textarea_get_caret(ta));
+}
+
+
+/* exported interface, documented in textarea.h */
 void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		const struct rect *clip, const struct redraw_context *ctx)
 {
@@ -2140,6 +2281,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 	struct rect rect;
 	bool selected = false;
 	plot_font_style_t fstyle;
+	plot_font_style_t sel_fstyle;
 	int fsize = ta->fstyle.size;
 	int line_height = ta->line_height;
 	plot_style_t plot_style_fill_bg = {
@@ -2261,7 +2403,50 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		line_height *= scale;
 	}
 
-	plot_style_fill_bg.fill_colour = ta->sel_fstyle.background;
+	/* An unfocused field keeps its selection -- clicking back into it
+	 * should find the same run still selected -- but paints it grey rather
+	 * than in the active highlight colour, so only the field that will
+	 * receive the next keystroke looks live. The caret being hidden is what
+	 * "unfocused" means here: html_set_focus() hides it as soon as the
+	 * focus moves off the textarea. */
+	sel_fstyle = ta->sel_fstyle;
+	if (ta->caret_pos.byte_off < 0) {
+		sel_fstyle.background = 0x00CCCCCC;
+		sel_fstyle.foreground = ta->fstyle.foreground;
+	}
+
+	plot_style_fill_bg.fill_colour = sel_fstyle.background;
+
+	/* Empty: show the placeholder hint instead of the (empty) text, greyed
+	 * against the surrounding background. Focus does not hide it -- the
+	 * value being empty is the whole condition (HTML 4.10.5.3.10), and
+	 * bing.com's search box carries `autofocus`, so keying it off the
+	 * caret meant the hint never appeared at all. */
+	if (ta->placeholder != NULL && ta->show->len <= 1 &&
+			(!ta->placeholder_styled ||
+					ta->placeholder_alpha > 0)) {
+		plot_font_style_t pstyle = ta->fstyle;
+
+		pstyle.size = fsize;
+		if (ta->placeholder_styled) {
+			/* An author `::placeholder` colour; its alpha (and
+			 * any opacity) becomes a blend towards the field
+			 * background, which is how github.com hides the
+			 * hint under its floating label. */
+			pstyle.foreground = mix_colour(ta->placeholder_col,
+					bg, ta->placeholder_alpha);
+		} else {
+			pstyle.foreground = mix_colour(bg,
+					ta->fstyle.foreground, 140);
+		}
+
+		ctx->plot->clip(ctx, &r);
+		ctx->plot->text(ctx, &pstyle,
+				x + ta->border_width + ta->pad_left -
+						ta->scroll_x,
+				y + text_y_offset_baseline - ta->scroll_y,
+				ta->placeholder, strlen(ta->placeholder));
+	}
 
 	for (line = line0;
 	     (line <= line1) &&	(y + line * ta->line_height <= r.y1 + ta->scroll_y);
@@ -2318,7 +2503,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 				/* rest of line selected */
 				selected = true;
 				b_len_part = b_len;
-				fstyle = ta->sel_fstyle;
+				fstyle = sel_fstyle;
 
 			} else if (sel_start > b_pos) {
 				/* next part of line unselected */
@@ -2330,7 +2515,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 				/* next part of line selected */
 				selected = true;
 				b_len_part = sel_end - b_pos;
-				fstyle = ta->sel_fstyle;
+				fstyle = sel_fstyle;
 
 			} else {
 				assert(0);
@@ -2443,6 +2628,65 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 				y / scale + ta->border_width,
 				clip, scale, ctx);
 	}
+}
+
+
+/** Word separators, shared by the word-movement helpers and textarea_keypress. */
+static const char * const textarea_word_sep = " .\n";
+
+
+/**
+ * Byte offset of the start of the word at or before \a caret.
+ *
+ * Factored out of NS_KEY_WORD_LEFT so the selecting form can reach the same
+ * place without the two drifting apart.
+ */
+static unsigned int textarea_word_left(struct textarea *ta, unsigned int caret)
+{
+	if (caret == 0)
+		return 0;
+
+	caret--;
+	while (strchr(textarea_word_sep, ta->show->data[caret]) != NULL &&
+			caret > 0)
+		caret--;
+	for (; caret > 0; caret--) {
+		if (strchr(textarea_word_sep, ta->show->data[caret]) != NULL) {
+			caret++;
+			break;
+		}
+	}
+
+	return caret;
+}
+
+
+/**
+ * Byte offset of the start of the word after \a caret.
+ */
+static unsigned int textarea_word_right(struct textarea *ta, unsigned int caret)
+{
+	unsigned int end = ta->show->len - 1;
+
+	if (caret >= end)
+		return end;
+
+	if (strchr(textarea_word_sep, ta->show->data[caret]) != NULL) {
+		while (strchr(textarea_word_sep, ta->show->data[caret]) != NULL &&
+				caret < end)
+			caret++;
+		return caret;
+	}
+
+	for (; caret < end; caret++) {
+		if (strchr(textarea_word_sep, ta->show->data[caret]) != NULL)
+			break;
+	}
+	while (strchr(textarea_word_sep, ta->show->data[caret]) != NULL &&
+			caret < end)
+		caret++;
+
+	return caret;
 }
 
 
@@ -2626,6 +2870,66 @@ bool textarea_keypress(struct textarea *ta, uint32_t key)
 			/* Fall through to NS_KEY_CLEAR_SELECTION */
 		case NS_KEY_CLEAR_SELECTION:
 			return textarea_clear_selection(ta);
+
+		/* Shift+movement: extend the selection rather than drop it.
+		 * The caret still ends up where the unshifted key would have
+		 * put it, so these fall through to the shared caret-move tail
+		 * once the selection has been updated. */
+		case NS_KEY_SHIFT_LEFT:
+		case NS_KEY_SHIFT_RIGHT:
+		case NS_KEY_SHIFT_WORD_LEFT:
+		case NS_KEY_SHIFT_WORD_RIGHT:
+		case NS_KEY_SHIFT_LINE_START:
+		case NS_KEY_SHIFT_LINE_END:
+		{
+			unsigned int target = caret;
+			int anchor;
+
+			if (readonly)
+				break;
+
+			switch (key) {
+			case NS_KEY_SHIFT_LEFT:
+				if (caret > 0)
+					target = utf8_prev(ta->show->data, caret);
+				break;
+			case NS_KEY_SHIFT_RIGHT:
+				if (caret < ta->show->len - 1)
+					target = utf8_next(ta->show->data,
+							ta->show->len - 1, caret);
+				break;
+			case NS_KEY_SHIFT_WORD_LEFT:
+				target = textarea_word_left(ta, caret);
+				break;
+			case NS_KEY_SHIFT_WORD_RIGHT:
+				target = textarea_word_right(ta, caret);
+				break;
+			case NS_KEY_SHIFT_LINE_START:
+				target = caret - ta->caret_pos.byte_off;
+				break;
+			case NS_KEY_SHIFT_LINE_END:
+				target = ta->lines[line].b_start +
+						ta->lines[line].b_length;
+				break;
+			}
+
+			/* The anchor is set on the first Shift+movement and
+			 * left alone afterwards, so reversing direction shrinks
+			 * the selection from the moving end instead of pivoting
+			 * about whichever end happens to be sel_start. */
+			if (ta->sel_anchor == -1)
+				ta->sel_anchor = (int) caret;
+			anchor = ta->sel_anchor;
+
+			textarea_select(ta, anchor, (int) target, false);
+			/* Collapsing the selection resets the anchor; put it
+			 * back so carrying on in the other direction works. */
+			ta->sel_anchor = anchor;
+
+			caret = target;
+			break;
+		}
+
 		case NS_KEY_LEFT:
 			if (readonly)
 				break;
@@ -3274,6 +3578,117 @@ bool textarea_clear_selection(struct textarea *ta)
 }
 
 
+/**
+ * Byte offset into the shown text of a character index, clamped to the end.
+ */
+static size_t textarea_char_to_byte(struct textarea *ta, unsigned int idx)
+{
+	size_t len = (ta->show->len > 0) ? ta->show->len - 1 : 0;
+	size_t off = 0;
+	unsigned int i;
+
+	for (i = 0; i < idx && off < len; i++) {
+		off = utf8_next(ta->show->data, len, off);
+	}
+
+	return (off > len) ? len : off;
+}
+
+
+/* exported interface, documented in textarea.h */
+bool textarea_get_selection_range(struct textarea *ta,
+		unsigned int *start, unsigned int *end)
+{
+	size_t len;
+	int b_start, b_end;
+
+	if (ta == NULL || ta->show == NULL) {
+		return false;
+	}
+
+	len = (ta->show->len > 0) ? ta->show->len - 1 : 0;
+
+	if (ta->sel_start == -1) {
+		/* Collapsed at the caret.  textarea_get_caret() places a
+		 * hidden caret at 0 as a side effect, which would move a
+		 * blurred field's caret merely because script read the
+		 * property, so read the position directly instead. */
+		if (ta->caret_pos.byte_off < 0 ||
+		    ta->caret_pos.line >= ta->line_count) {
+			b_start = b_end = 0;
+		} else {
+			b_start = b_end = ta->lines[ta->caret_pos.line].b_start +
+					ta->caret_pos.byte_off;
+		}
+	} else {
+		b_start = ta->sel_start;
+		b_end = ta->sel_end;
+	}
+
+	if (b_start < 0) {
+		b_start = 0;
+	}
+	if (b_end < b_start) {
+		b_end = b_start;
+	}
+	if ((size_t)b_start > len) {
+		b_start = len;
+	}
+	if ((size_t)b_end > len) {
+		b_end = len;
+	}
+
+	*start = utf8_bounded_length(ta->show->data, b_start);
+	*end = utf8_bounded_length(ta->show->data, b_end);
+
+	return true;
+}
+
+
+/* exported interface, documented in textarea.h */
+bool textarea_set_selection_range(struct textarea *ta,
+		unsigned int start, unsigned int end)
+{
+	size_t b_start, b_end, len, chars;
+
+	if (ta == NULL || ta->show == NULL) {
+		return false;
+	}
+
+	if (end < start) {
+		end = start;
+	}
+
+	/* Clamp to the text, so callers may pass UINT_MAX to mean "to the
+	 * end" without first having to measure it. */
+	len = (ta->show->len > 0) ? ta->show->len - 1 : 0;
+	chars = utf8_bounded_length(ta->show->data, len);
+	if (start > chars) {
+		start = chars;
+	}
+	if (end > chars) {
+		end = chars;
+	}
+
+	b_start = textarea_char_to_byte(ta, start);
+	b_end = textarea_char_to_byte(ta, end);
+
+	/* The caret goes to the end of the range, which is where typing
+	 * continues from and what every editor does after a programmatic
+	 * select. */
+	if (textarea_set_caret(ta, (int)end) == false) {
+		return false;
+	}
+
+	if (b_start == b_end) {
+		textarea_clear_selection(ta);
+		return true;
+	}
+
+	return textarea_select(ta, (int)b_start, (int)b_end, false);
+}
+
+
 /* exported interface, documented in textarea.h */
 char *textarea_get_selection(struct textarea *ta)
 {
@@ -3315,9 +3730,27 @@ void textarea_get_dimensions(struct textarea *ta, int *width, int *height)
 
 
 /* exported interface, documented in textarea.h */
+/* The caret is kept as (wrapped line, byte offset into it), so a reflow
+ * that wraps the text differently leaves it pointing at a different byte
+ * of the text. Read it as an absolute offset before and put it back after.
+ *
+ * Monaco's hidden <textarea> is 0px wide, so every re-layout re-wraps its
+ * content, and every re-box after a keystroke moved the caret back by one
+ * wrapped line: the next character was inserted a line early, and the
+ * editor deduced garbage from the diff (tests/vscode, 2026-09-05). */
+static int textarea_caret_absolute(const struct textarea *ta)
+{
+	if (ta->caret_pos.byte_off < 0 || ta->lines == NULL ||
+	    ta->caret_pos.line >= ta->line_count) {
+		return -1;
+	}
+	return ta->lines[ta->caret_pos.line].b_start + ta->caret_pos.byte_off;
+}
+
 void textarea_set_dimensions(struct textarea *ta, int width, int height)
 {
 	struct rect r = {0, 0, 0, 0};
+	int caret = textarea_caret_absolute(ta);
 
 	ta->vis_width = width;
 	ta->vis_height = height;
@@ -3328,6 +3761,11 @@ void textarea_set_dimensions(struct textarea *ta, int width, int height)
 		 textarea_reflow_multiline(ta, 0, ta->show->len -1, &r);
 	} else {
 		 textarea_reflow_singleline(ta, 0, &r);
+	}
+	if (caret >= 0) {
+		ta->restoring_caret = true;
+		textarea_set_caret_internal(ta, caret);
+		ta->restoring_caret = false;
 	}
 }
 
@@ -3341,6 +3779,7 @@ void textarea_set_layout(
 		int bottom, int left)
 {
 	struct rect r = {0, 0, 0, 0};
+	int caret = textarea_caret_absolute(ta);	/* see set_dimensions */
 
 	ta->vis_width = width;
 	ta->vis_height = height;
@@ -3360,6 +3799,18 @@ void textarea_set_layout(
 	} else {
 		 textarea_reflow_singleline(ta, 0, &r);
 	}
+	if (caret >= 0) {
+		ta->restoring_caret = true;
+		textarea_set_caret_internal(ta, caret);
+		ta->restoring_caret = false;
+	}
+}
+
+
+/* exported interface, documented in textarea.h */
+bool textarea_caret_restoring(const struct textarea *ta)
+{
+	return ta->restoring_caret;
 }
 
 

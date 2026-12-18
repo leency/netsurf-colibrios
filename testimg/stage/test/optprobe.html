@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>select.options probe</title>
+<style>body{font:13px monospace;margin:10px} .bad{color:#a00;font-weight:bold}
+.ok{color:#060}</style>
+</head>
+<body>
+<select id="s">
+  <option value="ru">Russian</option>
+  <option value="en" selected>English</option>
+  <option value="it">Italiano</option>
+</select>
+<div id="out"></div>
+<script>
+var out = document.getElementById('out');
+function p(label, val, expect) {
+  var d = document.createElement('div');
+  var got = String(val);
+  d.className = (expect === undefined || got === expect) ? 'ok' : 'bad';
+  d.appendChild(document.createTextNode(
+    label + ' = ' + got + (expect !== undefined ? '  (want ' + expect + ')' : '')));
+  out.appendChild(d);
+}
+var s = document.getElementById('s');
+p('selectedIndex', s.selectedIndex, '1');
+p('value', s.value, 'en');
+p('length', s.length, '3');
+p('typeof options', typeof s.options, 'object');
+var o = s.options;
+p('options.length', o.length, '3');
+p('typeof options.item', typeof o.item, 'function');
+p('options.item(2)', o.item(2), '[object HTMLOptionElement]');
+p('options.item(2).value', o.item(2) && o.item(2).value, 'it');
+p('options[2]', o[2], '[object HTMLOptionElement]');
+p('options[2].value', o[2] && o[2].value, 'it');
+p('options[s.selectedIndex].text', o[s.selectedIndex] && o[s.selectedIndex].text,
+  'English');
+p('s.item(2).value', s.item(2) && s.item(2).value, 'it');
+p('namedItem via collection', typeof o.namedItem, 'function');
+</script>
+</body>
+</html>

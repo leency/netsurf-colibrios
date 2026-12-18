@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>photopea File menu: opacity and the synthetic click</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; background: #474747; color: #d5d5d5; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #6f6; }
+.fail { color: #f66; font-weight: bold; }
+
+/* 1. How photopea greys out a menu action it cannot perform: opacity on the
+      row, nothing else. Only the background, background images and replaced
+      objects used to read the group factor, so a row whose whole content is
+      a text label came out at full strength. */
+.contextpanel { width: 200px; background: #f0f0f0; color: #000; padding: 4px 0; }
+.contextpanel div { padding: 0.5em 1em 0.5em 0.7em; }
+.contextpanel .disab { opacity: 0.4; pointer-events: none; }
+
+/* Nesting check: the label must be faded ONCE, not once per box that shares
+   the row's computed style. */
+.half { opacity: 0.5; }
+
+#pick { display: none; }
+</style>
+</head>
+<body>
+
+<h1>photopea's File menu</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<p><b>1.</b> The first two rows are live black; the next three are visibly
+grey. All five used to look the same.</p>
+<div class="contextpanel">
+  <div class="enab">New...</div>
+  <div class="enab">Open...</div>
+  <div class="disab">Open &amp; Place...</div>
+  <div class="disab">Save</div>
+  <div class="disab">Export as</div>
+</div>
+
+<p><b>2.</b> One step of fade, not two: this line is 50% grey, and the word
+<span class="half">nested</span> in it is the same 50%, not 25%.</p>
+<p class="half">The whole line at 50%, with a <span>plain span</span> inside
+it at the same strength.</p>
+
+<p><b>3.</b> The button below does what photopea's <i>File &gt; Open</i> does:
+it builds a MouseEvent by hand and dispatches it at a hidden
+<code>&lt;input type=file&gt;</code>. Pressing it must bring up the ColibriOS
+open dialog. Pick any file; its name appears underneath.</p>
+<p>
+  <button id="go">Open...</button>
+  <span id="chosen">(nothing chosen)</span>
+</p>
+<input type="file" id="pick">
+
+<script>
+document.getElementById("go").addEventListener("click", function () {
+	var input = document.getElementById("pick");
+	var ev = document.createEvent("MouseEvents");
+
+	ev.initMouseEvent("click", true, true, document.defaultView, 1,
+			0, 0, 0, 0, false, false, false, false, 0, null);
+	input.dispatchEvent(ev);
+});
+
+document.getElementById("pick").addEventListener("change", function () {
+	document.getElementById("chosen").textContent =
+			this.value || "(no value)";
+});
+
+window.addEventListener("load", function () {
+	var total = 0, failed = 0, report = document.getElementById("report");
+
+	function check(name, ok, detail) {
+		var d = document.createElement("div");
+
+		total++;
+		if (!ok)
+			failed++;
+		d.className = "row " + (ok ? "pass" : "fail");
+		d.textContent = (ok ? "PASS " : "FAIL ") + name + ": " + detail;
+		report.appendChild(d);
+	}
+
+	/* The cascade half of it is scriptable; how it PAINTS is the part
+	   that has to be looked at. */
+	var rows = document.querySelectorAll(".contextpanel div");
+	var i;
+
+	for (i = 0; i < rows.length; i++) {
+		var op = getComputedStyle(rows[i]).opacity;
+		var want = (i < 2) ? "1" : "0.4";
+
+		check("row " + i + " opacity",
+				parseFloat(op) === parseFloat(want),
+				"got " + op + ", want " + want);
+	}
+
+	check("file input is reachable",
+			document.getElementById("pick") !== null, "yes");
+
+	var v = document.getElementById("verdict");
+	v.textContent = failed === 0 ?
+			("ALL PASS (" + total + ") -- now LOOK at 1 and 2, and press the button in 3") :
+			(failed + " of " + total + " FAILED");
+	v.style.background = failed === 0 ? "#060" : "#b00";
+	v.style.color = "#fff";
+	document.title = failed === 0 ?
+			"photopea File menu: PASS" :
+			"photopea File menu: " + failed + " FAIL";
+});
+</script>
+</body>
+</html>

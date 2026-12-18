@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="ns-sweep" content="visual">
+<title>inline run split by a block</title>
+<style>
+body { font: 16px sans-serif; margin: 10px; }
+.row { display: flex; gap: 40px; margin: 0 0 18px; }
+.cell { width: 300px; border: 1px dotted #999; padding: 4px; }
+.lbl { font-size: 12px; color: #555; }
+.blk { display: block; }
+.u { color: #c00; text-decoration: underline; }
+.bg { background: #6c6; border: 2px solid #06c; }
+.rel { position: relative; left: 40px; top: 6px; color: #00c; }
+#res { font: bold 14px monospace; }
+</style>
+</head>
+<body>
+<p class="lbl">Left: the inline split by a block (the case under test).
+Right: the same tail with no block before it (reference). TAIL must look
+the same on both sides.</p>
+
+<div class="lbl">A. text-decoration: underline (redraw.c decoration walk)</div>
+<div class="row">
+ <div class="cell"><span class="u"><span class="blk">HEAD</span>TAIL tail</span></div>
+ <div class="cell"><span class="u">TAIL tail</span></div>
+</div>
+
+<div class="lbl">B. inline background + border (redraw.c inline extents)</div>
+<div class="row">
+ <div class="cell"><span class="bg"><span class="blk">HEAD</span>TAIL tail</span></div>
+ <div class="cell"><span class="bg">TAIL tail</span></div>
+</div>
+
+<div class="lbl">C. position: relative; left: 40px (layout.c relative shift)</div>
+<div class="row">
+ <div class="cell"><span class="rel"><span class="blk">HEAD</span>TAIL tail</span></div>
+ <div class="cell"><span class="rel">TAIL tail</span></div>
+</div>
+
+<div class="lbl">D. getBoundingClientRect of the split inline must cover its tail</div>
+<div class="row">
+ <div class="cell"><span id="d"><span class="blk">HEAD</span>TAIL <b id="dt">tail</b></span></div>
+</div>
+<div id="res">D: running</div>
+
+<script>
+/* On load: an inline script runs before the first layout, when every rect
+ * is still 0,0,0,0 and the check would pass on nothing. */
+window.addEventListener('load', function () {
+	var r = document.getElementById('d').getBoundingClientRect();
+	var t = document.getElementById('dt').getBoundingClientRect();
+	/* Covers the tail, but not the 300px block in the middle: that is
+	 * not one of the inline's fragments (Chrome: ~45px wide). */
+	var ok = t.bottom > 0 &&
+		r.bottom >= t.bottom - 0.5 && r.right >= t.right - 0.5 &&
+		r.right - r.left < 150;
+	document.getElementById('res').textContent =
+		(ok ? 'D: PASS' : 'D: FAIL') +
+		' span=' + [r.left, r.top, r.right, r.bottom].map(Math.round) +
+		' tail=' + [t.left, t.top, t.right, t.bottom].map(Math.round);
+});
+</script>
+</body>
+</html>

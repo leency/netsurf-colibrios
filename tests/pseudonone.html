@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>display:none on a pseudo element</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { font: 17px/36px sans-serif; padding: 20px; }
+.row { border: 1px solid #ccc; padding: 8px 14px; margin: 10px 0; }
+
+/* The Apple design-system idiom: one rule gives both pseudo elements the
+ * icon glyph, a later rule turns ::before off. Only ONE glyph must show. */
+.check::before, .check::after { content: "\2713"; display: inline-block; }
+.check::before { display: none; }
+
+/* Same shape on a block box. */
+.blockcheck::before, .blockcheck::after { content: "\2713"; display: inline-block; }
+.blockcheck::before { display: none; }
+
+/* display:none must also swallow a counter increment. */
+ol { counter-reset: n; list-style: none; }
+li::before { counter-increment: n; content: counter(n) ". "; }
+li.skip::before { display: none; }
+</style>
+
+<p class="row">inline parent: <span class="check">Україна</span> &mdash; one tick, before the em dash</p>
+<div class="row blockcheck">block parent &mdash; one tick, at the end</div>
+
+<ol class="row">
+  <li>first</li>
+  <li class="skip">no marker, and no increment</li>
+  <li>should read 2</li>
+</ol>

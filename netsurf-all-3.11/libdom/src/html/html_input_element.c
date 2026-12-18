@@ -67,6 +67,8 @@ dom_exception _dom_html_input_element_initialise(
 	ele->default_value_set = false;
 	ele->checked = false;
 	ele->checked_set = false;
+	ele->value = NULL;
+	ele->value_set = false;
 
 	return _dom_html_element_initialise(params, &ele->base);
 }
@@ -81,6 +83,11 @@ void _dom_html_input_element_finalise(struct dom_html_input_element *ele)
 	if (ele->default_value != NULL) {
 		dom_string_unref(ele->default_value);
 		ele->default_value = NULL;
+	}
+
+	if (ele->value != NULL) {
+		dom_string_unref(ele->value);
+		ele->value = NULL;
 	}
 
 	_dom_html_element_finalise(&ele->base);
@@ -176,6 +183,158 @@ dom_exception dom_html_input_element_get_checked(dom_html_input_element *ele,
 }
 
 /**
+ * Determine whether an input element is a radio button
+ *
+ * \param ele  The dom_html_input_element object
+ * \return true iff the element's type attribute is (caselessly) "radio"
+ */
+static bool _dom_html_input_element_is_radio(dom_html_input_element *ele)
+{
+	dom_html_document *doc = (dom_html_document *)
+			((struct dom_node_internal *) ele)->owner;
+	dom_string *type = NULL;
+	dom_string *radio = NULL;
+	bool is_radio = false;
+	dom_exception err;
+
+	if (doc == NULL)
+		return false;
+
+	err = dom_element_get_attribute(ele, doc->memoised[hds_type], &type);
+	if (err != DOM_NO_ERR || type == NULL)
+		return false;
+
+	err = dom_string_create((const uint8_t *) "radio", SLEN("radio"),
+			&radio);
+	if (err == DOM_NO_ERR) {
+		is_radio = dom_string_caseless_isequal(type, radio);
+		dom_string_unref(radio);
+	}
+
+	dom_string_unref(type);
+
+	return is_radio;
+}
+
+/**
+ * Find the form owner of an input element
+ *
+ * This is the parser-recorded form pointer if any, else the nearest
+ * "form" ancestor element, else NULL.
+ *
+ * \param ele  The dom_html_input_element object
+ * \return the owning node, or NULL if there is none
+ */
+static struct dom_node_internal *_dom_html_input_element_form_owner(
+		dom_html_input_element *ele)
+{
+	struct dom_node_internal *n;
+	dom_html_document *doc = (dom_html_document *)
+			((struct dom_node_internal *) ele)->owner;
+
+	if (ele->form != NULL)
+		return (struct dom_node_internal *) ele->form;
+
+	if (doc == NULL)
+		return NULL;
+
+	for (n = ((struct dom_node_internal *) ele)->parent;
+			n != NULL; n = n->parent) {
+		if (n->type == DOM_ELEMENT_NODE &&
+				dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_FORM]))
+			return n;
+	}
+
+	return NULL;
+}
+
+/**
+ * Clear the checkedness of all other radio buttons in this element's group
+ *
+ * \param ele  The radio button which is about to become checked
+ */
+static void _dom_html_input_element_uncheck_radio_group(
+		dom_html_input_element *ele)
+{
+	struct dom_node_internal *self = (struct dom_node_internal *) ele;
+	dom_html_document *doc = (dom_html_document *) self->owner;
+	struct dom_node_internal *owner, *root, *n;
+	dom_string *name = NULL;
+	dom_exception err;
+
+	if (doc == NULL)
+		return;
+
+	if (_dom_html_input_element_is_radio(ele) == false)
+		return;
+
+	err = dom_element_get_attribute(ele, doc->memoised[hds_name], &name);
+	if (err != DOM_NO_ERR || name == NULL)
+		return;
+
+	/* Radio groups are scoped to the form owner's subtree, or to the
+	 * whole tree when there is no form owner */
+	owner = _dom_html_input_element_form_owner(ele);
+	if (owner != NULL) {
+		root = owner;
+	} else {
+		root = self;
+		while (root->parent != NULL)
+			root = root->parent;
+	}
+
+	/* Depth first iteration over the subtree rooted at \c root */
+	n = root;
+	while (n != NULL) {
+		if (n != self && n->type == DOM_ELEMENT_NODE &&
+				dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_INPUT])) {
+			dom_html_input_element *other =
+					(dom_html_input_element *) n;
+
+			if (_dom_html_input_element_form_owner(other) == owner &&
+					_dom_html_input_element_is_radio(other)) {
+				dom_string *other_name = NULL;
+
+				err = dom_element_get_attribute(other,
+						doc->memoised[hds_name],
+						&other_name);
+				if (err == DOM_NO_ERR && other_name != NULL) {
+					if (dom_string_isequal(name,
+							other_name)) {
+						other->checked = false;
+						other->checked_set = true;
+					}
+					dom_string_unref(other_name);
+				}
+			}
+		}
+
+		if (n->first_child != NULL) {
+			n = n->first_child;
+		} else if (n != root && n->next != NULL) {
+			n = n->next;
+		} else {
+			/* No children and siblings */
+			struct dom_node_internal *parent = n->parent;
+
+			while (n != root && n == parent->last_child) {
+				n = parent;
+				parent = parent->parent;
+			}
+
+			if (n == root)
+				n = NULL;
+			else
+				n = n->next;
+		}
+	}
+
+	dom_string_unref(name);
+}
+
+/**
  * Set the checked property
  *
  * \param ele       The dom_html_input_element object
@@ -185,8 +344,13 @@ dom_exception dom_html_input_element_get_checked(dom_html_input_element *ele,
 dom_exception dom_html_input_element_set_checked(dom_html_input_element *ele,
 		bool checked)
 {
-	return dom_html_element_set_bool_property(&ele->base, "checked",
-			SLEN("checked"), checked);
+	if (checked)
+		_dom_html_input_element_uncheck_radio_group(ele);
+
+	ele->checked = checked;
+	ele->checked_set = true;
+
+	return DOM_NO_ERR;
 }
 
 /**
@@ -335,9 +499,32 @@ dom_exception _dom_html_input_element_copy_internal(
 		return err;
 	}
 
-	/* TODO: We don't seem to keep a ref to form element, so just
-	 *       copy the pointer for now. */
-	new->form = old->form;
+	/* A CLONE HAS NO FORM OWNER. The spec resets it: "form owner" is
+	 * recomputed from the clone's own position once it is inserted (or
+	 * from its `form` content attribute), and a node that has not been
+	 * inserted anywhere has none at all.
+	 *
+	 * Copying the pointer instead was invisible until a component library
+	 * turned up. Lit parses each template literal ONCE into a detached
+	 * `<template>` -- so the HTML parser gives every control in it a form
+	 * owner, the template's own `<form>` -- and then CLONES that content
+	 * for every instance it stamps. Every cloned control therefore
+	 * pointed at the prototype form inside the template, not at the form
+	 * beside it in the shadow root.
+	 *
+	 * archive.org's Wayback box is that shape. Pressing Return in it
+	 * submitted `FORM/TEMPLATE/` -- a form parented to a detached
+	 * template, with no listeners on it -- so the `submit` event went
+	 * nowhere, the component's handleSubmit() never called
+	 * preventDefault(), and the browser fell through to the default
+	 * action: POST to the page, because the real form deliberately has
+	 * `method="post"` and no action. archive.org answered 405.
+	 *
+	 * NULL is not a loss of information: forms.c asks libdom first and
+	 * falls back to nsk_owner_form(), which walks the ancestors exactly
+	 * as the spec defines the owner -- the same path a control built by
+	 * document.createElement() already took. */
+	new->form = NULL;
 
 	new->default_checked = old->default_checked;
 	new->default_checked_set = old->default_checked_set;
@@ -346,6 +533,9 @@ dom_exception _dom_html_input_element_copy_internal(
 	new->default_value_set = old->default_value_set;
 	new->checked = old->checked;
 	new->checked_set = old->checked_set;
+	new->value = old->value == NULL ?
+			NULL : dom_string_ref(old->value);
+	new->value_set = old->value_set;
 
 	return DOM_NO_ERR;
 }
@@ -398,7 +588,100 @@ SIMPLE_GET_SET(name);
 SIMPLE_GET_SET(src);
 SIMPLE_GET(type);
 SIMPLE_GET_SET(use_map);
-SIMPLE_GET_SET(value);
+
+/**
+ * Get the value property
+ *
+ * Returns the element's current (dirty) value if one has been set,
+ * otherwise falls back to the value attribute (the default value).
+ *
+ * \param element  The dom_html_input_element object
+ * \param value    The returned value
+ * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+ */
+dom_exception dom_html_input_element_get_value(
+		dom_html_input_element *element,
+		dom_string **value)
+{
+	dom_string *_memo_value;
+
+	if (element->value_set) {
+		*value = element->value;
+
+		if (*value != NULL)
+			dom_string_ref(*value);
+
+		return DOM_NO_ERR;
+	}
+
+	_memo_value = ((struct dom_html_document *)
+			((struct dom_node_internal *)element)->owner)->
+			memoised[hds_value];
+
+	return dom_element_get_attribute(element, _memo_value, value);
+}
+
+/**
+ * Set the value property
+ *
+ * Stores the element's current (dirty) value; the value attribute is
+ * left untouched.
+ *
+ * \param element  The dom_html_input_element object
+ * \param value    The new value
+ * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+ */
+dom_exception dom_html_input_element_set_value(
+		dom_html_input_element *element,
+		dom_string *value)
+{
+	if (value != NULL)
+		dom_string_ref(value);
+
+	if (element->value != NULL)
+		dom_string_unref(element->value);
+
+	element->value = value;
+	element->value_set = true;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Undirty the value, so it follows the value content attribute again.
+ *
+ * \param element  The dom_html_input_element object
+ * 
+eturn DOM_NO_ERR.
+ */
+dom_exception dom_html_input_element_reset_value(
+		dom_html_input_element *element)
+{
+	if (element->value != NULL) {
+		dom_string_unref(element->value);
+		element->value = NULL;
+	}
+
+	element->value_set = false;
+
+	return DOM_NO_ERR;
+}
+
+/**
+ * Undirty the checkedness, so it follows the checked content attribute again.
+ *
+ * \param element  The dom_html_input_element object
+ * 
+eturn DOM_NO_ERR.
+ */
+dom_exception dom_html_input_element_reset_checked(
+		dom_html_input_element *element)
+{
+	element->checked = false;
+	element->checked_set = false;
+
+	return DOM_NO_ERR;
+}
 
 dom_exception dom_html_input_element_get_size(
 	dom_html_input_element *input, dom_ulong *size)
@@ -543,9 +826,6 @@ dom_exception dom_html_input_element_click(dom_html_input_element *ele)
 	if(err != DOM_NO_ERR)
 		return err;
 
-	ele->checked = true;
-	ele->checked_set = true;
-
-	return DOM_NO_ERR;
+	return dom_html_input_element_set_checked(ele, true);
 }
 

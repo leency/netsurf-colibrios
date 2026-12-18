@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>svelte-style delegated click</title>
+<!--
+  search.brave.com's image grid never opens its side panel: the click lands on
+  the <img>, and the handler that opens the panel sits on the <button
+  class="image-result"> two levels up.  Svelte 5 does not put a listener on
+  that button at all -- it stores the handler in button[Symbol(events)].click
+  and dispatches it itself from one listener on the app's root <div>, walking
+  event.composedPath() from index 0 upwards until it reaches that root.
+
+  So the whole mechanism rests on four things the log cannot see: composedPath
+  returning a real Array, the wrappers in it being the SAME objects as the
+  elements (indexOf must find the root), symbol-keyed expandos surviving on an
+  element, and the walk reaching an ancestor of the target.  This page tests
+  each one separately and then runs the real Svelte dispatcher verbatim, so a
+  failure names which of the four broke.
+
+  Every line is console.log()ed with an SVDELEG prefix, so the answer is in
+  NSDBG.TXT without pressing anything: the page clicks itself on load, and a
+  real click by hand repeats the run with a genuine event.
+-->
+<style>
+  body { font: 15px sans-serif; margin: 16px; }
+  #root { padding: 8px; }
+  button.image-result {
+    display: block; padding: 0; border: 2px solid #888; background: #fff;
+    cursor: pointer;
+  }
+  .image-wrapper { padding: 6px; }
+  img { display: block; width: 300px; height: 160px; }
+  #out { white-space: pre-wrap; font: 13px monospace; margin-top: 12px; }
+</style>
+
+<h1>Svelte-style delegated click</h1>
+<p>Click the picture. Expected: <b>all 9 checks ok</b>.</p>
+
+<div id="root">
+  <div class="layout">
+    <button class="image-result">
+      <div class="image-wrapper">
+        <img alt="target"
+             src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMDAiIGhlaWdodD0iMTYwIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjE2MCIgZmlsbD0iIzM1N2FiNyIvPjx0ZXh0IHg9IjE1MCIgeT0iODgiIGZpbGw9IiNmZmYiIGZvbnQtc2l6ZT0iMjQiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIj5jbGljayBtZTwvdGV4dD48L3N2Zz4=">
+      </div>
+    </button>
+  </div>
+</div>
+
+<div id="out">(no click yet)</div>
+
+<script>
+var EVENTS = Symbol('events');          /* exactly what Svelte 5 uses */
+var root = document.getElementById('root');
+var btn  = document.querySelector('button.image-result');
+var img  = document.querySelector('img');
+var out  = document.getElementById('out');
+
+var lines = [];
+function say(name, ok, detail) {
+  var s = 'SVDELEG ' + (ok ? 'ok  ' : 'FAIL') + ' ' + name +
+          (detail === undefined ? '' : ' ' + detail);
+  console.log(s);
+  lines.push(s);
+}
+
+/* 1. the delegated handler lives in a symbol-keyed expando on the button */
+var ran = 0;
+btn[EVENTS] = { click: function () { ran++; } };
+say('expando-set', btn[EVENTS] !== undefined && typeof btn[EVENTS].click === 'function',
+    'typeof=' + typeof (btn[EVENTS] && btn[EVENTS].click));
+say('expando-symbol-listed',
+    Object.getOwnPropertySymbols(btn).indexOf(EVENTS) !== -1,
+    'symbols=' + Object.getOwnPropertySymbols(btn).length);
+
+/* 2. Svelte's dispatcher, transcribed from the shipped chunk */
+function handle_event_propagation(event) {
+  var handler_element = this;
+  var owner_document = handler_element.ownerDocument;
+  var event_name = event.type;
+  var path = (typeof event.composedPath === 'function' ?
+              event.composedPath() : null) || [];
+  var current_target = path[0] || event.target;
+
+  say('composedPath-callable', typeof event.composedPath === 'function',
+      'typeof=' + typeof event.composedPath);
+  say('composedPath-is-array', Array.isArray(path) && typeof path.length === 'number',
+      'isArray=' + Array.isArray(path) + ' length=' + path.length);
+  var names = [];
+  for (var k = 0; k < path.length; k++)
+    names.push(path[k] === window ? 'window' : (path[k].nodeName || '?'));
+  say('composedPath-order', names[0] === 'IMG' && names.indexOf('BUTTON') > 0,
+      '[' + names.join(' ') + ']');
+  say('composedPath-identity', path.indexOf(handler_element) !== -1,
+      'indexOf(root)=' + path.indexOf(handler_element) +
+      ' path[0]===img:' + (path[0] === img));
+
+  var i = 0, reached = [];
+  while (current_target !== null && current_target !== handler_element) {
+    reached.push(current_target.nodeName || '?');
+    var bag = current_target[EVENTS];
+    var delegated = bag ? bag[event_name] : undefined;
+    if (delegated != null) delegated.call(current_target, event);
+    if (event.cancelBubble) break;
+    i++;
+    current_target = i < path.length ? path[i] : null;
+  }
+  /* Svelte marks the event itself, so the next root listener up (body,
+   * document) knows how far the walk already got.  If the mark cannot be
+   * stored, every root repeats the walk and the button's handler runs once
+   * per root instead of once. */
+  try {
+    event[EVENTS] = handler_element;
+    say('event-expando', event[EVENTS] === handler_element,
+        'readback=' + (event[EVENTS] === handler_element));
+  } catch (e) {
+    say('event-expando', false, 'threw ' + e);
+  }
+
+  say('walk-reaches-button', reached.indexOf('BUTTON') !== -1,
+      'visited=[' + reached.join(' ') + ']');
+  say('handler-ran', ran > 0, 'ran=' + ran);
+
+  out.textContent = lines.join('\n');
+}
+
+root.addEventListener('click', handle_event_propagation);
+
+/* 3. the same run, once, without a mouse -- so the log has an answer even if
+ *    nothing is clicked by hand. */
+window.addEventListener('load', function () {
+  say('synthetic-begin', true, '(img.click())');
+  img.click();
+  say('synthetic-end', ran > 0, 'ran=' + ran);
+  out.textContent = lines.join('\n');
+});
+</script>

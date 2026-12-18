@@ -1,0 +1,248 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>API gaps from the 2026-09-04 sweep</title>
+<!-- Every check here is a "<receiver>.<name> is not a function" that a real
+     site hit in the 138-site log sweep, plus the one TypeMismatchError that
+     rejected a legal argument. They are grouped by what implements them:
+     console.timeStamp and crypto.getRandomValues come from .bnd bindings and
+     cannot be exercised by tools/polyfilltest.mjs at all, which is why this
+     fixture exists as well as the host harness. -->
+<style>
+ body { font: 13px monospace; margin: 12px }
+ .fail { color: #b00 } .pass { color: #070 }
+ h2 { font-size: 13px; margin: 12px 0 2px }
+</style>
+<h1>API gaps</h1>
+<div id="out">running...</div>
+<script>
+var out = document.getElementById('out');
+var fails = 0, pending = 0, finished = false;
+
+/* The "running..." placeholder is a text node, and the verdict goes in
+ * before it -- so leaving it produced "1 FAILEDrunning..." across the top. */
+out.textContent = '';
+
+function ok(name, cond, got) {
+  var d = document.createElement('div');
+  d.className = cond ? 'pass' : 'fail';
+  d.textContent = (cond ? 'PASS ' : 'FAIL ') + name +
+                  (cond ? '' : '  got: ' + got);
+  out.appendChild(d);
+  console.log('APIGAPS ' + d.textContent);
+  if (!cond) { fails++; }
+}
+
+function head(t) {
+  var h = document.createElement('h2');
+  h.textContent = t;
+  out.appendChild(h);
+}
+
+function done() {
+  if (finished || pending > 0) { return; }
+  finished = true;
+  out.insertBefore(document.createTextNode(
+    fails ? (fails + ' FAILED') : 'ALL PASS'), out.firstChild);
+  console.log('APIGAPS ' + (fails ? (fails + ' FAILED') : 'ALL PASS'));
+}
+
+function async(p, name, check) {
+  pending++;
+  p.then(function (v) {
+    ok(name, check(v), String(v));
+  }, function (e) {
+    ok(name, false, 'rejected: ' + e);
+  }).then(function () {
+    pending--;
+    done();
+  });
+}
+
+/* ---- console.timeStamp (Console.bnd) --------------------------------- *
+ * A devtools timeline marker with nothing to mark here, but instrumentation
+ * wrappers call it unguarded and a TypeError out of one kills the code it
+ * wraps. */
+head('console labels are optional');
+ok('console.timeStamp is a function',
+   typeof console.timeStamp === 'function', typeof console.timeStamp);
+try {
+  console.timeStamp('mark');
+  console.timeStamp();
+  ok('...and accepts a call with and without a label', true, '');
+} catch (e) {
+  ok('...and accepts a call with and without a label', false, String(e));
+}
+
+/* Same defect, same fix: nsgenbind's arity check sits ahead of the method
+ * body, so a required IDL parameter made the no-label form -- which is the
+ * spec's own default and the commonest spelling -- throw before the code
+ * that implements the default could run. */
+function noLabel(name, call) {
+  try {
+    call();
+    ok('console.' + name + '() with no label', true, '');
+  } catch (e) {
+    ok('console.' + name + '() with no label', false, String(e));
+  }
+}
+noLabel('time', function () { console.time(); });
+noLabel('timeLog', function () { console.timeLog(); });
+noLabel('timeEnd', function () { console.timeEnd(); });
+noLabel('count', function () { console.count(); });
+noLabel('countReset', function () { console.countReset(); });
+
+/* ---- crypto.getRandomValues (Crypto.bnd) ------------------------------ *
+ * walmart.com's bundle passes a Uint8Array SUBCLASS -- `class Buffer extends
+ * Uint8Array`, the Buffer shim every Next.js build carries -- and got
+ * "TypeMismatchError: getRandomValues expects an integer typed array". The
+ * check used to read constructor.name off the object; a subclass is still a
+ * typed array. */
+head('crypto.getRandomValues');
+(function () {
+  var a = new Uint8Array(8), r;
+
+  try {
+    r = crypto.getRandomValues(a);
+    ok('a plain Uint8Array is filled in place', r === a, String(r === a));
+  } catch (e) {
+    ok('a plain Uint8Array is filled in place', false, String(e));
+  }
+
+  /* The subclass, built the ES5 way so the fixture does not need classes. */
+  function Buf(n) { var v = new Uint8Array(n); v.__proto__ = Buf.prototype;
+                    return v; }
+  Buf.prototype = Object.create(Uint8Array.prototype);
+  Buf.prototype.constructor = Buf;
+
+  try {
+    var b = new Buf(8);
+    ok('a Uint8Array subclass is accepted',
+       crypto.getRandomValues(b) === b, 'threw or returned something else');
+  } catch (e) {
+    ok('a Uint8Array subclass is accepted', false, String(e));
+  }
+
+  /* ...and the refusals still refuse. */
+  var refused = function (v, what) {
+    var threw = false;
+    try { crypto.getRandomValues(v); } catch (e) { threw = true; }
+    ok(what + ' is still refused', threw, 'accepted');
+  };
+  refused(new Float32Array(4), 'a Float32Array');
+  refused(new ArrayBuffer(4), 'a bare ArrayBuffer');
+  refused({ length: 4 }, 'a plain object');
+}());
+
+/* ---- URL.canParse (polyfill.js) --------------------------------------- */
+head('URL.canParse');
+ok('URL.canParse is a function', typeof URL.canParse === 'function',
+   typeof URL.canParse);
+if (typeof URL.canParse === 'function') {
+  ok('...true for an absolute URL', URL.canParse('https://a.test/b') === true,
+     String(URL.canParse('https://a.test/b')));
+  ok('...false for a relative one with no base',
+     URL.canParse('/b') === false, String(URL.canParse('/b')));
+  ok('...true for the same one with a base',
+     URL.canParse('/b', 'https://a.test/') === true,
+     String(URL.canParse('/b', 'https://a.test/')));
+}
+ok('URL.parse answers null instead of throwing',
+   typeof URL.parse === 'function' && URL.parse('/b') === null,
+   String(typeof URL.parse));
+
+/* ---- Blob.prototype.stream (polyfill.js) ------------------------------ */
+head('Blob.stream');
+ok('Blob.prototype.stream is a function',
+   typeof Blob.prototype.stream === 'function',
+   typeof Blob.prototype.stream);
+if (typeof Blob.prototype.stream === 'function') {
+  pending++;
+  (function () {
+    var reader = new Blob(['hi']).stream().getReader();
+    var got = [];
+
+    function step() {
+      reader.read().then(function (r) {
+        if (!r.done) {
+          var i;
+          for (i = 0; i < r.value.length; i++) { got.push(r.value[i]); }
+          step();
+          return;
+        }
+        ok('...and streams the blob bytes',
+           got.length === 2 && got[0] === 104 && got[1] === 105,
+           got.join(','));
+        pending--;
+        done();
+      }, function (e) {
+        ok('...and streams the blob bytes', false, 'rejected: ' + e);
+        pending--;
+        done();
+      });
+    }
+    step();
+  }());
+}
+
+/* ---- the Body mixin on Request (polyfill.js) -------------------------- *
+ * Response has had these all along; Request had none. Middleware reads the
+ * body back out of a Request it was handed -- `await request.json()` in a
+ * fetch wrapper, `await req.blob()` in an offline queue -- and reads it
+ * unguarded. */
+head('Request body methods');
+ok('Request has the Body mixin',
+   typeof Request.prototype.text === 'function' &&
+   typeof Request.prototype.json === 'function' &&
+   typeof Request.prototype.blob === 'function' &&
+   typeof Request.prototype.arrayBuffer === 'function' &&
+   typeof Request.prototype.formData === 'function',
+   [typeof Request.prototype.text, typeof Request.prototype.json,
+    typeof Request.prototype.blob, typeof Request.prototype.arrayBuffer,
+    typeof Request.prototype.formData].join(','));
+
+if (typeof Request.prototype.json === 'function') {
+  async(new Request('/x', { method: 'POST', body: '{"a":1}' }).text(),
+        'text() reads the body back', function (v) { return v === '{"a":1}'; });
+  async(new Request('/x', { method: 'POST', body: '{"a":1}' }).json(),
+        'json() parses it', function (v) { return v && v.a === 1; });
+  async(new Request('/x', { method: 'POST', body: 'hi' }).arrayBuffer(),
+        'arrayBuffer() gives the bytes',
+        function (v) {
+          return v.byteLength === 2 && new Uint8Array(v)[0] === 104;
+        });
+  async(new Request('/x', {
+          method: 'POST', body: 'hi',
+          headers: { 'content-type': 'text/plain' } }).blob(),
+        'blob() carries the content-type',
+        function (v) { return v.size === 2 && v.type === 'text/plain'; });
+  async(new Request('/x', { method: 'POST',
+                            body: new Uint8Array([1, 2, 255]).buffer })
+          .arrayBuffer(),
+        'a binary body survives the round trip',
+        function (v) {
+          return v.byteLength === 3 && new Uint8Array(v)[2] === 255;
+        });
+  async(new Request('/x', { method: 'POST', body: 'a=1&b=two+words' })
+          .formData(),
+        'formData() splits an urlencoded body',
+        function (v) {
+          return v.get('a') === '1' && v.get('b') === 'two words';
+        });
+  async(new Request('/x').text(), 'a GET with no body reads as empty',
+        function (v) { return v === ''; });
+
+  (function () {
+    var r = new Request('/x', { method: 'POST', body: 'hi' });
+    ok('bodyUsed starts false', r.bodyUsed === false, String(r.bodyUsed));
+    pending++;
+    r.text().then(function () {
+      ok('...and reading the body sets it', r.bodyUsed === true,
+         String(r.bodyUsed));
+      pending--;
+      done();
+    });
+  }());
+}
+
+done();
+</script>

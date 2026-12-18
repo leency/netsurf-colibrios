@@ -4,21 +4,49 @@
 // 31st October
 // Yay for non-standard standards
 
+// The console standard (console.spec.whatwg.org): every logging method
+// takes any... data, so console.log() with nothing is an ordinary call, and
+// the labels are optional with "default" filled in by the binding.
 interface Console {
-  void debug(DOMString msg, Substitition... subst);
-  void dir(JSObject object);
-  void error(DOMString msg, Substitition... subst);
-  void group();
-  void groupCollapsed();
+  // console.assert() is not decorative: v86 (copy.sh/v86) asserts at module
+  // top level, so its absence threw "not a function" and killed the whole
+  // bundle before it could bind the Start Emulation handler.
+  void assert(optional boolean condition = false, any... data);
+  void clear();
+  void debug(any... data);
+  void error(any... data);
+  void info(any... data);
+  void log(any... data);
+  void table(optional any tabularData, optional sequence<DOMString> properties);
+  void trace(any... data);
+  void warn(any... data);
+  void dir(optional any item, optional object? options);
+  void dirxml(any... data);
+
+  void count(optional DOMString label = "default");
+  void countReset(optional DOMString label = "default");
+
+  void group(any... data);
+  void groupCollapsed(any... data);
   void groupEnd();
-  void info(DOMString msg, Substitition... subst);
-  void log(DOMString msg, Substitition... subst);
-  void time(DOMString timerName);
-  void timeEnd(DOMString timerName);
-  void trace();
-  void warn(DOMString msg, Substitition... subst);
+
+  void time(optional DOMString label = "default");
+  void timeLog(optional DOMString label = "default", any... data);
+  void timeEnd(optional DOMString label = "default");
+  // A devtools timeline marker, so there is nothing for it to do here -- but
+  // it is only ever called unguarded, and "not a function" out of a
+  // performance-instrumentation wrapper takes down whatever it wraps.
+  void timeStamp(optional DOMString label);
 };
 
 partial interface Window {
-  readonly attribute Console console;
+  /* The console spec makes this a plain writable data property on the global,
+   * not a readonly accessor: the classic shim
+   *     !function(e){"use strict"; e.console = e.console || {}; ...}(window)
+   * assigns to it unconditionally. As a getter with no setter that assignment
+   * threw "no setter for property 'console'" in strict mode and took the whole
+   * bundle down -- web.telegram.org's app.js ships exactly that shim and so
+   * never ran a line. [Replaceable] is the closest WebIDL spelling: the
+   * assignment shadows the accessor with the assigned value. */
+  [Replaceable] readonly attribute Console console;
 };

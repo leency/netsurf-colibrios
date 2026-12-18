@@ -1,0 +1,137 @@
+/* VS Code "Dark+" chrome around the Monaco editor. Sizes are the ones VS Code
+ * itself uses (48px activity bar, 22px status bar, 35px tabs). */
+html, body {
+  margin: 0; padding: 0; height: 100%; overflow: hidden;
+  background: #1e1e1e; color: #cccccc;
+  font-family: "Segoe UI", Ubuntu, "Droid Sans", sans-serif; font-size: 13px;
+}
+button { font: inherit; }
+[hidden] { display: none !important; }
+
+/* ---- splash ---- */
+#splash {
+  position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 10;
+  background: #1e1e1e; display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+}
+.splash-logo { font: bold 64px Consolas, monospace; color: #3794ff; }
+.splash-title { font-size: 22px; margin: 10px 0 24px; color: #e0e0e0; }
+#splash-msg { color: #8a8a8a; }
+
+/* ---- layout ---- */
+#shell { display: flex; flex-direction: column; height: 100%; }
+#titlebar {
+  height: 30px; line-height: 30px; background: #3c3c3c; color: #cccccc;
+  text-align: center; font-size: 12px; flex: none;
+}
+#main { flex: 1 1 auto; display: flex; min-height: 0; }
+#status {
+  height: 22px; line-height: 22px; background: #007acc; color: #fff;
+  font-size: 12px; display: flex; justify-content: space-between; flex: none;
+}
+#st-left, #st-right { display: flex; }
+#status span span { padding: 0 8px; white-space: nowrap; }
+#st-msg { color: #e6f0ff; }
+
+/* ---- activity bar ---- */
+#activity {
+  width: 48px; background: #333333; display: flex; flex-direction: column;
+  align-items: stretch; flex: none;
+}
+#activity .spacer { flex: 1; }
+.act {
+  height: 48px; border: 0; border-left: 2px solid transparent; background: none;
+  color: #858585; font-size: 22px; cursor: pointer; padding: 0;
+}
+.act:hover { color: #fff; }
+.act.active { color: #fff; border-left-color: #fff; }
+
+/* ---- sidebar / explorer ---- */
+#sidebar {
+  width: 240px; background: #252526; display: flex; flex-direction: column;
+  flex: none; min-height: 0; border-right: 1px solid #1e1e1e;
+}
+#sidebar.hidden { display: none; }
+#sb-head {
+  height: 35px; line-height: 35px; padding: 0 20px; font-size: 11px;
+  letter-spacing: 1px; color: #bbbbbb;
+}
+#sb-root {
+  display: flex; justify-content: space-between; align-items: center;
+  height: 22px; padding: 0 8px 0 12px; font-size: 11px; font-weight: bold;
+  color: #cccccc; background: #2d2d2e;
+}
+#root-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-actions button {
+  border: 0; background: none; color: #c5c5c5; cursor: pointer;
+  width: 22px; height: 22px; padding: 0; font-size: 14px;
+}
+.sb-actions button:hover { background: #3a3a3b; border-radius: 3px; }
+#sb-path { padding: 4px 8px; }
+#path-input {
+  width: 100%; box-sizing: border-box; background: #3c3c3c; color: #ccc;
+  border: 1px solid #3c3c3c; padding: 3px 6px; font: 12px Consolas, monospace;
+  outline: none;
+}
+#path-input:focus { border-color: #007fd4; }
+#tree { flex: 1 1 auto; overflow: auto; padding-bottom: 20px; }
+.row {
+  display: flex; align-items: center; height: 22px; line-height: 22px;
+  cursor: pointer; white-space: nowrap; color: #cccccc; user-select: none;
+}
+.row:hover { background: #2a2d2e; }
+.row.sel { background: #37373d; }
+.row .chev { width: 16px; text-align: center; color: #c5c5c5; font-size: 10px; flex: none; }
+.row .ico { width: 18px; text-align: center; flex: none; font-size: 12px; }
+.row .nm { overflow: hidden; text-overflow: ellipsis; }
+.row.dirty .nm::after { content: " \25CF"; color: #e2c08d; }
+.tree-msg { padding: 8px 20px; color: #8a8a8a; font-style: italic; }
+
+/* ---- editor area ---- */
+#editor-area { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+#tabs { height: 35px; background: #252526; display: flex; overflow: hidden; flex: none; }
+.tab {
+  display: flex; align-items: center; height: 35px; padding: 0 6px 0 12px;
+  background: #2d2d2d; color: #969696; border-right: 1px solid #252526;
+  cursor: pointer; font-size: 13px; white-space: nowrap; min-width: 0;
+}
+.tab.active { background: #1e1e1e; color: #fff; }
+.tab .tico { margin-right: 6px; font-size: 12px; }
+.tab .tclose {
+  margin-left: 8px; width: 20px; height: 20px; line-height: 20px; text-align: center;
+  border-radius: 4px; color: transparent; font-size: 14px;
+}
+.tab:hover .tclose, .tab.active .tclose { color: #c5c5c5; }
+.tab .tclose:hover { background: #3f3f3f; }
+.tab.dirty .tclose { color: #e2c08d; }
+#editor { flex: 1 1 auto; min-height: 0; }
+#editor-area.empty #editor { display: none; }
+#editor-area.empty #tabs { background: #1e1e1e; }
+
+/* ---- welcome ---- */
+#welcome {
+  display: none; flex: 1 1 auto; overflow: auto; padding: 40px 60px;
+  color: #cccccc;
+}
+#editor-area.empty #welcome { display: block; }
+.w-logo { font: bold 48px Consolas, monospace; color: #3794ff; }
+#welcome h1 { font-weight: normal; font-size: 30px; margin: 4px 0 0; color: #e8e8e8; }
+.w-sub { color: #8a8a8a; margin: 4px 0 30px; font-size: 16px; }
+.w-cols { display: flex; gap: 80px; }
+#welcome h2 { font-weight: normal; font-size: 18px; margin: 0 0 8px; }
+#welcome a { color: #3794ff; text-decoration: none; }
+#welcome a:hover { text-decoration: underline; }
+#welcome table { border-collapse: collapse; }
+#welcome td { padding: 2px 16px 2px 0; color: #ccc; }
+#welcome td:first-child { color: #9cdcfe; font-family: Consolas, monospace; font-size: 12px; }
+.w-foot { margin-top: 40px; color: #6a6a6a; font-size: 12px; }
+
+/* ---- error panel ---- */
+#errors {
+  position: absolute; right: 12px; bottom: 34px; width: 520px; max-height: 40%;
+  background: #5a1d1d; color: #f0d0d0; border: 1px solid #be1100; z-index: 20;
+  display: flex; flex-direction: column; font-size: 12px;
+}
+#errors-head { padding: 4px 8px; display: flex; justify-content: space-between; background: #6f1f1f; }
+#errors-head button { border: 0; background: none; color: #fff; cursor: pointer; }
+#errors-body { margin: 0; padding: 6px 8px; overflow: auto; white-space: pre-wrap; font-family: Consolas, monospace; }

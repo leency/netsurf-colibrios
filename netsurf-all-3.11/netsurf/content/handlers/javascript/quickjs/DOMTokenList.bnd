@@ -1,0 +1,210 @@
+/* DOMTokenList binding for browser using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class DOMTokenList {
+	private struct dom_tokenlist *tokens;
+	private struct dom_string *attr;	/* set by nsk_token_list() */
+};
+
+init DOMTokenList(struct dom_tokenlist *tokens)
+%{
+	priv->tokens = tokens;
+	dom_tokenlist_ref(tokens);
+%}
+
+fini DOMTokenList()
+%{
+	dom_tokenlist_unref(priv->tokens);
+	if (priv->attr != NULL)
+		dom_string_unref(priv->attr);
+%}
+
+getter DOMTokenList::length()
+%{
+	uint32_t len;
+
+	if (dom_tokenlist_get_length(priv->tokens, &len) != DOM_NO_ERR)
+		return JS_UNDEFINED;
+	return JS_NewUint32(ctx, len);
+%}
+
+method DOMTokenList::item()
+%{
+	uint32_t i;
+	dom_string *value = NULL;
+
+	if (JS_ToUint32(ctx, &i, argv[0]) != 0)
+		return JS_EXCEPTION;
+	if (dom_tokenlist_item(priv->tokens, i, &value) != DOM_NO_ERR)
+		return JS_UNDEFINED;
+	return nsq_dom_string_take(ctx, value, true);
+%}
+
+method DOMTokenList::add()
+%{
+	dom_string *value;
+	int i;
+
+	for (i = 0; i < argc; i++) {
+		if (nsq_to_dom_string_interned(ctx, argv[i], &value) != 0)
+			return JS_EXCEPTION;
+		dom_tokenlist_add(priv->tokens, value);
+		dom_string_unref(value);
+	}
+	return JS_UNDEFINED;
+%}
+
+method DOMTokenList::remove()
+%{
+	dom_string *value;
+	int i;
+
+	for (i = 0; i < argc; i++) {
+		if (nsq_to_dom_string_interned(ctx, argv[i], &value) != 0)
+			return JS_EXCEPTION;
+		dom_tokenlist_remove(priv->tokens, value);
+		dom_string_unref(value);
+	}
+	return JS_UNDEFINED;
+%}
+
+method DOMTokenList::contains()
+%{
+	dom_string *value;
+	bool present = false;
+	dom_exception exc;
+
+	if (nsq_to_dom_string_interned(ctx, argv[0], &value) != 0)
+		return JS_EXCEPTION;
+	exc = dom_tokenlist_contains(priv->tokens, value, &present);
+	dom_string_unref(value);
+	if (exc != DOM_NO_ERR)
+		return JS_UNDEFINED;
+	return JS_NewBool(ctx, present);
+%}
+
+/* supports(token)
+ *
+ * "Is this keyword one the attribute defines and this browser knows?"  A
+ * loader asks `link.relList.supports('preload')` before emitting a hint,
+ * because a token the browser does not know is not merely ignored -- it can
+ * cost a wasted round trip through a fallback path.
+ *
+ * The supported set belongs to the attribute, so a list over an attribute
+ * with no defined set (`class`, most of them) must throw TypeError rather
+ * than answer false; nsk_token_list() records the attribute in the
+ * private data.  Of the `rel` keywords below, `stylesheet`,
+ * `alternate`, `icon` and `preload` change what this browser does; the
+ * three resource hints are recognised and then treated as the advice the
+ * Resource Hints spec says they are, which is a conforming way to handle
+ * them and is why they are listed here.  The rest are metadata keywords
+ * that ask nothing of a browser beyond being parsed.
+ *
+ * `sandbox` defines a set too, and it is asked in earnest: Closure's
+ * iframe helper does
+ *     a.setAttribute("sandbox","");
+ *     a.sandbox.supports && !a.sandbox.supports(t) || a.sandbox.add(t)
+ * -- it guards on the METHOD existing, not on the attribute having a set,
+ * so a bare TypeError here escaped as "supports() is not defined for this
+ * attribute" out of boq-identity and took the accounts.google.com sign-in
+ * iframe down with it.  The list is the HTML sandboxing keyword set; a
+ * keyword answered `false` is one the page then declines to add, so the
+ * ones spelled out here are the whole set rather than the subset this
+ * browser enforces.
+ */
+method DOMTokenList::supports()
+%{
+	static const char *rel_tokens[] = {
+		"alternate", "author", "bookmark", "canonical", "dns-prefetch",
+		"external", "help", "icon", "license", "next", "nofollow",
+		"noopener", "noreferrer", "pingback", "preconnect", "prefetch",
+		"preload", "prerender", "prev", "search", "stylesheet", "tag",
+		NULL
+	};
+	static const char *sandbox_tokens[] = {
+		"allow-downloads", "allow-forms", "allow-modals",
+		"allow-orientation-lock", "allow-pointer-lock", "allow-popups",
+		"allow-popups-to-escape-sandbox", "allow-presentation",
+		"allow-same-origin", "allow-scripts",
+		"allow-storage-access-by-user-activation",
+		"allow-top-navigation",
+		"allow-top-navigation-by-user-activation",
+		"allow-top-navigation-to-custom-protocols",
+		NULL
+	};
+	const char **set = NULL;
+	const char *attr = priv->attr != NULL ? dom_string_data(priv->attr) : NULL;
+	const char *token;
+	bool found = false;
+	int i;
+
+	if (attr != NULL && strcasecmp(attr, "rel") == 0) {
+		set = rel_tokens;
+	} else if (attr != NULL && strcasecmp(attr, "sandbox") == 0) {
+		set = sandbox_tokens;
+	}
+
+	if (set == NULL) {
+		/* Naming the attribute is the difference between a report
+		 * that says which list threw and one that does not: this
+		 * message reaches us through the page's own error beacon. */
+		return JS_ThrowTypeError(ctx,
+				"supports() is not defined for the '%s' attribute",
+				attr != NULL ? attr : "");
+	}
+
+	token = JS_ToCString(ctx, argv[0]);
+	if (token == NULL)
+		return JS_EXCEPTION;
+	for (i = 0; set[i] != NULL; i++) {
+		if (strcasecmp(token, set[i]) == 0) {
+			found = true;
+			break;
+		}
+	}
+	JS_FreeCString(ctx, token);
+	return JS_NewBool(ctx, found);
+%}
+
+method DOMTokenList::toggle()
+%{
+	dom_exception exc;
+	dom_string *value;
+	/* An explicit `undefined` force is "not passed" too: toggle(x) must
+	 * toggle (cnn.com's hamburger; tests/hovermenu.html). */
+	bool toggle_set = argc > 1 && !JS_IsUndefined(argv[1]);
+	bool toggle = toggle_set && JS_ToBool(ctx, argv[1]) > 0;
+	bool present;
+
+	if (nsq_to_dom_string_interned(ctx, argv[0], &value) != 0)
+		return JS_EXCEPTION;
+
+	exc = dom_tokenlist_contains(priv->tokens, value, &present);
+	if (exc != DOM_NO_ERR) {
+		dom_string_unref(value);
+		return JS_UNDEFINED;
+	}
+
+	if (toggle_set) {
+		if (toggle) {
+			exc = dom_tokenlist_add(priv->tokens, value);
+		} else {
+			exc = dom_tokenlist_remove(priv->tokens, value);
+		}
+	} else if (present) {
+		exc = dom_tokenlist_remove(priv->tokens, value);
+	} else {
+		exc = dom_tokenlist_add(priv->tokens, value);
+	}
+	dom_string_unref(value);
+
+	/* toggle() answers whether the token is in the list NOW. */
+	return JS_NewBool(ctx, toggle_set ? toggle : !present);
+%}

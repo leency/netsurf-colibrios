@@ -41,6 +41,7 @@ static inline uint32_t css__to_parse_unit(css_unit u)
 	case CSS_UNIT_DEG:  return UNIT_DEG;
 	case CSS_UNIT_GRAD: return UNIT_GRAD;
 	case CSS_UNIT_RAD:  return UNIT_RAD;
+	case CSS_UNIT_TURN: return UNIT_TURN;
 	case CSS_UNIT_MS:   return UNIT_MS;
 	case CSS_UNIT_S:    return UNIT_S;
 	case CSS_UNIT_HZ:   return UNIT_HZ;
@@ -48,6 +49,43 @@ static inline uint32_t css__to_parse_unit(css_unit u)
 	}
 
 	return 0;
+}
+
+/**
+ * Fill in the platform default for a <system-font> keyword.
+ *
+ * \return true if \a token names one (and \a out is filled, family
+ *         referenced), false otherwise
+ */
+static bool css__system_font_default(css_language *c, const css_token *token,
+		css_system_font *out)
+{
+	static const int keywords[] = { CAPTION, ICON, MENU, MESSAGE_BOX,
+			SMALL_CAPTION, STATUS_BAR };
+	bool match;
+	int i;
+
+	for (i = 0; i < 6; i++) {
+		if (lwc_string_caseless_isequal(token->idata,
+				c->strings[keywords[i]], &match) ==
+				lwc_error_ok && match)
+			break;
+	}
+	if (i == 6)
+		return false;
+
+	memset(out, 0, sizeof(*out));
+	out->style = CSS_FONT_STYLE_NORMAL;
+	out->variant = CSS_FONT_VARIANT_NORMAL;
+	out->weight = CSS_FONT_WEIGHT_NORMAL;
+	out->size.size = (keywords[i] == SMALL_CAPTION) ?
+			INTTOFIX(11) : FLTTOFIX(13.3333f);
+	out->size.unit = CSS_UNIT_PX;
+	out->line_height.size = FMUL(out->size.size, FLTTOFIX(1.2f));
+	out->line_height.unit = CSS_UNIT_PX;
+	out->family = lwc_string_ref(c->strings[SANS_SERIF]);
+
+	return true;
 }
 
 static css_error parse_system_font(css_language *c,
@@ -293,6 +331,35 @@ css_error css__parse_font(css_language *c,
 	    (c->sheet->font(c->sheet->font_pw,
 			    token->idata,
 			    &system_font) == CSS_OK)) {
+
+		error = parse_system_font(c, result, &system_font);
+
+		lwc_string_unref(system_font.family);
+		system_font.family = NULL;
+
+		if (error == CSS_OK)
+			parserutils_vector_iterate(vector, ctx);
+
+		return error;
+	}
+
+	/* The six <system-font> keywords (CSS Fonts 4 section 3.7) when the
+	 * client has no resolver of its own: the UI font of this platform is
+	 * its sans-serif face at 10pt, 11px for the small caption -- what
+	 * the desktop draws its own dialogs in. A keyword must be the whole
+	 * value. */
+	if (token->type == CSS_TOKEN_IDENT &&
+			css__system_font_default(c, token, &system_font)) {
+		int32_t after = *ctx;
+
+		parserutils_vector_iterate(vector, &after);
+		consumeWhitespace(vector, &after);
+		if (parserutils_vector_peek(vector, after) != NULL &&
+				tokenIsChar(parserutils_vector_peek(vector,
+						after), '!') == false) {
+			lwc_string_unref(system_font.family);
+			return CSS_INVALID;
+		}
 
 		error = parse_system_font(c, result, &system_font);
 

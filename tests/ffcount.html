@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>counter() in the shapes www.firefox.com uses</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { font: 16px sans-serif; background: #2b0a3d; color: #fff; margin: 16px }
+h2 { font-size: 15px; margin: 20px 0 6px; color: #c7a8ff }
+
+/* Shared look for every variant: a 36px disc holding the counter. */
+.disc:before {
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  color: #21033f;
+  block-size: 36px;
+  inline-size: 36px;
+  border-radius: 50%;
+  display: flex;
+  font-weight: bold;
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+}
+.row { display: flex; gap: 24px; margin: 0 }
+.item { display: flex; align-items: center; position: relative;
+        padding-inline-start: 48px; min-block-size: 40px }
+
+/* 1. the plain case, no list element and no layer */
+.a { counter-reset: items; list-style: none; padding: 0 }
+.a > .item:before { content: counter(items, decimal-leading-zero);
+                    counter-increment: items }
+
+/* 2. the same, but both declarations inside a cascade layer */
+@layer components {
+  .b { counter-reset: items2; list-style: none; padding: 0 }
+  .b > .item:before { content: counter(items2, decimal-leading-zero);
+                      counter-increment: items2 }
+}
+
+/* 3. on a real <ol>/<li>, which is what firefox.com uses */
+.c { counter-reset: items3; list-style: none; padding: 0; margin: 0 }
+.c > .item:before { content: counter(items3, decimal-leading-zero);
+                    counter-increment: items3 }
+
+/* 4. <ol>/<li> AND layered -- the exact firefox.com shape */
+@layer components {
+  .d { counter-reset: items4; list-style: none; padding: 0; margin: 0 }
+  .d > .item:before { content: counter(items4, decimal-leading-zero);
+                      counter-increment: items4 }
+}
+
+/* 5. bare counter, no list-style-type argument */
+.e { counter-reset: items5; list-style: none; padding: 0; margin: 0 }
+.e > .item:before { content: counter(items5); counter-increment: items5 }
+
+/* --- the nav chevron shape, for the icon's vertical position --- */
+.nav { display: flex; gap: 32px; margin-top: 24px; align-items: flex-start }
+.head { display: flex; gap: 4px; font-size: 16px; line-height: 1.5 }
+.icon {
+  background-color: currentColor;
+  block-size: 1em;
+  inline-size: 1em;
+  display: inline-block;
+  vertical-align: middle;
+  margin-block-end: 4px;
+  transform: scale(.8);
+  transform-origin: center;
+  -webkit-mask: var(--icon-src) no-repeat center /1em 1em;
+  mask: var(--icon-src) no-repeat center /1em 1em;
+  mask-size: contain;
+}
+.chev { --icon-src: url("data:image/svg+xml;charset=utf8,%3Csvg%20width%3D'16'%20height%3D'16'%20viewBox%3D'0%200%2016%2016'%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%3E%3Cpath%20d%3D'M14%206.31L8.53%2011.78a.75.75%200%200%201-1.06%200L2%206.31l1.06-1.06L8%2010.19l4.94-4.94L14%206.31z'%20fill%3D'black'%2F%3E%3C%2Fsvg%3E") }
+
+/* the aspect-ratio box: absolutely positioned, width given, height from the
+   ratio alone -- www.firefox.com's fox */
+.arwrap { position: relative; height: 180px; margin-top: 24px;
+          border: 1px dashed #c7a8ff }
+.arwrap:before {
+  content: "";
+  position: absolute;
+  inline-size: 200px;
+  aspect-ratio: 4/3;
+  inset-block-end: 0;
+  inset-inline-end: 8px;
+  background: linear-gradient(135deg, #ff9500, #ff2b6d);
+}
+</style>
+</head>
+<body>
+
+<h2>1 &mdash; div rows, unlayered (want 01 02 03)</h2>
+<div class="row a">
+  <div class="item disc">first</div>
+  <div class="item disc">second</div>
+  <div class="item disc">third</div>
+</div>
+
+<h2>2 &mdash; div rows, inside @layer components (want 01 02 03)</h2>
+<div class="row b">
+  <div class="item disc">first</div>
+  <div class="item disc">second</div>
+  <div class="item disc">third</div>
+</div>
+
+<h2>3 &mdash; real &lt;ol&gt;/&lt;li&gt;, unlayered (want 01 02 03)</h2>
+<ol class="row c">
+  <li class="item disc">first</li>
+  <li class="item disc">second</li>
+  <li class="item disc">third</li>
+</ol>
+
+<h2>4 &mdash; real &lt;ol&gt;/&lt;li&gt;, layered &mdash; the firefox.com shape (want 01 02 03)</h2>
+<ol class="row d">
+  <li class="item disc">first</li>
+  <li class="item disc">second</li>
+  <li class="item disc">third</li>
+</ol>
+
+<h2>5 &mdash; bare counter(), no style argument (want 1 2 3)</h2>
+<ol class="row e">
+  <li class="item disc">first</li>
+  <li class="item disc">second</li>
+  <li class="item disc">third</li>
+</ol>
+
+<h2>6 &mdash; flex heading + masked chevron (chevron should sit on the text's middle)</h2>
+<div class="nav">
+  <span class="head">Browser<span class="icon chev"></span></span>
+  <span class="head">Features<span class="icon chev"></span></span>
+  <span class="head">Resources<span class="icon chev"></span></span>
+</div>
+
+<h2>7 &mdash; absolute box sized only by aspect-ratio (want a 200x150 gradient)</h2>
+<div class="arwrap"></div>
+
+</body>
+</html>

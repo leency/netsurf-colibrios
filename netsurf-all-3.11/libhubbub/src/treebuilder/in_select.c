@@ -100,7 +100,28 @@ hubbub_error handle_in_select(hubbub_treebuilder *treebuilder,
 		} else if (type == SCRIPT) {
 			err = handle_in_head(treebuilder, token);
 		} else {
-			/** \todo parse error */
+			/* Anything else: keep it, don't drop it.
+			 *
+			 * The letter of HTML5 says ignore the token, and that
+			 * is what this did -- so <select> lost every child
+			 * that was not an option, an optgroup or a script.
+			 * Chrome's customizable-select parsing keeps them, and
+			 * pages have started to depend on it: YouTube's cookie
+			 * dialog builds its language picker as
+			 *
+			 *   <select size="20">
+			 *     <ps-dom-repeat><template is="dom-repeat">
+			 *
+			 * and Polymer stamps the <option>s out of that
+			 * template. Dropping the wrapper AND the template left
+			 * a select with nothing in it -- a 20x20 grey square
+			 * where the list of languages should be.
+			 *
+			 * "in body" is what the spec's relaxation defers to,
+			 * and it is also the branch that inserts an unknown
+			 * element and pushes it, so the end tag below can pop
+			 * it again. */
+			err = handle_in_body(treebuilder, token);
 		}
 	}
 		break;
@@ -143,13 +164,19 @@ hubbub_error handle_in_select(hubbub_treebuilder *treebuilder,
 			}
 		} else if (type == SELECT) {
 			if (element_in_scope(treebuilder, SELECT, true)) {
-				element_stack_pop_until(treebuilder, 
+				element_stack_pop_until(treebuilder,
 						SELECT);
 				reset_insertion_mode(treebuilder);
 			} else {
 				/* fragment case */
 				/** \todo parse error */
 			}
+		} else {
+			/* The other half of keeping unknown children: their
+			 * end tags have to pop them, or everything after one
+			 * nests inside it. "in body"'s any-other-end-tag walk
+			 * is exactly that. */
+			err = handle_in_body(treebuilder, token);
 		}
 	}
 		break;

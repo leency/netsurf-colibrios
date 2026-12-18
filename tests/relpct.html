@@ -1,0 +1,42 @@
+<!doctype html>
+<title>percentage top against an auto-height container</title>
+<style>
+  .box { width: 200px; }
+  #autoP { position: relative; background: #eee; }
+  #autoC { position: relative; top: calc(100% - 20px); height: 300px;
+           background: #39f; }
+  #fixedP { position: relative; height: 300px; background: #eee; }
+  #fixedC { position: relative; top: calc(100% - 20px); height: 300px;
+            background: #f93; }
+  #log { font: 14px monospace; white-space: pre; }
+</style>
+<div class="box" id="autoP"><div id="autoC"></div></div>
+<div class="box" id="fixedP"><div id="fixedC"></div></div>
+<div id="log">running...</div>
+<script>
+/* CSS 2.1 9.3.2: a percentage top/bottom refers to the containing block's
+ * height -- and when that height is not definite (auto, content-driven) the
+ * offset computes to auto, i.e. the box does not move. Resolving it against
+ * the used height instead pushes the box down by nearly its own height,
+ * which is what left ~960px of empty page between bing.com's hero image and
+ * its module panel.
+ *
+ * PASS = no shift inside the auto-height parent, 280px inside the parent
+ * with an explicit height (300 - 20). */
+window.onload = function () {
+	function delta(id) {
+		var e = document.getElementById(id);
+		return Math.round(e.getBoundingClientRect().top -
+			e.parentElement.getBoundingClientRect().top);
+	}
+	var a = delta('autoC');
+	var f = delta('fixedC');
+	var ok = a === 0 && f === 280;
+
+	document.getElementById('log').textContent =
+		(ok ? 'PASS' : 'FAIL') + ' autoParent=' + a +
+		' (want 0) fixedParent=' + f + ' (want 280)';
+	console.log('RELPCT-FIXTURE ' + (ok ? 'PASS' : 'FAIL') +
+		' auto=' + a + ' fixed=' + f);
+};
+</script>

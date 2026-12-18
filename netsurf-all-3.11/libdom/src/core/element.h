@@ -31,6 +31,17 @@ struct dom_element {
 
 	struct dom_attr_list *attributes;	/**< Element attributes */
 
+	/** Number of entries in ::attributes.
+	 *
+	 * ::attributes is a circular doubly-linked list with no length, so
+	 * NamedNodeMap.length used to walk it. That is once per step of every
+	 * `for (const a of el.attributes)`, and on this port a DOM property
+	 * read crosses the JS/C bridge at 0.1-0.5 ms, so the walk was not even
+	 * the expensive half. Maintained by
+	 * _dom_element_attr_list_add()/_remove(), which are the only two
+	 * places the list gains or loses a node. */
+	uint32_t n_attributes;
+
 	dom_string *id_ns;	/**< The id attribute's namespace */
 
 	dom_string *id_name; 	/**< The id attribute's name */
@@ -39,6 +50,47 @@ struct dom_element {
 
 	lwc_string **classes;
 	uint32_t n_classes;
+
+	/** Bloom filter over ::classes, 64 bits.
+	 *
+	 * dom_element_has_class() is the hottest call libdom serves: CSS
+	 * selection asks it 305 times per element on airbnb, 6.4 million
+	 * times a load, and the answer is no for nearly all of them -- a
+	 * <div> carrying a dozen atomic classes is asked about hundreds of
+	 * others. Each no cost a document-quirks read and a walk of the
+	 * whole class list. Against this it costs one AND.
+	 *
+	 * Names hash CASELESS so one filter serves both matching modes:
+	 * quirks mode compares case-insensitively and standards mode
+	 * compares interned pointers, and a caseless miss rules out both.
+	 * Saturated (all bits set) if a name could not be hashed, so the
+	 * filter can only ever be too permissive, never too strict.
+	 *
+	 * Maintained beside ::classes itself -- built by
+	 * _dom_element_create_classes(), cleared by
+	 * _dom_element_destroy_classes(), copied by _dom_element_copy(). */
+	uint32_t class_bloom[2];
+
+	/** Bloom filter over the NAMES in ::attributes, 64 bits.
+	 *
+	 * The same trick one shelf over: [href^="..."] and friends make CSS
+	 * selection ask has_attribute about a hundred times per element
+	 * (adblock-style sheets are all attribute selectors), and nearly
+	 * every answer is no -- an element carries a handful of attributes
+	 * and is asked about everyone else's. Each no walked the attribute
+	 * list comparing interned strings; against this it costs one AND.
+	 *
+	 * Names hash CASELESS, so a miss also rules out the caseless lookup
+	 * an HTML document is entitled to. Only LOCAL names are folded in;
+	 * a lookup by qualified name ("xlink:href") hashes differently, so
+	 * the probe side skips the filter whenever the queried name contains
+	 * a ':'. A name that will not intern saturates the filter, which may
+	 * only ever admit more probes to the exact scan, never fewer.
+	 *
+	 * Maintained by _dom_element_attr_list_add()/_remove() -- the only
+	 * two places ::attributes gains or loses a node -- and rebuilt after
+	 * a copy by _dom_element_copy_internal(). */
+	uint32_t attr_bloom[2];
 };
 
 dom_exception _dom_element_create(struct dom_document *doc,
@@ -59,11 +111,24 @@ dom_exception _dom_element_get_tag_name(struct dom_element *element,
 		dom_string **name);
 dom_exception _dom_element_get_attribute(struct dom_element *element,
 		dom_string *name, dom_string **value);
+/* Set an attribute without validating its name: the HTML parser is defined to
+ * produce attribute names the XML Name production rejects. */
+dom_exception _dom_element_set_attr_unchecked(struct dom_element *element,
+		dom_string *namespace, dom_string *name, dom_string *value);
+
 dom_exception _dom_element_set_attribute(struct dom_element *element,
 		dom_string *name, dom_string *value);
 dom_exception _dom_element_remove_attribute(struct dom_element *element, 
 		dom_string *name);
-dom_exception _dom_element_get_attribute_node(struct dom_element *element, 
+/* Fetch the attribute node at \p index, or NULL past the end.
+ *
+ * The attribute list is private to element.c and NamedNodeMap is the only way
+ * out of it, which is a per-call allocation. Adopting a subtree has to reach
+ * every attribute node on every element in it, so hand them out directly. */
+dom_exception _dom_element_get_attr_node_at(struct dom_element *element,
+		uint32_t index, struct dom_attr **result);
+
+dom_exception _dom_element_get_attribute_node(struct dom_element *element,
 		dom_string *name, struct dom_attr **result);
 dom_exception _dom_element_set_attribute_node(struct dom_element *element, 
 		struct dom_attr *attr, struct dom_attr **result);

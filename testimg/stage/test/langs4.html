@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>gitea langs: does a definite-width flex item count towards its parent?</title>
+<style>
+/* Prediction under test (from layout.c layout_minmax_block): a flex ITEM's own
+ * `width` is deliberately NOT folded into its min/max width -- the branch that
+ * does that is gated on !lh__box_is_flex_item().  The neighbouring flex-item
+ * branch only ever touches `min`.  So an empty box sized purely by `width`
+ * reports max_width = 0 and its flex-container parent comes out exactly that
+ * much too narrow.
+ *
+ * If that is the cause, the amount of text sticking out of the light box below
+ * must equal the SQUARE's width: tiny for a 14px square, huge for a 60px one.
+ * And min-width must cure it, because the flex-item branch does read min-width
+ * (and then raises max to it).  Each row is 600px of dark strip, one item, so
+ * nothing wraps and nothing needs to shrink. */
+body{font:14px/20px sans-serif;margin:8px}
+h2{font-size:14px;margin:14px 0 4px}
+.lbl{font:12px/16px monospace;color:#036}
+.strip{display:flex;flex-wrap:wrap;width:600px;background:#333;margin-bottom:2px}
+.item{height:30px;display:flex;align-items:center;gap:.25em;padding:0 .5em;
+	box-sizing:border-box;background:#fff}
+.sq{display:block;height:14px;background:#555;flex:0 0 auto}
+.w14{width:14px}
+.w60{width:60px}
+.w60mw{width:60px;min-width:60px}
+.w60fb{width:60px;flex:0 0 60px}
+/* a square with no width at all, sized by an inline child instead */
+.wtext{background:#555;color:#555;overflow:hidden}
+.blk{width:600px;background:#333;margin-bottom:2px}
+.blk .item{display:inline-block}
+</style></head>
+<body>
+
+<p>Each light box must contain all of its own text. How far the text sticks out
+on the dark background is the measurement: the claim is that it equals the grey
+square's width.</p>
+
+<h2>1. the amount of overflow must track the square's width</h2>
+<div class="lbl">a. square 14px  -> text should stick out by ~14px</div>
+<div class="strip"><div class="item"><i class="sq w14"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">b. square 60px  -> text should stick out by ~60px</div>
+<div class="strip"><div class="item"><i class="sq w60"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">c. NO square at all -> nothing should stick out (reference)</div>
+<div class="strip"><div class="item"><strong>Assembly</strong> 12.4%</div></div>
+
+<h2>2. the cure predicted by the same code path</h2>
+<div class="lbl">d. square 60px + min-width:60px -> must be correct (min-width IS read)</div>
+<div class="strip"><div class="item"><i class="sq w60mw"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">e. square 60px via flex-basis:60px -> ?</div>
+<div class="strip"><div class="item"><i class="sq w60fb"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<div class="lbl">f. square sized by real content, no width at all -> must be correct</div>
+<div class="strip"><div class="item"><i class="sq wtext">MMMM</i><strong>Assembly</strong> 12.4%</div></div>
+
+<h2>3. control: identical box, parent is NOT a flex container</h2>
+<div class="lbl">g. inline-block in a plain block, square 60px -> must hug its content</div>
+<div class="blk"><div class="item"><i class="sq w60"></i><strong>Assembly</strong> 12.4%</div></div>
+
+<h2>4. same question one level up: does a 60px flex ITEM widen its flex PARENT?</h2>
+<div class="lbl">h. strip holds one 60px empty item; the light box must be 60px wide</div>
+<div class="strip"><div class="item w60" style="padding:0"></div></div>
+
+<div class="lbl">i. same, but with min-width too; light box must be 60px wide</div>
+<div class="strip"><div class="item w60mw" style="padding:0"></div></div>
+
+<h2>numbers (JS: res/Choices now sets enable_javascript:1)</h2>
+<pre id="out" style="font:12px/14px monospace">no script</pre>
+<script>
+/* For every item: its used width, the right edge of its own content, and the
+ * used width of the grey square inside it.  Chrome, for reference:
+ *   a box=141 contentRight=134   b box=187 contentRight=180
+ *   c box=123 contentRight=116   d box=187 e box=187 f box=174
+ *   g box=124                    h box=60  i box=60
+ * The claim is that b/h come out ~60px narrow while d/e/i are right. */
+/* First run reported box=0 / scrollW=NaN: offsetWidth answers 0 here and
+ * scrollWidth is absent, so ask several APIs and use whichever is alive.
+ * (tagName also came back lower-case, hence the case-insensitive match.) */
+try {
+	var out = document.getElementById('out');
+	out.textContent = 'stage1: running';
+	var tags = 'abcdefghi', lines = [];
+	var items = document.querySelectorAll('.item');
+
+	function n2(v) {
+		if (v === undefined) return 'undef';
+		if (v === null) return 'null';
+		if (typeof v === 'number') return (v !== v) ? 'NaN' : ('' + Math.round(v));
+		return '' + v;
+	}
+	function widths(el) {
+		var s = '', r = null;
+		try { r = el.getBoundingClientRect(); } catch (e) { s += ' rect:THREW'; }
+		if (r) {
+			var w = (r.width !== undefined) ? r.width : (r.right - r.left);
+			s += ' rect=' + n2(w) + '@' + n2(r.left);
+		} else if (s === '') { s += ' rect:none'; }
+		try { s += ' off=' + n2(el.offsetWidth); } catch (e) { s += ' off:THREW'; }
+		try { s += ' cli=' + n2(el.clientWidth); } catch (e) { s += ' cli:THREW'; }
+		try {
+			var cs = window.getComputedStyle(el);
+			s += ' cs=' + n2(cs ? cs.width : undefined);
+		} catch (e) { s += ' cs:THREW'; }
+		return s;
+	}
+
+	/* capability line first, so a broken API cannot hide the measurements */
+	lines.push('API: rect=' + (typeof items[0].getBoundingClientRect) +
+			' gCS=' + (typeof window.getComputedStyle) +
+			' items=' + items.length);
+	out.textContent = lines.join('\n');
+
+	for (var i = 0; i < items.length; i++) {
+		var it = items[i], sq = null, n = it.firstChild;
+		while (n) {
+			if (n.nodeType === 1 && ('' + n.tagName).toLowerCase() === 'i') {
+				sq = n; break;
+			}
+			n = n.nextSibling;
+		}
+		lines.push(tags.charAt(i) + ' item:' + widths(it));
+		if (sq) lines.push('  sq:' + widths(sq));
+		out.textContent = lines.join('\n');
+	}
+} catch (e) {
+	try {
+		document.getElementById('out').textContent += '\nTHREW: ' +
+			(e && e.message ? e.message : e);
+	} catch (e2) { }
+}
+</script>
+
+</body></html>

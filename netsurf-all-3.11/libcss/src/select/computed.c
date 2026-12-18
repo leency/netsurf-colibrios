@@ -7,11 +7,14 @@
 
 #include <string.h>
 
+#include "customprop.h"
 #include "select/arena.h"
 #include "select/computed.h"
 #include "select/dispatch.h"
 #include "select/propget.h"
 #include "select/propset.h"
+#include "select/properties/properties.h"
+#include "calc.h"
 #include "select/unit.h"
 #include "utils/utils.h"
 
@@ -23,33 +26,43 @@ static css_error compute_absolute_color(css_computed_style *style,
 static css_error compute_border_colors(css_computed_style *style);
 
 static css_error compute_absolute_border_width(css_computed_style *style,
-		const css_hint_length *ex_size);
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx);
 static css_error compute_absolute_border_side_width(css_computed_style *style,
 		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx,
 		uint8_t (*get)(const css_computed_style *style,
 				css_fixed *len, css_unit *unit),
 		css_error (*set)(css_computed_style *style, uint8_t type,
 				css_fixed len, css_unit unit));
 static css_error compute_absolute_sides(css_computed_style *style,
-		const css_hint_length *ex_size);
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx);
 static css_error compute_absolute_clip(css_computed_style *style,
-		const css_hint_length *ex_size);
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx);
 static css_error compute_absolute_line_height(css_computed_style *style,
-		const css_hint_length *ex_size);
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx);
 static css_error compute_absolute_margins(css_computed_style *style,
-		const css_hint_length *ex_size);
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx);
 static css_error compute_absolute_padding(css_computed_style *style,
-		const css_hint_length *ex_size);
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx);
 static css_error compute_absolute_vertical_align(css_computed_style *style,
-		const css_hint_length *ex_size);
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx);
 static css_error compute_absolute_length(css_computed_style *style,
 		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx,
 		uint8_t (*get)(const css_computed_style *style,
 				css_fixed *len, css_unit *unit),
 		css_error (*set)(css_computed_style *style, uint8_t type,
 				css_fixed len, css_unit unit));
 static css_error compute_absolute_length_pair(css_computed_style *style,
 		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx,
 		uint8_t (*get)(const css_computed_style *style,
 				css_fixed *len1, css_unit *unit1,
 				css_fixed *len2, css_unit *unit2),
@@ -57,6 +70,70 @@ static css_error compute_absolute_length_pair(css_computed_style *style,
 				css_fixed len1, css_unit unit1,
 				css_fixed len2, css_unit unit2));
 
+
+/**
+ * Resolve a calc() value, if this is one.
+ *
+ * Relative units inside the expression are converted here, where the
+ * element's own font size is final and the viewport is known, so that no
+ * calc() is left in the style the client sees.
+ *
+ * \param style     Style the value belongs to
+ * \param unit_ctx  Unit conversion context
+ * \param length    Length to inspect and update
+ * \param unit      Unit to inspect and update
+ */
+static void compute_calc(const css_computed_style *style,
+		const css_unit_ctx *unit_ctx,
+		css_fixed *length, css_unit *unit)
+{
+	css_fixed px = 0, pct = 0;
+	bool cqw = false;
+	uint32_t index;
+
+	if (*unit != CSS_UNIT_CALC)
+		return;
+
+	/* A comparison whose outcome depends on the percentage has to reach
+	 * layout intact; all it can lose here are its relative units. */
+	if (css__calc_specialise((uint32_t) *length, style, unit_ctx,
+			&index, &cqw) == CSS_OK && index != 0) {
+		*length = (css_fixed) index;
+		*unit = cqw ? CSS_UNIT_CALC_CQW : CSS_UNIT_CALC;
+		return;
+	}
+
+	if (css__calc_resolve((uint32_t) *length, style, unit_ctx,
+			&px, &pct, &cqw) != CSS_OK) {
+		*length = 0;
+		*unit = CSS_UNIT_PX;
+		return;
+	}
+
+	if (pct == 0) {
+		*length = px;
+		*unit = CSS_UNIT_PX;
+		return;
+	}
+
+	if (px == 0) {
+		*length = pct;
+		*unit = cqw ? CSS_UNIT_CQW : CSS_UNIT_PCT;
+		return;
+	}
+
+	/* A length plus a percentage. Both parts are as resolved as they can
+	 * be here; the pair travels on under CSS_UNIT_CALC for layout to
+	 * finish once it knows what the percentage is of. */
+	if (css__calc_intern_pair(px, pct, &index) != CSS_OK) {
+		*length = px;
+		*unit = CSS_UNIT_PX;
+		return;
+	}
+
+	*length = (css_fixed) index;
+	*unit = cqw ? CSS_UNIT_CALC_CQW : CSS_UNIT_CALC;
+}
 
 /**
  * Create a computed style
@@ -89,17 +166,147 @@ css_error css__computed_style_create(css_computed_style **result)
  * \param style  Style to destroy
  * \return CSS_OK on success, appropriate error otherwise
  */
+/* exported function documented in libcss/computed.h */
+css_error css_computed_custom_property(const css_computed_style *style,
+		lwc_string *name, char **value)
+{
+	const css_custom_blob *blob;
+
+	if (style == NULL || name == NULL || value == NULL)
+		return CSS_BADPARM;
+
+	*value = NULL;
+
+	/* The environment is already the cascaded, inherited one -- select
+	 * builds it per element -- so a miss here is a genuine absence and
+	 * needs no walk up the tree. CSS_CUSTOM_INHERIT cannot survive into a
+	 * computed style for the same reason. */
+	blob = css__custom_props_get(style->custom, name);
+	if (blob == NULL || blob == CSS_CUSTOM_INHERIT)
+		return CSS_OK;
+
+	*value = css__custom_blob_text(blob);
+	if (*value == NULL)
+		return CSS_NOMEM;
+
+	return CSS_OK;
+}
+
+/* exported function documented in libcss/computed.h */
+bool css_computed_style_same_custom(const css_computed_style *a,
+		const css_computed_style *b)
+{
+	if (a == NULL || b == NULL)
+		return (a == b);
+
+	/* Custom-property environments are interned, so two elements with
+	 * the same set share one allocation. */
+	return (a->custom == b->custom);
+}
+
+/* Internally exported function, documented in select/computed.h */
+void css__grid_areas_destroy(css_computed_grid_areas *areas)
+{
+	uint32_t i;
+
+	if (areas == NULL)
+		return;
+
+	if (areas->names != NULL) {
+		for (i = 0; i < areas->n_rows * areas->n_cols; i++) {
+			if (areas->names[i] != NULL)
+				lwc_string_unref(areas->names[i]);
+		}
+		free(areas->names);
+	}
+
+	free(areas);
+}
+
+/* Internally exported function, documented in select/computed.h */
+css_error css__grid_areas_clone(const css_computed_grid_areas *from,
+		css_computed_grid_areas **to)
+{
+	css_computed_grid_areas *copy;
+	uint32_t n, i;
+
+	*to = NULL;
+
+	if (from == NULL)
+		return CSS_OK;
+
+	copy = calloc(1, sizeof(*copy));
+	if (copy == NULL)
+		return CSS_NOMEM;
+
+	copy->n_rows = from->n_rows;
+	copy->n_cols = from->n_cols;
+	n = from->n_rows * from->n_cols;
+
+	if (n > 0) {
+		copy->names = calloc(n, sizeof(*copy->names));
+		if (copy->names == NULL) {
+			free(copy);
+			return CSS_NOMEM;
+		}
+		for (i = 0; i < n; i++) {
+			copy->names[i] = from->names[i] == NULL ? NULL :
+					lwc_string_ref(from->names[i]);
+		}
+	}
+
+	*to = copy;
+	return CSS_OK;
+}
+
+/* See computed.h: the hunting hook, disabled unless a frontend installs a
+ * reporter. Lives here so every build of the library links, hook user or
+ * not. */
+void (*css__style_hazard)(const void *style, uint32_t count,
+		const char *what, void *caller) = NULL;
+
+css_computed_style *css_computed_style_ref(css_computed_style *style)
+{
+	return css__computed_style_ref(style);
+}
+
 css_error css_computed_style_destroy(css_computed_style *style)
 {
+	uint32_t i;
+
 	if (style == NULL)
 		return CSS_BADPARM;
+
+	if (css__style_hazard != NULL &&
+			css__style_count_impossible(style->count)) {
+		css__style_hazard(style, style->count, "destroy",
+				__builtin_return_address(0));
+	}
 
 	if (style->count > 1) {
 		style->count--;
 		return CSS_OK;
 
 	} else if (style->count == 1) {
-		css__arena_remove_style(style);
+		/* A failed removal means this interned style is NOT in its
+		 * arena bin: either it was unlinked before (an over-release
+		 * elsewhere already took it out), or its CONTENT changed
+		 * since interning, so the equality walk no longer recognises
+		 * it. Freeing it regardless leaves a dangling style linked in
+		 * the arena chain, and the next intern or removal in that bin
+		 * walks -- and writes -- through freed memory. That is heap
+		 * corruption deferred to an innocent caller, which is exactly
+		 * the crash family being hunted (bing, 2026-08-13). Report at
+		 * the moment of the miss and LEAK the style: a leak is
+		 * recoverable, a poisoned arena chain is not. */
+		if (css__arena_remove_style(style) != CSS_OK) {
+			if (css__style_hazard != NULL) {
+				css__style_hazard(style, style->count,
+					"arena-remove-miss",
+					__builtin_return_address(0));
+			}
+			return CSS_OK;
+		}
 	}
 
 	if (style->counter_increment != NULL) {
@@ -189,6 +396,32 @@ css_error css_computed_style_destroy(css_computed_style *style)
 	if (style->i.background_image != NULL)
 		lwc_string_unref(style->i.background_image);
 
+	if (style->i.mask_image != NULL)
+		lwc_string_unref(style->i.mask_image);
+
+	if (style->transform != NULL)
+		free(style->transform);
+
+	css__rare_destroy(style->rare);
+
+	css__bg_layers_destroy(style->bg_layers);
+
+	css__animation_list_destroy(style->animation);
+
+	css__grid_tracks_destroy(style->grid_template_columns);
+	css__grid_tracks_destroy(style->grid_template_rows);
+	css__grid_tracks_destroy(style->grid_auto_columns);
+	css__grid_tracks_destroy(style->grid_auto_rows);
+
+	css__grid_areas_destroy(style->grid_template_areas);
+
+	for (i = 0; i < CSS_GRID_LINE_N_SIDES; i++) {
+		if (style->grid_line_name[i] != NULL)
+			lwc_string_unref(style->grid_line_name[i]);
+	}
+
+	css__custom_props_unref(style->custom);
+
 	free(style);
 
 	return CSS_OK;
@@ -259,6 +492,8 @@ css_error css__computed_style_clone(
 		}
 	}
 
+	clone->custom = css__custom_props_ref(orig->custom);
+
 	*clone_out = clone;
 	return CSS_OK;
 }
@@ -286,6 +521,17 @@ css_error css_computed_style_compose(
 	css_error error;
 	size_t i;
 
+	/* Memoising this on (parent, child, unit_ctx) was tried and removed.
+	 * The key is sound -- both styles arrive arena-interned, so pointer
+	 * equality is style equality, and a run on seznam.cz took 10762
+	 * compositions down to 1022 with zero disagreements against a real
+	 * composition. It bought nothing: composition is 7.8% of selection
+	 * and 2% of the browser's cycles, so the whole prize was under the
+	 * run-to-run noise, and the table had to pin several thousand styles
+	 * in memory to collect it. Selection's cost is in matching and the
+	 * cascade, not here.
+	 */
+
 	/* TODO:
 	 *   Make this function take a composition context, to allow us
 	 *   to avoid the churn of unnecesaraly allocating and freeing
@@ -303,6 +549,14 @@ css_error css_computed_style_compose(
 		if (error != CSS_OK)
 			break;
 	}
+
+	/* Custom properties were inherited during selection -- the child's
+	 * environment already holds everything it took from its parent -- so
+	 * composition just carries it over. A style with none of its own
+	 * (an anonymous box, say) takes its parent's. */
+	composed->custom = css__custom_props_ref(child->custom != NULL ?
+			child->custom :
+			(parent != NULL ? parent->custom : NULL));
 
 	/* Finally, compute absolute values for everything */
 	error = css__compute_absolute_values(parent, composed, unit_ctx);
@@ -349,6 +603,34 @@ uint8_t css_computed_border_spacing(const css_computed_style *style,
 		css_fixed *vlength, css_unit *vunit)
 {
 	return get_border_spacing(style, hlength, hunit, vlength, vunit);
+}
+
+uint8_t css_computed_border_top_left_radius(const css_computed_style *style,
+		css_fixed *hlength, css_unit *hunit,
+		css_fixed *vlength, css_unit *vunit)
+{
+	return get_border_top_left_radius(style, hlength, hunit, vlength, vunit);
+}
+
+uint8_t css_computed_border_top_right_radius(const css_computed_style *style,
+		css_fixed *hlength, css_unit *hunit,
+		css_fixed *vlength, css_unit *vunit)
+{
+	return get_border_top_right_radius(style, hlength, hunit, vlength, vunit);
+}
+
+uint8_t css_computed_border_bottom_right_radius(const css_computed_style *style,
+		css_fixed *hlength, css_unit *hunit,
+		css_fixed *vlength, css_unit *vunit)
+{
+	return get_border_bottom_right_radius(style, hlength, hunit, vlength, vunit);
+}
+
+uint8_t css_computed_border_bottom_left_radius(const css_computed_style *style,
+		css_fixed *hlength, css_unit *hunit,
+		css_fixed *vlength, css_unit *vunit)
+{
+	return get_border_bottom_left_radius(style, hlength, hunit, vlength, vunit);
 }
 
 uint8_t css_computed_word_spacing(const css_computed_style *style,
@@ -433,6 +715,219 @@ uint8_t css_computed_background_image(const css_computed_style *style,
 {
 	return get_background_image(style, url);
 }
+
+uint32_t css_computed_box_shadow(const css_computed_style *style)
+{
+	return get_box_shadow(style);
+}
+
+uint32_t css_computed_background_gradient(const css_computed_style *style)
+{
+	return get_background_gradient(style);
+}
+
+uint32_t css_computed_border_gradient(const css_computed_style *style)
+{
+	return get_border_gradient(style);
+}
+
+uint8_t css_computed_mask_image(const css_computed_style *style,
+		lwc_string **url)
+{
+	return get_mask_image(style, url);
+}
+
+/* exported function documented in libcss/computed.h */
+bool css_computed_style_is_live(const css_computed_style *style,
+		uint32_t *count_out)
+{
+	if (count_out != NULL) {
+		*count_out = 0;
+	}
+
+	if (style == NULL) {
+		return false;
+	}
+
+	/* The block comes from malloc, so it is at least pointer aligned.
+	 * Checked first because everything below dereferences. */
+	if ((((uintptr_t) style) & (sizeof(void *) - 1)) != 0) {
+		return false;
+	}
+
+	if (count_out != NULL) {
+		*count_out = style->count;
+	}
+
+	/* A style a consumer can be holding has been referenced at least
+	 * once. Zero means either "freed and not yet reused" or "still being
+	 * built and not yet interned" -- and the second never escapes into a
+	 * box tree, so for a consumer the two are the same answer. */
+	if (style->count == 0 || css__style_count_impossible(style->count)) {
+		return false;
+	}
+
+	return true;
+}
+
+uint8_t css_computed_transform(const css_computed_style *style,
+		const css_computed_transform_item **items)
+{
+	return get_transform(style, items);
+}
+
+uint8_t css_computed_background_layers(const css_computed_style *style,
+		const css_computed_bg_layer **layers)
+{
+	return get_background_layers(style, layers);
+}
+
+uint8_t css_computed_aspect_ratio(const css_computed_style *style,
+		css_fixed *num, css_fixed *den)
+{
+	return get_aspect_ratio(style, num, den);
+}
+
+const css_computed_animation_list *css_computed_animations(
+		const css_computed_style *style)
+{
+	if (style == NULL || style->animation == NULL ||
+			style->animation->n_name == 0)
+		return NULL;
+
+	return style->animation;
+}
+
+uint32_t css_computed_animation_count(const css_computed_animation_list *list)
+{
+	/* CSS Animations 1, §4: the length of animation-name is the number of
+	 * animations, whatever the other longhands say. */
+	return (list != NULL) ? list->n_name : 0;
+}
+
+/* The other four columns repeat to fill that length; a column with no items
+ * at all reads as its initial value on every row, which is what the rows
+ * beyond it were initialised to. */
+lwc_string *css_computed_animation_name_at(
+		const css_computed_animation_list *list, uint32_t n)
+{
+	if (list == NULL || n >= list->n_name)
+		return NULL;
+
+	return list->items[n].name;
+}
+
+uint8_t css_computed_animation_direction_at(
+		const css_computed_animation_list *list, uint32_t n)
+{
+	if (list == NULL || list->n_direction == 0)
+		return CSS_ANIM_DIRECTION_NORMAL;
+
+	return list->items[n % list->n_direction].direction;
+}
+
+uint8_t css_computed_animation_fill_mode_at(
+		const css_computed_animation_list *list, uint32_t n)
+{
+	if (list == NULL || list->n_fill_mode == 0)
+		return CSS_ANIM_FILL_MODE_NONE;
+
+	return list->items[n % list->n_fill_mode].fill_mode;
+}
+
+uint8_t css_computed_animation_play_state_at(
+		const css_computed_animation_list *list, uint32_t n)
+{
+	if (list == NULL || list->n_play_state == 0)
+		return CSS_ANIM_PLAY_STATE_RUNNING;
+
+	return list->items[n % list->n_play_state].play_state;
+}
+
+css_fixed css_computed_animation_iteration_count_at(
+		const css_computed_animation_list *list, uint32_t n)
+{
+	if (list == NULL || list->n_iteration_count == 0)
+		return INTTOFIX(1);
+
+	return list->items[n % list->n_iteration_count].iteration_count;
+}
+
+uint8_t css_computed_pointer_events(const css_computed_style *style)
+{
+	return get_pointer_events(style);
+}
+
+uint8_t css_computed_appearance(const css_computed_style *style)
+{
+	return get_appearance(style);
+}
+
+uint8_t css_computed_background_clip(const css_computed_style *style)
+{
+	return get_background_clip(style);
+}
+
+uint8_t css_computed_background_origin(const css_computed_style *style)
+{
+	return get_background_origin(style);
+}
+
+uint8_t css_computed_scroll_snap_type(const css_computed_style *style,
+		uint8_t *strictness)
+{
+	if (strictness != NULL)
+		*strictness = get_scroll_snap_strictness(style);
+
+	return get_scroll_snap_type(style);
+}
+
+uint8_t css_computed_scroll_snap_align(const css_computed_style *style,
+		uint8_t *inline_align)
+{
+	if (inline_align != NULL)
+		*inline_align = get_scroll_snap_align_inline(style);
+
+	return get_scroll_snap_align_block(style);
+}
+
+uint8_t css_computed_justify_items(const css_computed_style *style)
+{
+	return get_justify_items(style);
+}
+
+uint8_t css_computed_justify_self(const css_computed_style *style)
+{
+	return get_justify_self(style);
+}
+
+uint8_t css_computed_mix_blend_mode(const css_computed_style *style)
+{
+	return get_mix_blend_mode(style);
+}
+
+uint8_t css_computed_isolation(const css_computed_style *style)
+{
+	return get_isolation(style);
+}
+
+uint8_t css_computed_background_blend_mode(const css_computed_style *style)
+{
+	return get_background_blend_mode(style);
+}
+
+uint8_t css_computed_line_clamp(const css_computed_style *style,
+		int32_t *lines)
+{
+	return get_line_clamp(style, lines);
+}
+
+uint8_t css_computed_transition_duration(const css_computed_style *style,
+		css_fixed *ms)
+{
+	return get_transition_duration(style, ms);
+}
+
 
 uint8_t css_computed_color(const css_computed_style *style,
 		css_color *color)
@@ -720,44 +1215,174 @@ uint8_t css_computed_font_style(const css_computed_style *style)
 uint8_t css_computed_min_height(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
-	uint8_t min_height = get_min_height(style, length, unit);
-
-	if (min_height == CSS_MIN_HEIGHT_AUTO) {
-		uint8_t display = get_display(style);
-
-		if (display != CSS_DISPLAY_FLEX &&
-				display != CSS_DISPLAY_INLINE_FLEX) {
-			min_height = CSS_MIN_HEIGHT_SET;
-			*length = 0;
-			*unit = CSS_UNIT_PX;
-		}
-	}
-
-	return min_height;
+	/* Report `auto` as auto, always -- the same fix css_computed_min_width()
+	 * already carries, and for the same reason. This used to be rewritten
+	 * to a SET 0 for every box whose OWN display was not flex, but the
+	 * automatic minimum size (css-flexbox-1 4.5) is a property of being a
+	 * flex ITEM, which depends on the PARENT's display and is invisible
+	 * from here.
+	 *
+	 * The rewrite made an unspecified min-height indistinguishable from an
+	 * author's `min-height:0`, so a column flex container could not tell
+	 * "shrink me freely" from "use the content-based minimum" and shrank
+	 * plain block items through their content. git.kolibrios.org is
+	 * `html,body{height:100%}` with body a column flex: its
+	 * `<div class="full height">` reported SET 0, was squeezed from its
+	 * 1748px of content into the 637px viewport, and the footer after it
+	 * ended up at the bottom of the WINDOW instead of the document.
+	 *
+	 * Callers that just want a length still get the old behaviour from
+	 * NetSurf's ns_computed_min_height(), which maps auto -> 0. */
+	return get_min_height(style, length, unit);
 }
 
 uint8_t css_computed_min_width(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
-	uint8_t min_width = get_min_width(style, length, unit);
+	/* Report `auto` as auto, always. This used to be rewritten to a SET 0
+	 * for every box whose OWN display was not flex -- but the flexbox
+	 * automatic minimum size (css-flexbox-1 4.5) is about being a flex
+	 * ITEM, which depends on the PARENT's display, invisible from here.
+	 * The rewrite made an unspecified min-width indistinguishable from an
+	 * author's `min-width:0`, so layout could not tell "shrink me freely"
+	 * from "use the content-based minimum", and plain <div> flex items were
+	 * shrunk below their contents (bbc.com's audio carousel: 180px cards
+	 * squeezed to 83px, so neighbouring cards overlapped).
+	 *
+	 * Callers that just want a length still get the old behaviour from
+	 * NetSurf's ns_computed_min_width(), which maps auto -> 0. */
+	return get_min_width(style, length, unit);
+}
 
-	if (min_width == CSS_MIN_WIDTH_AUTO) {
-		uint8_t display = get_display(style);
-
-		if (display != CSS_DISPLAY_FLEX &&
-				display != CSS_DISPLAY_INLINE_FLEX) {
-			min_width = CSS_MIN_WIDTH_SET;
-			*length = 0;
-			*unit = CSS_UNIT_PX;
-		}
+/* exported interface documented in include/libcss/computed.h */
+void css_background_repeat_axes(uint8_t repeat, uint8_t *x, uint8_t *y)
+{
+	if (repeat & CSS_BACKGROUND_REPEAT_AXES) {
+		*x = (repeat >> 2) & 0x3;
+		*y = repeat & 0x3;
+		return;
 	}
-
-	return min_width;
+	switch (repeat) {
+	case CSS_BACKGROUND_REPEAT_REPEAT_X:
+		*x = CSS_BG_REPEAT_AXIS_REPEAT;
+		*y = CSS_BG_REPEAT_AXIS_NO_REPEAT;
+		break;
+	case CSS_BACKGROUND_REPEAT_REPEAT_Y:
+		*x = CSS_BG_REPEAT_AXIS_NO_REPEAT;
+		*y = CSS_BG_REPEAT_AXIS_REPEAT;
+		break;
+	case CSS_BACKGROUND_REPEAT_NO_REPEAT:
+		*x = *y = CSS_BG_REPEAT_AXIS_NO_REPEAT;
+		break;
+	default:
+		*x = *y = CSS_BG_REPEAT_AXIS_REPEAT;
+		break;
+	}
 }
 
 uint8_t css_computed_background_repeat(const css_computed_style *style)
 {
 	return get_background_repeat(style);
+}
+
+uint8_t css_computed_background_size(const css_computed_style *style,
+		css_fixed *hlength, css_unit *hunit,
+		css_fixed *vlength, css_unit *vunit)
+{
+	return get_background_size_dims(style, hlength, hunit,
+			vlength, vunit);
+}
+
+uint8_t css_computed_grid_column_start(const css_computed_style *style,
+		int32_t *line)
+{
+	return get_grid_column_start(style, line);
+}
+
+uint8_t css_computed_grid_column_end(const css_computed_style *style,
+		int32_t *line)
+{
+	return get_grid_column_end(style, line);
+}
+
+uint8_t css_computed_grid_row_start(const css_computed_style *style,
+		int32_t *line)
+{
+	return get_grid_row_start(style, line);
+}
+
+uint8_t css_computed_grid_row_end(const css_computed_style *style,
+		int32_t *line)
+{
+	return get_grid_row_end(style, line);
+}
+
+uint8_t css_computed_grid_template_areas(const css_computed_style *style,
+		const css_computed_grid_areas **areas)
+{
+	*areas = style->grid_template_areas;
+
+	return style->grid_template_areas == NULL ?
+			CSS_GRID_TEMPLATE_AREAS_NONE :
+			CSS_GRID_TEMPLATE_AREAS_SET;
+}
+
+lwc_string *css_computed_grid_line_name(const css_computed_style *style,
+		int side)
+{
+	if (side < 0 || side >= CSS_GRID_LINE_N_SIDES)
+		return NULL;
+
+	return style->grid_line_name[side];
+}
+
+uint8_t css_computed_grid_template_columns(const css_computed_style *style,
+		const css_computed_grid_track **tracks)
+{
+	return get_grid_template_columns(style, tracks);
+}
+
+uint8_t css_computed_grid_template_rows(const css_computed_style *style,
+		const css_computed_grid_track **tracks)
+{
+	return get_grid_template_rows(style, tracks);
+}
+
+uint8_t css_computed_grid_auto_columns(const css_computed_style *style,
+		const css_computed_grid_track **tracks)
+{
+	return get_grid_auto_columns(style, tracks);
+}
+
+uint8_t css_computed_grid_auto_rows(const css_computed_style *style,
+		const css_computed_grid_track **tracks)
+{
+	return get_grid_auto_rows(style, tracks);
+}
+
+uint8_t css_computed_grid_auto_flow(const css_computed_style *style)
+{
+	return get_grid_auto_flow(style);
+}
+
+uint8_t css_computed_object_fit(const css_computed_style *style)
+{
+	return get_object_fit(style);
+}
+
+uint8_t css_computed_word_break(const css_computed_style *style)
+{
+	return get_word_break(style);
+}
+
+uint8_t css_computed_line_break(const css_computed_style *style)
+{
+	return get_line_break(style);
+}
+
+uint8_t css_computed_scrollbar_width(const css_computed_style *style)
+{
+	return get_scrollbar_width(style);
 }
 
 uint8_t css_computed_clear(const css_computed_style *style)
@@ -822,6 +1447,18 @@ uint8_t css_computed_stroke_opacity(const css_computed_style *style,
 	return get_stroke_opacity(style, stroke_opacity);
 }
 
+/* Documented in libcss/computed.h */
+uint8_t css_computed_fill(const css_computed_style *style, css_color *color)
+{
+	return get_fill(style, color);
+}
+
+/* Documented in libcss/computed.h */
+uint8_t css_computed_stroke(const css_computed_style *style, css_color *color)
+{
+	return get_stroke(style, color);
+}
+
 uint8_t css_computed_text_transform(const css_computed_style *style)
 {
 	return get_text_transform(style);
@@ -835,7 +1472,17 @@ uint8_t css_computed_text_indent(const css_computed_style *style,
 
 uint8_t css_computed_white_space(const css_computed_style *style)
 {
-	return get_white_space(style);
+	uint8_t ws = get_white_space(style);
+
+	/* The two cascade-only markers (see text_wrap_mode.c) are resolved by
+	 * composition, which every element goes through. Map them anyway
+	 * rather than hand a client a value its switch has no case for. */
+	if (ws == CSS_WHITE_SPACE_INHERIT_WRAP)
+		return CSS_WHITE_SPACE_NORMAL;
+	if (ws == CSS_WHITE_SPACE_INHERIT_NOWRAP)
+		return CSS_WHITE_SPACE_NOWRAP;
+
+	return ws;
 }
 
 uint8_t css_computed_background_position(const css_computed_style *style,
@@ -843,6 +1490,20 @@ uint8_t css_computed_background_position(const css_computed_style *style,
 		css_fixed *vlength, css_unit *vunit)
 {
 	return get_background_position(style, hlength, hunit, vlength, vunit);
+}
+
+uint8_t css_computed_transform_origin(const css_computed_style *style,
+		css_fixed *hlength, css_unit *hunit,
+		css_fixed *vlength, css_unit *vunit)
+{
+	return get_transform_origin(style, hlength, hunit, vlength, vunit);
+}
+
+uint8_t css_computed_object_position(const css_computed_style *style,
+		css_fixed *hlength, css_unit *hunit,
+		css_fixed *vlength, css_unit *vunit)
+{
+	return get_object_position(style, hlength, hunit, vlength, vunit);
 }
 
 uint8_t css_computed_break_after(const css_computed_style *style)
@@ -875,6 +1536,12 @@ uint8_t css_computed_column_gap(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
 	return get_column_gap(style, length, unit);
+}
+
+uint8_t css_computed_row_gap(const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_row_gap(style, length, unit);
 }
 
 uint8_t css_computed_column_rule_color(const css_computed_style *style,
@@ -972,6 +1639,54 @@ uint8_t css_computed_font_variant(const css_computed_style *style)
 uint8_t css_computed_text_decoration(const css_computed_style *style)
 {
 	return get_text_decoration(style);
+}
+
+uint8_t css_computed_text_decoration_style(const css_computed_style *style)
+{
+	return get_text_decoration_style(style);
+}
+
+uint8_t css_computed_text_decoration_thickness(
+		const css_computed_style *style,
+		css_fixed *length, css_unit *unit)
+{
+	return get_text_decoration_thickness(style, length, unit);
+}
+
+uint8_t css_computed_text_decoration_color(const css_computed_style *style,
+		css_color *color)
+{
+	/* Hand-added property, so the initial value (currentColor) is
+	 * resolved here rather than in compute_absolute_values(), exactly as
+	 * column-rule-color does. */
+	if (get_text_decoration_color(style, color) ==
+			CSS_TEXT_DECORATION_COLOR_CURRENT_COLOR) {
+		css_computed_color(style, color);
+	}
+
+	return CSS_TEXT_DECORATION_COLOR_COLOR;
+}
+
+uint8_t css_computed_accent_color(const css_computed_style *style,
+		css_color *color)
+{
+	/* Hand-added property, so currentColor is resolved here rather than
+	 * in compute_absolute_values(), as text-decoration-color does. INHERIT
+	 * cannot survive compose, but a style that was never composed (the
+	 * initial style of a detached element) still reads zero, and `auto` is
+	 * the right answer for it. */
+	uint8_t type = get_accent_color(style, color);
+
+	if (type == CSS_ACCENT_COLOR_CURRENT_COLOR) {
+		css_computed_color(style, color);
+		return CSS_ACCENT_COLOR_COLOR;
+	}
+
+	if (type == CSS_ACCENT_COLOR_COLOR) {
+		return CSS_ACCENT_COLOR_COLOR;
+	}
+
+	return CSS_ACCENT_COLOR_AUTO;
 }
 
 uint8_t css_computed_font_family(const css_computed_style *style,
@@ -1110,6 +1825,11 @@ uint8_t css_computed_flex_wrap(const css_computed_style *style)
 	return get_flex_wrap(style);
 }
 
+uint8_t css_computed_overflow_wrap(const css_computed_style *style)
+{
+	return get_overflow_wrap(style);
+}
+
 uint8_t css_computed_justify_content(const css_computed_style *style)
 {
 	return get_justify_content(style);
@@ -1126,6 +1846,54 @@ uint8_t css_computed_order(const css_computed_style *style,
  ******************************************************************************/
 
 /**
+ * Resolve calc() and ex units in one grid track list.
+ *
+ * The list is this style's own (css__compose_*() deep-copies it), so the
+ * breadths are rewritten in place. Everything a track can hold is a length
+ * property like any other, so it goes through the same compute_calc(): what
+ * survives is px, a percentage, or the length-plus-percentage pair layout
+ * finishes once it knows the container's size.
+ *
+ * \param style     Style the tracks belong to
+ * \param ex_size   Ex size, in ems
+ * \param unit_ctx  Unit conversion context
+ * \param get       Accessor for the track list
+ */
+static void compute_absolute_grid_tracks(css_computed_style *style,
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx,
+		uint8_t (*get)(const css_computed_style *style,
+				const css_computed_grid_track **tracks))
+{
+	const css_computed_grid_track *items = NULL;
+	css_computed_grid_track *t;
+
+	if (get(style, &items) != CSS_GRID_TEMPLATE_SET || items == NULL)
+		return;
+
+	for (t = (css_computed_grid_track *) items;
+			t->min_type != CSS_GRID_TRACK_END; t++) {
+		int i;
+
+		for (i = 0; i < 2; i++) {
+			css_fixed *value = i ? &t->max_value : &t->min_value;
+			css_unit *unit = i ? &t->max_unit : &t->min_unit;
+			uint8_t type = i ? t->max_type : t->min_type;
+
+			if (type != CSS_GRID_TRACK_LENGTH)
+				continue;
+
+			compute_calc(style, unit_ctx, value, unit);
+
+			if (*unit == CSS_UNIT_EX) {
+				*value = FMUL(*value, ex_size->value);
+				*unit = ex_size->unit;
+			}
+		}
+	}
+}
+
+/**
  * Compute the absolute values of a style
  *
  * \param parent             Parent style, or NULL for tree root
@@ -1133,6 +1901,55 @@ uint8_t css_computed_order(const css_computed_style *style,
  * \param unit_ctx       Client length conversion context.
  * \return CSS_OK on success.
  */
+/**
+ * Collapse the relative units inside a `transform`'s length arguments.
+ *
+ * translate() takes lengths, and a length may be a math expression:
+ * `translateX(calc(var(--gap) * -1))`. Every other property's calc() is
+ * flattened here, where the element's own font size is final and the viewport
+ * is known -- transform's was not, so a `rem` reached layout as a bare
+ * coefficient and `calc(2rem * -1)` moved the box two pixels rather than
+ * thirty-two.
+ *
+ * brave.com's search box is built that way: the widget is made 2rem wider
+ * than its slot, padded by 2rem on its leading edge, and then pulled back
+ * with `transform: translateX(calc(var(--search-form-logo-gap) * -1))`. Two
+ * pixels of pull left the field 30px into the card and hanging the same 30px
+ * over its right border.
+ *
+ * Only translate() is touched: its arguments are the only ones a consumer
+ * reads as lengths -- rotate() and skew() take angles, scale() and matrix()
+ * plain numbers -- and compute_calc() speaks lengths.
+ */
+static void compute_absolute_transform(css_computed_style *style,
+		const css_unit_ctx *unit_ctx)
+{
+	css_computed_transform_item *item = style->transform;
+
+	if (item == NULL)
+		return;
+
+	for (; item->type != CSS_TRANSFORM_FN_END; item++) {
+		uint8_t i;
+
+		if (item->type != CSS_TRANSFORM_FN_TRANSLATE)
+			continue;
+
+		for (i = 0; i < item->n_args &&
+				i < CSS_TRANSFORM_MAX_ARGS; i++) {
+			css_unit unit = (css_unit) item->units[i];
+
+			if (unit != CSS_UNIT_CALC &&
+					unit != CSS_UNIT_CALC_CQW)
+				continue;
+
+			compute_calc(style, unit_ctx, &item->args[i], &unit);
+			item->units[i] = (uint8_t) unit;
+		}
+	}
+}
+
+
 css_error css__compute_absolute_values(const css_computed_style *parent,
 		css_computed_style *style,
 		const css_unit_ctx *unit_ctx)
@@ -1155,6 +1972,42 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 	size.status = get_font_size(style,
 			&size.data.length.value,
 			&size.data.length.unit);
+
+	/* font-size may hold a math expression: resolve it here, against the
+	 * PARENT font size, before anything else derives from it -- em, ex
+	 * and a percentage inside a font-size all mean the parent's size,
+	 * and css_unit_compute_absolute_font_size() knows nothing of calc. */
+	if (size.status == CSS_FONT_SIZE_DIMENSION &&
+			size.data.length.unit == CSS_UNIT_CALC) {
+		css_fixed ref_px = (ref_length != NULL) ?
+				css_unit_len2css_px(parent, unit_ctx,
+					ref_length->value, ref_length->unit) :
+				unit_ctx->font_size_default;
+		uint32_t sp = 0;
+		css_fixed v = 0;
+
+		bool sp_cqw = false;
+
+		if (css__calc_specialise(
+				(uint32_t) size.data.length.value,
+				parent, unit_ctx, &sp, &sp_cqw) == CSS_OK &&
+				sp != 0) {
+			(void) css_unit_calc_resolve((css_fixed) sp,
+					ref_px, &v);
+		} else {
+			css_fixed px = 0, pct = 0;
+			bool r_cqw = false;
+
+			if (css__calc_resolve(
+					(uint32_t) size.data.length.value,
+					parent, unit_ctx, &px, &pct,
+					&r_cqw) == CSS_OK)
+				v = px + FDIV(FMUL(pct, ref_px), F_100);
+		}
+
+		size.data.length.value = v;
+		size.data.length.unit = CSS_UNIT_PX;
+	}
 
 	error = css_unit_compute_absolute_font_size(ref_length,
 			unit_ctx->root_style,
@@ -1191,7 +2044,7 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 	ex_size.data.length.unit = CSS_UNIT_EM;
 
 	/* Fix up background-position */
-	error = compute_absolute_length_pair(style, &ex_size.data.length,
+	error = compute_absolute_length_pair(style, &ex_size.data.length, unit_ctx,
 			get_background_position,
 			set_background_position);
 	if (error != CSS_OK)
@@ -1210,99 +2063,131 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 		return error;
 
 	/* Fix up border-{top,right,bottom,left}-width */
-	error = compute_absolute_border_width(style, &ex_size.data.length);
+	error = compute_absolute_border_width(style, &ex_size.data.length, unit_ctx);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up sides */
-	error = compute_absolute_sides(style, &ex_size.data.length);
+	error = compute_absolute_sides(style, &ex_size.data.length, unit_ctx);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up height */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_height, set_height);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up line-height (must be before vertical-align) */
-	error = compute_absolute_line_height(style, &ex_size.data.length);
+	error = compute_absolute_line_height(style, &ex_size.data.length, unit_ctx);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up margins */
-	error = compute_absolute_margins(style, &ex_size.data.length);
+	error = compute_absolute_margins(style, &ex_size.data.length, unit_ctx);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up max-height */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_max_height, set_max_height);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up max-width */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_max_width, set_max_width);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up min-height */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_min_height, set_min_height);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up min-width */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_min_width, set_min_width);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up padding */
-	error = compute_absolute_padding(style, &ex_size.data.length);
+	error = compute_absolute_padding(style, &ex_size.data.length, unit_ctx);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up text-indent */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_text_indent, set_text_indent);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up vertical-align */
-	error = compute_absolute_vertical_align(style, &ex_size.data.length);
+	error = compute_absolute_vertical_align(style, &ex_size.data.length, unit_ctx);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up width */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_width, set_width);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up flex-basis */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length(style, &ex_size.data.length, unit_ctx,
 			get_flex_basis, set_flex_basis);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up border-spacing */
 	error = compute_absolute_length_pair(style,
-			&ex_size.data.length,
+			&ex_size.data.length, unit_ctx,
 			get_border_spacing,
 			set_border_spacing);
 	if (error != CSS_OK)
 		return error;
 
+	/* Fix up border-top-left-radius */
+	error = compute_absolute_length_pair(style,
+			&ex_size.data.length, unit_ctx,
+			get_border_top_left_radius,
+			set_border_top_left_radius);
+	if (error != CSS_OK)
+		return error;
+
+	/* Fix up border-top-right-radius */
+	error = compute_absolute_length_pair(style,
+			&ex_size.data.length, unit_ctx,
+			get_border_top_right_radius,
+			set_border_top_right_radius);
+	if (error != CSS_OK)
+		return error;
+
+	/* Fix up border-bottom-right-radius */
+	error = compute_absolute_length_pair(style,
+			&ex_size.data.length, unit_ctx,
+			get_border_bottom_right_radius,
+			set_border_bottom_right_radius);
+	if (error != CSS_OK)
+		return error;
+
+	/* Fix up border-bottom-left-radius */
+	error = compute_absolute_length_pair(style,
+			&ex_size.data.length, unit_ctx,
+			get_border_bottom_left_radius,
+			set_border_bottom_left_radius);
+	if (error != CSS_OK)
+		return error;
+
 	/* Fix up clip */
-	error = compute_absolute_clip(style, &ex_size.data.length);
+	error = compute_absolute_clip(style, &ex_size.data.length, unit_ctx);
 	if (error != CSS_OK)
 		return error;
 
 	/* Fix up letter-spacing */
 	error = compute_absolute_length(style,
-			&ex_size.data.length,
+			&ex_size.data.length, unit_ctx,
 			get_letter_spacing,
 			set_letter_spacing);
 	if (error != CSS_OK)
@@ -1317,7 +2202,7 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 
 	/* Fix up outline-width */
 	error = compute_absolute_border_side_width(style,
-			&ex_size.data.length,
+			&ex_size.data.length, unit_ctx,
 			get_outline_width,
 		set_outline_width);
 	if (error != CSS_OK)
@@ -1325,7 +2210,7 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 
 	/* Fix up word-spacing */
 	error = compute_absolute_length(style,
-			&ex_size.data.length,
+			&ex_size.data.length, unit_ctx,
 			get_word_spacing,
 			set_word_spacing);
 	if (error != CSS_OK)
@@ -1333,7 +2218,7 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 
 	/* Fix up column-rule-width */
 	error = compute_absolute_border_side_width(style,
-			&ex_size.data.length,
+			&ex_size.data.length, unit_ctx,
 			get_column_rule_width,
 			set_column_rule_width);
 	if (error != CSS_OK)
@@ -1341,7 +2226,7 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 
 	/* Fix up column-width */
 	error = compute_absolute_length(style,
-			&ex_size.data.length,
+			&ex_size.data.length, unit_ctx,
 			get_column_width,
 			set_column_width);
 	if (error != CSS_OK)
@@ -1349,11 +2234,32 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 
 	/* Fix up column-gap */
 	error = compute_absolute_length(style,
-			&ex_size.data.length,
+			&ex_size.data.length, unit_ctx,
 			get_column_gap,
 			set_column_gap);
 	if (error != CSS_OK)
 		return error;
+
+	/* Fix up row-gap */
+	error = compute_absolute_length(style,
+			&ex_size.data.length, unit_ctx,
+			get_row_gap,
+			set_row_gap);
+	if (error != CSS_OK)
+		return error;
+
+	/* Fix up the grid track lists */
+	compute_absolute_grid_tracks(style, &ex_size.data.length, unit_ctx,
+			get_grid_template_columns);
+	compute_absolute_grid_tracks(style, &ex_size.data.length, unit_ctx,
+			get_grid_template_rows);
+	compute_absolute_grid_tracks(style, &ex_size.data.length, unit_ctx,
+			get_grid_auto_columns);
+	compute_absolute_grid_tracks(style, &ex_size.data.length, unit_ctx,
+			get_grid_auto_rows);
+
+	/* Fix up the transform's length arguments */
+	compute_absolute_transform(style, unit_ctx);
 
 	return CSS_OK;
 }
@@ -1444,29 +2350,30 @@ css_error compute_border_colors(css_computed_style *style)
  * \return CSS_OK on success
  */
 css_error compute_absolute_border_width(css_computed_style *style,
-		const css_hint_length *ex_size)
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx)
 {
 	css_error error;
 
-	error = compute_absolute_border_side_width(style, ex_size,
+	error = compute_absolute_border_side_width(style, ex_size, unit_ctx,
 			get_border_top_width,
 			set_border_top_width);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_border_side_width(style, ex_size,
+	error = compute_absolute_border_side_width(style, ex_size, unit_ctx,
 			get_border_right_width,
 			set_border_right_width);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_border_side_width(style, ex_size,
+	error = compute_absolute_border_side_width(style, ex_size, unit_ctx,
 			get_border_bottom_width,
 			set_border_bottom_width);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_border_side_width(style, ex_size,
+	error = compute_absolute_border_side_width(style, ex_size, unit_ctx,
 			get_border_left_width,
 			set_border_left_width);
 	if (error != CSS_OK)
@@ -1486,6 +2393,7 @@ css_error compute_absolute_border_width(css_computed_style *style,
  */
 css_error compute_absolute_border_side_width(css_computed_style *style,
 		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx,
 		uint8_t (*get)(const css_computed_style *style,
 				css_fixed *len, css_unit *unit),
 		css_error (*set)(css_computed_style *style, uint8_t type,
@@ -1508,6 +2416,8 @@ css_error compute_absolute_border_side_width(css_computed_style *style,
 		unit = CSS_UNIT_PX;
 		break;
 	case CSS_BORDER_WIDTH_WIDTH:
+		compute_calc(style, unit_ctx, &length, &unit);
+
 		if (unit == CSS_UNIT_EX) {
 			length = FMUL(length, ex_size->value);
 			unit = ex_size->unit;
@@ -1528,7 +2438,8 @@ css_error compute_absolute_border_side_width(css_computed_style *style,
  * \return CSS_OK on success
  */
 css_error compute_absolute_clip(css_computed_style *style,
-		const css_hint_length *ex_size)
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx)
 {
 	css_computed_clip_rect rect = { 0, 0, 0, 0, CSS_UNIT_PX, CSS_UNIT_PX,
 			CSS_UNIT_PX, CSS_UNIT_PX, false, false, false, false };
@@ -1536,6 +2447,8 @@ css_error compute_absolute_clip(css_computed_style *style,
 
 	if (get_clip(style, &rect) == CSS_CLIP_RECT) {
 		if (rect.top_auto == false) {
+			compute_calc(style, unit_ctx, &rect.top, &rect.tunit);
+
 			if (rect.tunit == CSS_UNIT_EX) {
 				rect.top = FMUL(rect.top, ex_size->value);
 				rect.tunit = ex_size->unit;
@@ -1543,6 +2456,8 @@ css_error compute_absolute_clip(css_computed_style *style,
 		}
 
 		if (rect.right_auto == false) {
+			compute_calc(style, unit_ctx, &rect.right, &rect.runit);
+
 			if (rect.runit == CSS_UNIT_EX) {
 				rect.right = FMUL(rect.right, ex_size->value);
 				rect.runit = ex_size->unit;
@@ -1550,6 +2465,8 @@ css_error compute_absolute_clip(css_computed_style *style,
 		}
 
 		if (rect.bottom_auto == false) {
+			compute_calc(style, unit_ctx, &rect.bottom, &rect.bunit);
+
 			if (rect.bunit == CSS_UNIT_EX) {
 				rect.bottom = FMUL(rect.bottom, ex_size->value);
 				rect.bunit = ex_size->unit;
@@ -1557,6 +2474,8 @@ css_error compute_absolute_clip(css_computed_style *style,
 		}
 
 		if (rect.left_auto == false) {
+			compute_calc(style, unit_ctx, &rect.left, &rect.lunit);
+
 			if (rect.lunit == CSS_UNIT_EX) {
 				rect.left = FMUL(rect.left, ex_size->value);
 				rect.lunit = ex_size->unit;
@@ -1579,7 +2498,8 @@ css_error compute_absolute_clip(css_computed_style *style,
  * \return CSS_OK on success
  */
 css_error compute_absolute_line_height(css_computed_style *style,
-		const css_hint_length *ex_size)
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx)
 {
 	css_fixed length = 0;
 	css_unit unit = CSS_UNIT_PX;
@@ -1589,6 +2509,8 @@ css_error compute_absolute_line_height(css_computed_style *style,
 	type = get_line_height(style, &length, &unit);
 
 	if (type == CSS_LINE_HEIGHT_DIMENSION) {
+		compute_calc(style, unit_ctx, &length, &unit);
+
 		if (unit == CSS_UNIT_EX) {
 			length = FMUL(length, ex_size->value);
 			unit = ex_size->unit;
@@ -1610,27 +2532,28 @@ css_error compute_absolute_line_height(css_computed_style *style,
  * \return CSS_OK on success
  */
 css_error compute_absolute_sides(css_computed_style *style,
-		const css_hint_length *ex_size)
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx)
 {
 	css_error error;
 
 	/* Calculate absolute lengths for sides */
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_top, set_top);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_right, set_right);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_bottom, set_bottom);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_left, set_left);
 	if (error != CSS_OK)
 		return error;
@@ -1646,26 +2569,27 @@ css_error compute_absolute_sides(css_computed_style *style,
  * \return CSS_OK on success
  */
 css_error compute_absolute_margins(css_computed_style *style,
-		const css_hint_length *ex_size)
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx)
 {
 	css_error error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_margin_top, set_margin_top);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_margin_right, set_margin_right);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_margin_bottom, set_margin_bottom);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_margin_left, set_margin_left);
 	if (error != CSS_OK)
 		return error;
@@ -1681,26 +2605,27 @@ css_error compute_absolute_margins(css_computed_style *style,
  * \return CSS_OK on success
  */
 css_error compute_absolute_padding(css_computed_style *style,
-		const css_hint_length *ex_size)
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx)
 {
 	css_error error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_padding_top, set_padding_top);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_padding_right, set_padding_right);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_padding_bottom, set_padding_bottom);
 	if (error != CSS_OK)
 		return error;
 
-	error = compute_absolute_length(style, ex_size,
+	error = compute_absolute_length(style, ex_size, unit_ctx,
 			get_padding_left, set_padding_left);
 	if (error != CSS_OK)
 		return error;
@@ -1716,7 +2641,8 @@ css_error compute_absolute_padding(css_computed_style *style,
  * \return CSS_OK on success
  */
 css_error compute_absolute_vertical_align(css_computed_style *style,
-		const css_hint_length *ex_size)
+		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx)
 {
 	css_fixed length = 0;
 	css_unit unit = CSS_UNIT_PX;
@@ -1726,6 +2652,8 @@ css_error compute_absolute_vertical_align(css_computed_style *style,
 	type = get_vertical_align(style, &length, &unit);
 
 	if (type == CSS_VERTICAL_ALIGN_SET) {
+		compute_calc(style, unit_ctx, &length, &unit);
+
 		if (unit == CSS_UNIT_EX) {
 			length = FMUL(length, ex_size->value);
 			unit = ex_size->unit;
@@ -1750,6 +2678,7 @@ css_error compute_absolute_vertical_align(css_computed_style *style,
  */
 css_error compute_absolute_length(css_computed_style *style,
 		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx,
 		uint8_t (*get)(const css_computed_style *style,
 				css_fixed *len, css_unit *unit),
 		css_error (*set)(css_computed_style *style, uint8_t type,
@@ -1760,6 +2689,12 @@ css_error compute_absolute_length(css_computed_style *style,
 	uint8_t type;
 
 	type = get(style, &length, &unit);
+
+	if (type == CSS_WIDTH_SET && unit == CSS_UNIT_CALC) {
+		compute_calc(style, unit_ctx, &length, &unit);
+
+		return set(style, type, length, unit);
+	}
 
 	if (type == CSS_WIDTH_SET && unit == CSS_UNIT_EX) {
 		length = FMUL(length, ex_size->value);
@@ -1783,6 +2718,7 @@ css_error compute_absolute_length(css_computed_style *style,
  */
 css_error compute_absolute_length_pair(css_computed_style *style,
 		const css_hint_length *ex_size,
+		const css_unit_ctx *unit_ctx,
 		uint8_t (*get)(const css_computed_style *style,
 				css_fixed *len1, css_unit *unit1,
 				css_fixed *len2, css_unit *unit2),
@@ -1800,10 +2736,14 @@ css_error compute_absolute_length_pair(css_computed_style *style,
 		return CSS_OK;
 	}
 
+	compute_calc(style, unit_ctx, &length1, &unit1);
+
 	if (unit1 == CSS_UNIT_EX) {
 		length1 = FMUL(length1, ex_size->value);
 		unit1 = ex_size->unit;
 	}
+
+	compute_calc(style, unit_ctx, &length2, &unit2);
 
 	if (unit2 == CSS_UNIT_EX) {
 		length2 = FMUL(length2, ex_size->value);
@@ -1813,3 +2753,78 @@ css_error compute_absolute_length_pair(css_computed_style *style,
 	return set(style, type, length1, unit1, length2, unit2);
 }
 
+/* ---- the rare block (select/rare.h) --------------------------------------- */
+
+css_computed_rare *css__rare_alloc(css_computed_style *style)
+{
+	if (style->rare == NULL)
+		style->rare = calloc(1, sizeof(css_computed_rare));
+
+	return style->rare;
+}
+
+void css__rare_destroy(css_computed_rare *rare)
+{
+	if (rare == NULL)
+		return;
+
+	css__mask_destroy(rare->mask);
+	css__clip_path_destroy(rare->clip_path);
+	css__fonts_destroy(rare);
+	css__misc_destroy(rare);
+	css__border_image_destroy(rare->border_image);
+	css__transitions_destroy(rare->transitions);
+	free(rare);
+}
+
+bool css__rare_equal(const css_computed_rare *a, const css_computed_rare *b)
+{
+	static const css_computed_rare initial;
+
+	if (a == b)
+		return true;
+
+	/* A block with nothing set in it equals no block at all. */
+	if (a == NULL)
+		a = &initial;
+	if (b == NULL)
+		b = &initial;
+
+	if (memcmp(a, b, CSS_RARE_POD_SIZE) != 0)
+		return false;
+
+	return css__mask_equal(a->mask, b->mask) &&
+			css__clip_path_equal(a->clip_path, b->clip_path) &&
+			css__fonts_equal(a, b) && css__misc_equal(a, b) &&
+			css__border_image_equal(a->border_image,
+					b->border_image) &&
+			css__transitions_equal(a->transitions, b->transitions);
+}
+
+const css_computed_mask *css_computed_mask_get(const css_computed_style *style)
+{
+	if (style->rare == NULL)
+		return NULL;
+	return style->rare->mask;
+}
+
+const css_computed_clip_path *css_computed_clip_path_get(
+		const css_computed_style *style)
+{
+	if (style->rare == NULL || style->rare->clip_path == NULL ||
+			style->rare->clip_path->type == CSS_CLIP_PATH_NONE)
+		return NULL;
+	return style->rare->clip_path;
+}
+
+uint8_t css_computed_scroll_margin(const css_computed_style *style,
+		int side, css_fixed *length, css_unit *unit)
+{
+	return css__computed_scroll_margin(style, side & 3, length, unit);
+}
+
+uint8_t css_computed_scroll_padding(const css_computed_style *style,
+		int side, css_fixed *length, css_unit *unit)
+{
+	return css__computed_scroll_padding(style, side & 3, length, unit);
+}

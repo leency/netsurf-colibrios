@@ -1,0 +1,8 @@
+slot > *{grid-column:3/7;max-width:none;width:100%}
+@media (width>=64rem){slot > *{grid-column-end:15}}
+slot[name=x] > a{color:red}
+slot > p span{color:blue}
+slot > nyt-pool{display:contents}
+[data-ns-shadow]{visibility:visible}
+[data-ns-shadow].open .p{display:block}
+nyt-betamax-pool[data-ns-shadow]{display:contents}

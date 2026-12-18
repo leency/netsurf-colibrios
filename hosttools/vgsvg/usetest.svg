@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20" viewBox="0 0 60 20">
+<defs><style>.hot{fill:#e33}.cool{fill:#37c}</style>
+<symbol viewBox="0 0 20 20" id="d"><path fill-rule="evenodd" d="M10 1a9 9 0 100 18 9 9 0 000-18Zm0 4a5 5 0 110 10 5 5 0 010-10Z"/></symbol></defs>
+<use href="#d" x="0" class="hot"/>
+<use href="#d" x="20" class="cool"/>
+<use href="#d" x="40" fill="currentColor" color="#2a2"/>
+</svg>

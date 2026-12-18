@@ -1,0 +1,13 @@
+-O1
+-g
+-w
+-DWITHOUT_ICONV_FILTER
+-DNDEBUG
+-DSTMTEXPR=1
+-D_ALIGNED=
+-DMQCRASH_HARNESS
+-Dmalloc=mqc_malloc
+-Dcalloc=mqc_calloc
+-Drealloc=mqc_realloc
+-Dfree=mqc_free
+-Ishimh

@@ -64,13 +64,66 @@ const char * const content_status_name[] = {
  * - If the conversion fails, CONTENT_MSG_ERROR is sent. The content will soon
  *   be destroyed and must no longer be used.
  */
+#include "kolibrios/kolibri_prof.h"
+#include "kolibrios/kolibri_status.h"
+
+static void content_convert_inner(struct content *c);
+
 static void content_convert(struct content *c)
 {
+	uint64_t t0 = nsk_prof_begin();
+	content_type type = (c != NULL && c->handler != NULL &&
+			     c->handler->type != NULL) ? c->handler->type()
+						       : CONTENT_NONE;
+
+	/* Only images get a phase of their own: an HTML or CSS convert is
+	 * already accounted by the parse/select/layout call sites nested
+	 * inside it, and charging the whole convert here as well would take
+	 * the time off them. */
+	{
+		int nsk_ph = (type == CONTENT_IMAGE) ?
+			nsk_load_enter(NSK_LOAD_IMAGE) : nsk_load_cur;
+		content_convert_inner(c);
+		nsk_load_leave(nsk_ph);
+	}
+	nsk_prof_end(NSK_PROF_CONVERT, t0);
+
+	/* Which kind of content, so the total can be attributed. The decoder
+	 * and stylesheet zones nested below account for only a fifth of this
+	 * zone, and 222 conversions against 29 images and 36 stylesheets says
+	 * the bulk is something else entirely. Split by type rather than keep
+	 * guessing which handler to instrument next. */
+	switch (type) {
+	case CONTENT_HTML:
+		nsk_prof_end(NSK_PROF_CONV_HTML, t0);
+		break;
+	case CONTENT_CSS:
+		nsk_prof_end(NSK_PROF_CONV_CSS, t0);
+		break;
+	case CONTENT_IMAGE:
+		nsk_prof_end(NSK_PROF_CONV_IMAGE, t0);
+		nsk_activity("Decoding images");
+		break;
+	case CONTENT_JS:
+		nsk_prof_end(NSK_PROF_CONV_JS, t0);
+		break;
+	default:
+		nsk_prof_end(NSK_PROF_CONV_OTHER, t0);
+		break;
+	}
+}
+
+static void content_convert_inner(struct content *c)
+{
 	assert(c);
+	/* READY: sound that image/video.c made playable before its fetch
+	 * was done. Its convert still owes the end of the data and DONE. */
 	assert(c->status == CONTENT_STATUS_LOADING ||
+	       c->status == CONTENT_STATUS_READY ||
 	       c->status == CONTENT_STATUS_ERROR);
 
-	if (c->status != CONTENT_STATUS_LOADING)
+	if (c->status != CONTENT_STATUS_LOADING &&
+	    c->status != CONTENT_STATUS_READY)
 		return;
 
 	if (c->locked == true)
@@ -235,7 +288,7 @@ content__init(struct content *c,
 	c->sub_status[0] = 0;
 	c->locked = false;
 	c->total_size = 0;
-	c->http_code = 0;
+	c->http_code = llcache_handle_get_http_code(llcache);
 
 	c->textsearch.string = NULL;
 	c->textsearch.context = NULL;
@@ -368,6 +421,11 @@ void content_destroy(struct content *c)
 
 	lwc_string_unref(c->mime_type);
 
+	if (c->fragment != NULL) {
+		lwc_string_unref(c->fragment);
+		c->fragment = NULL;
+	}
+
 	/* release metadata links */
 	link = c->links;
 	while (link != NULL) {
@@ -447,6 +505,19 @@ bool content_keypress(struct hlcache_handle *h, uint32_t key)
 
 
 /* exported interface documented in content/content.h */
+bool content_keyup(struct hlcache_handle *h, uint32_t key)
+{
+	struct content *c = hlcache_handle_get_content(h);
+	assert(c != NULL);
+
+	if (c->handler->keyup != NULL)
+		return c->handler->keyup(c, key);
+
+	return false;
+}
+
+
+/* exported interface documented in content/content.h */
 void content_request_redraw(struct hlcache_handle *h,
 			    int x, int y, int width, int height)
 {
@@ -493,6 +564,43 @@ bool content_exec(struct hlcache_handle *h, const char *src, size_t srclen)
 	}
 
 	return c->handler->exec(c, src, srclen);
+}
+
+
+/* exported interface, documented in content/content.h */
+bool content_fire_window_event(struct hlcache_handle *h, const char *type,
+		const char *state_json)
+{
+	struct content *c = hlcache_handle_get_content(h);
+
+	assert(c != NULL);
+
+	/* Deliver even while the content is locked. The lock guards the
+	 * conversion-phase content state, but firing a window event is only a
+	 * hop into the JS engine (html_fire_window_event -> jsthread) and
+	 * touches none of it -- and the only way to get here with the lock
+	 * held is from a script that is ALREADY executing under it (a
+	 * document small enough to parse entirely inside data_complete runs
+	 * its inline scripts with the lock held; the event loop offers no
+	 * other entry). Dropping the event here silently swallowed the
+	 * popstate for every history.back() such a script performed --
+	 * jscheck's History section found it -- while the same page a few
+	 * KB bigger got its scripts run from process_data, unlocked, and the
+	 * event delivered. A note in the log keeps the case visible. */
+	if (c->locked) {
+		{ extern void nsk_log(const char *); static int budget = 20;
+		  if (budget > 0) { budget--; char b[80];
+			snprintf(b, sizeof(b), "WEVENT locked type=%s\n",
+				 type);
+			nsk_log(b); } }
+	}
+
+	if (c->handler->fire_window_event == NULL) {
+		/* Content type has no script environment: nothing owed */
+		return false;
+	}
+
+	return c->handler->fire_window_event(c, type, state_json);
 }
 
 
@@ -580,6 +688,33 @@ content_redraw(hlcache_handle *h,
 
 /* exported interface, documented in content/content.h */
 bool
+content_kos_redraw_loading(hlcache_handle *h,
+			   struct content_redraw_data *data,
+			   const struct rect *clip,
+			   const struct redraw_context *ctx)
+{
+	struct content *c = hlcache_handle_get_content(h);
+
+	assert(c != NULL);
+
+	/* `locked` is set by content_convert() and stays set until the
+	 * content is READY -- for an HTML document that is the whole of
+	 * the time its deferred scripts run, which is exactly when the
+	 * mid-load paint (browser_window_redraw's loading content) wants
+	 * to draw it. The lock guards against drawing a tree the handler
+	 * is mid-way through building; the caller has checked that no
+	 * conversion is on the stack (html_kos_has_layout), so the flag
+	 * alone is not a reason to draw nothing. */
+	if (c->handler->redraw == NULL) {
+		return true;
+	}
+
+	return c->handler->redraw(c, data, clip, ctx);
+}
+
+
+/* exported interface, documented in content/content.h */
+bool
 content_scaled_redraw(struct hlcache_handle *h,
 		      int width, int height,
 		      const struct redraw_context *ctx)
@@ -589,6 +724,8 @@ content_scaled_redraw(struct hlcache_handle *h,
 	struct rect clip;
 	struct content_redraw_data data;
 	bool plot_ok = true;
+
+	memset(&data, 0, sizeof(data));
 
 	assert(c != NULL);
 
@@ -744,7 +881,16 @@ bool content_matches_quirks(struct content *c, bool quirks)
 /* exported interface documented in content/content.h */
 bool content_is_shareable(struct content *c)
 {
-	return c->handler->no_share == false;
+	/* A fragment-scoped type opts back in to sharing, but hlcache only
+	 * pairs its contents when the fragments match -- see the flag. */
+	return c->handler->no_share == false || c->handler->fragment_scoped;
+}
+
+
+/* exported interface documented in content/content_protected.h */
+bool content_is_fragment_scoped(struct content *c)
+{
+	return c->handler->fragment_scoped;
 }
 
 
@@ -1102,6 +1248,26 @@ bool content__set_title(struct content *c, const char *title)
 }
 
 
+/* exported interface documented in content/content_protected.h */
+void content__set_fragment(struct content *c, lwc_string *fragment)
+{
+	if (c == NULL)
+		return;
+
+	if (c->fragment != NULL)
+		lwc_string_unref(c->fragment);
+
+	c->fragment = fragment != NULL ? lwc_string_ref(fragment) : NULL;
+}
+
+
+/* exported interface documented in content/content_protected.h */
+lwc_string *content__get_fragment(struct content *c)
+{
+	return c != NULL ? c->fragment : NULL;
+}
+
+
 /* exported interface documented in content/content.h */
 const char *content_get_title(hlcache_handle *h)
 {
@@ -1124,6 +1290,18 @@ const char *content__get_title(struct content *c)
 content_status content_get_status(hlcache_handle *h)
 {
 	return content__get_status(hlcache_handle_get_content(h));
+}
+
+
+/* exported interface documented in content/content.h */
+long content_get_http_code(hlcache_handle *h)
+{
+	struct content *c = hlcache_handle_get_content(h);
+
+	if (c == NULL)
+		return 0;
+
+	return c->http_code;
 }
 
 
@@ -1185,6 +1363,56 @@ int content__get_height(struct content *c)
 		return 0;
 
 	return c->height;
+}
+
+
+/* exported interface documented in netsurf/content.h */
+bool content_get_no_intrinsic_dims(hlcache_handle *h)
+{
+	return content__get_no_intrinsic_dims(hlcache_handle_get_content(h));
+}
+
+
+/* exported interface documented in content/content_protected.h */
+bool content__get_no_intrinsic_dims(struct content *c)
+{
+	if (c == NULL)
+		return false;
+
+	return c->no_intrinsic_dims;
+}
+
+
+/* exported interface documented in netsurf/content.h */
+bool content_get_no_intrinsic_ratio(hlcache_handle *h)
+{
+	return content__get_no_intrinsic_ratio(hlcache_handle_get_content(h));
+}
+
+
+/* exported interface documented in content/content_protected.h */
+bool content__get_no_intrinsic_ratio(struct content *c)
+{
+	if (c == NULL)
+		return false;
+
+	return c->no_intrinsic_ratio;
+}
+
+
+/* exported interface documented in netsurf/content.h */
+void content_get_no_intrinsic_axes(hlcache_handle *h, bool *w, bool *h_out)
+{
+	content__get_no_intrinsic_axes(hlcache_handle_get_content(h),
+			w, h_out);
+}
+
+
+/* exported interface documented in content/content_protected.h */
+void content__get_no_intrinsic_axes(struct content *c, bool *w, bool *h)
+{
+	*w = (c != NULL) ? c->no_intrinsic_w : false;
+	*h = (c != NULL) ? c->no_intrinsic_h : false;
 }
 
 
@@ -1441,6 +1669,27 @@ nserror content__clone(const struct content *c, struct content *nc)
 	nc->http_code = c->http_code;
 
 	return NSERROR_OK;
+}
+
+
+/* exported interface documented in content/content_protected.h */
+bool content__clone_convert(struct content *nc)
+{
+	/* abcnews 2026-09-10: hlcache_handle_abort() on the shared 1x1 GIF
+	 * placeholder cloned it, gif_clone() replayed gif_convert() on the
+	 * clone, and content_set_ready() asserted c->locked -- the clone had
+	 * copied the DONE source's cleared lock. This is content_convert_inner()
+	 * for a clone: lock, convert, and on failure leave it unlocked and in
+	 * error so content_destroy() can take it. */
+	assert(nc->handler->data_complete != NULL);
+
+	nc->status = CONTENT_STATUS_LOADING;
+	nc->locked = true;
+	if (nc->handler->data_complete(nc) == false) {
+		content_set_error(nc);
+		return false;
+	}
+	return true;
 }
 
 

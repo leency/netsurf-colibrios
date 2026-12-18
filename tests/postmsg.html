@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<title>postMessage + boxless iframe</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 12em; }
+.ok  { color: #060; }
+.bad { color: #a00; }
+/* The frame under test paints nothing at all. Its browsing context has to
+ * exist anyway -- that is the second half of what this page checks. */
+#hidden { display: none; }
+</style>
+<body>
+<h3>postMessage across documents</h3>
+<div id="out">running...</div>
+
+<!-- Visible frame: the ordinary case, a frame with a box. -->
+<iframe id="shown" src="pmchild.html" width="320" height="60"></iframe>
+<!-- Boxless frame: display:none, so nothing is ever laid out for it. -->
+<iframe id="hidden" src="pmchild.html"></iframe>
+
+<script>
+var out = document.getElementById('out');
+var lines = [];
+var seen = {};
+
+function log(t) {
+  lines.push(t);
+  out.textContent = lines.join('\n');
+}
+
+function check(name, cond) {
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+/* 1. The frames have browsing contexts, boxless one included. */
+var shown = document.getElementById('shown');
+var hidden = document.getElementById('hidden');
+
+check('contentWindow on a shown iframe', !!shown.contentWindow);
+check('contentWindow on a display:none iframe', !!hidden.contentWindow);
+check('contentWindow.postMessage is a function',
+      typeof hidden.contentWindow.postMessage === 'function');
+
+/* 2. window.frames sees both of them -- but only once the document is the
+ *    window's current content, which it is not while an inline script is
+ *    still parsing it. Checked from load, where a page would look anyway. */
+window.addEventListener('load', function () {
+  check('window.length counts both frames', window.length === 2);
+  check('frames[0] is reachable', !!window.frames[0]);
+  check('frames[1] is the display:none one', !!window.frames[1]);
+  if (window.frames[1]) {
+    window.frames[1].postMessage({ q: 'ping', to: 'via frames[1]' }, '*');
+  }
+});
+
+/* 3. Self-posting: same document, delivered asynchronously. */
+var selfSync = true;
+window.addEventListener('message', function (e) {
+  if (e.data && e.data.leg === 'self') {
+    check('window.postMessage to self was async', selfSync === false);
+    check('self message kept its data', e.data.n === 42);
+    return;
+  }
+  if (e.data && e.data.leg) {
+    if (!seen[e.data.leg]) {
+      seen[e.data.leg] = true;
+      log('PASS child -> parent via ' + e.data.leg +
+          ' (origin ' + e.origin + ')');
+      if (e.data.view) {
+        /* What the child sees when it looks back up at us. */
+        check('child: parent !== its own window', !e.data.view.parentIsSelf);
+        check('child: parent.length is OUR frame count (2), not its own',
+              e.data.view.parentLength === 2 && e.data.view.selfLength === 0);
+      }
+    }
+  }
+});
+window.postMessage({ leg: 'self', n: 42 }, '*');
+selfSync = false;
+
+/* 4. Parent -> child, once each frame has loaded. A page that talks to a
+ *    hidden frame arms itself from the frame's load event; that event only
+ *    fires for a boxless frame if the element, not the box, is what carries
+ *    it. */
+var framesLoaded = 0;
+function ping(el, who) {
+  el.addEventListener('load', function () {
+    log('PASS load fired on the ' + who + ' iframe');
+    el.contentWindow.postMessage({ q: 'ping', to: who }, '*');
+    if (++framesLoaded === 2) { originTests(); }
+  });
+}
+ping(shown, 'shown');
+ping(hidden, 'display:none');
+
+/* 5+6. The targetOrigin tests, armed once BOTH frames have loaded.
+ *
+ * Not on a bare timer: an <iframe> gets its browsing context from the sync
+ * that follows the parent becoming its window's current content, so a post
+ * fired while the parent is still parsing finds no target and is dropped
+ * (the engine logs `PMSG void`). A real page arms this from load for the same
+ * reason, and these two tests are about origin matching, not about that. */
+function originTests() {
+  hidden.contentWindow.postMessage({ leg: 'mismatch' },
+                                   'https://example.invalid');
+  log('sent a mismatched-origin message (must NOT be echoed back)');
+
+/* 6. targetOrigin is parsed as a URL and only its ORIGIN is compared -- so
+ *    passing the frame's whole src, which is the natural thing to write, must
+ *    still arrive. Comparing it as a string instead dropped every such
+ *    message silently and cost rozetka.com.ua its entire bootstrap. */
+  seen.fullurl = false;
+  window.addEventListener('message', function (e) {
+    if (e.data && e.data.echo && e.data.echo.leg === 'fullurl' && !seen.fullurl) {
+      seen.fullurl = true;
+      check('targetOrigin given as a full URL still matches', true);
+    }
+  });
+  /* Built here rather than read from iframe.src: the reflected attribute
+   * may still be the relative form, and this test is about the URL->origin
+   * reduction, not about attribute reflection. */
+  var childUrl = location.href.replace(/[^\/]*$/, 'pmchild.html');
+  log('posting with targetOrigin=' + childUrl);
+  hidden.contentWindow.postMessage({ leg: 'fullurl' }, childUrl);
+
+  /* Deadlines measured from the POST, not from page start: everything here
+   * waits on the frames, and a fixed wall-clock budget made this flaky. */
+  window.setTimeout(function () {
+    if (!seen.fullurl) {
+      check('targetOrigin given as a full URL still matches', false);
+    }
+  }, 2000);
+  window.setTimeout(function () {
+    log('--- done; expect: self, hello, source, parent, top ---');
+  }, 2500);
+}
+</script>
+</body>

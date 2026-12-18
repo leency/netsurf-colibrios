@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>contenteditable typing and clipboard events</title>
+<meta name="ns-sweep" content="manual">
+<style>
+  body { font: 16px sans-serif; margin: 16px; max-width: 60em; }
+  .box { border: 2px solid #468; padding: 8px; min-height: 3em;
+         font-family: monospace; white-space: pre-wrap; }
+  .box:focus { outline: 2px solid #f80; }
+  h2 { font-size: 1em; margin: 1.2em 0 0.3em; }
+  #log { border: 1px solid #999; background: #f4f4f4; padding: 6px;
+         font: 12px monospace; white-space: pre-wrap; min-height: 6em; }
+  .hint { color: #555; font-size: 0.85em; }
+</style>
+</head>
+<body>
+
+<h1>Editing</h1>
+
+<p class="hint">Click in the box, type, select with the mouse, then Ctrl+C /
+Ctrl+X / Ctrl+V. Every event the page sees is logged below; the text in the
+box is what the browser's own default action did.</p>
+
+<h2>1. contenteditable</h2>
+<div class="box" id="ed" contenteditable="true">hello</div>
+
+<h2>2. the same box, with a page that answers the clipboard itself</h2>
+<p class="hint">This one puts a fixed string on the copy event and inserts a
+marker on paste, so what lands in the clipboard proves the page was asked
+rather than the core.</p>
+<div class="box" id="ed2" contenteditable="true">page-handled</div>
+
+<h2>Events</h2>
+<div id="log"></div>
+
+<script>
+(function () {
+  var log = document.getElementById('log');
+  var lines = 0;
+
+  function say(s) {
+    lines++;
+    log.appendChild(document.createTextNode(lines + '. ' + s + '\n'));
+  }
+
+  var ed = document.getElementById('ed');
+  var ed2 = document.getElementById('ed2');
+
+  ['beforeinput', 'input'].forEach(function (t) {
+    ed.addEventListener(t, function (e) {
+      say(t + ' inputType=' + e.inputType +
+          ' data=' + JSON.stringify(e.data) +
+          ' text=' + JSON.stringify(ed.textContent));
+    });
+  });
+
+  ['copy', 'cut', 'paste'].forEach(function (t) {
+    ed.addEventListener(t, function (e) {
+      var d = e.clipboardData;
+      say(t + ' clipboardData=' + (d ? 'yes' : 'MISSING') +
+          (d ? ' text=' + JSON.stringify(d.getData('text/plain')) : '') +
+          ' (not handled here: the core does it)');
+    });
+  });
+
+  ed2.addEventListener('copy', function (e) {
+    e.clipboardData.clearData();
+    e.clipboardData.setData('text/plain', 'COPIED-BY-THE-PAGE');
+    e.preventDefault();
+    say('copy answered by the page: clipboard should now hold ' +
+        'COPIED-BY-THE-PAGE');
+  });
+
+  ed2.addEventListener('paste', function (e) {
+    var text = e.clipboardData.getData('text/plain');
+
+    e.preventDefault();
+    say('paste answered by the page: clipboard held ' +
+        JSON.stringify(text));
+    ed2.appendChild(document.createTextNode('[' + text + ']'));
+  });
+
+  document.addEventListener('keydown', function (e) {
+    say('keydown key=' + JSON.stringify(e.key) +
+        ' code=' + JSON.stringify(e.code) +
+        ' ctrl=' + (e.ctrlKey ? 1 : 0) +
+        ' target=' + (e.target && e.target.id ? '#' + e.target.id :
+                      (e.target ? e.target.nodeName : '?')));
+  }, true);
+
+  say('ready: window.getSelection is ' + typeof window.getSelection +
+      ', ed.isContentEditable is ' + ed.isContentEditable);
+}());
+</script>
+
+</body>
+</html>

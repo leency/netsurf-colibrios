@@ -70,6 +70,7 @@ struct ir_attribute_entry {
         enum webidl_type_modifier modifier; /**< modifier for the attribute intself */
         const char *putforwards; /**< putforwards attribute */
         const char *treatnullas; /**< treatnullas attribute */
+        int replaceable; /**< 1 if the attribute is [Replaceable] */
 
         struct genbind_node *getter; /**< getter from binding */
         struct genbind_node *setter; /**< getter from binding */
@@ -99,6 +100,7 @@ struct ir_interface_entry {
         bool primary_global; /**< flag indicating the interface is the primary
                              * global javascript object.
                              */
+        bool constructor; /**< [Constructor]: `new X()` is allowed */
 
         int operationc; /**< number of operations on interface */
         struct ir_operation_entry *operationv;

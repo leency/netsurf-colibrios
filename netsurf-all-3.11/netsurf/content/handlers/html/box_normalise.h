@@ -63,4 +63,13 @@
  */
 bool box_normalise_block(struct box *block, const struct box *root, struct html_content *c);
 
+/**
+ * Normalise one freshly built subtree, dispatching on its box type.
+ *
+ * For the incremental re-box: box_normalise_block() asserts its argument is
+ * block-like, but a rebuilt element may just as well be a flex, grid or
+ * table container. Anything without child invariants to enforce is a no-op.
+ */
+bool box_normalise_subtree(struct box *b, const struct box *root, struct html_content *c);
+
 #endif

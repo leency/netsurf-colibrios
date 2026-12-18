@@ -1,0 +1,127 @@
+# :is()/:where() whose alternatives all name a class are filed under those
+# classes in the selector hash (hash.c, 2026-09-07) instead of the universal
+# chain, and a node carrying two of the classes meets the selector in two
+# chains -- the match loop must take it once. The rules below cover: an
+# alternative that fails (.a:hover) with one that matches, a subject keyed on
+# its own class with an :is() beside it, a duplicate-chain selector, a
+# non-matching :is(), an ancestor combinator inside :where(), and source
+# order against a plain class rule of equal specificity.
+#tree
+| div
+|  p*
+|   class=a b
+#ua
+p { display: block; }
+#author
+:is(.a:hover, .b) { color: #ff0000; }
+:is(.a, .c) { display: inline; }
+:is(.zz) { background-color: #0000ff; }
+:is(.b, .a) { width: 10px; }
+.b:is(.a) { height: 20px; }
+:where(.a .b, .c) { min-width: 5px; }
+#errors
+#expected
+align-content: stretch
+align-items: stretch
+align-self: auto
+background-attachment: scroll
+background-color: #00000000
+background-image: none
+background-position: 0% 0%
+background-repeat: repeat
+border-collapse: separate
+border-spacing: 0px 0px
+border-top-color: #ffff0000
+border-right-color: #ffff0000
+border-bottom-color: #ffff0000
+border-left-color: #ffff0000
+border-top-style: none
+border-right-style: none
+border-bottom-style: none
+border-left-style: none
+border-top-width: 2px
+border-right-width: 2px
+border-bottom-width: 2px
+border-left-width: 2px
+bottom: auto
+box-sizing: content-box
+break-after: auto
+break-before: auto
+break-inside: auto
+caption-side: top
+clear: none
+clip: auto
+color: #ffff0000
+column-count: auto
+column-fill: balance
+column-gap: normal
+column-rule-color: #ffff0000
+column-rule-style: none
+column-rule-width: 2px
+column-span: none
+column-width: auto
+content: normal
+counter-increment: none
+counter-reset: none
+cursor: auto
+direction: ltr
+display: inline
+empty-cells: show
+fill-opacity: 1.000
+flex-basis: auto
+flex-direction: row
+flex-grow: 0.000
+flex-shrink: 1.000
+flex-wrap: nowrap
+float: none
+font-family: sans-serif
+font-size: 16px
+font-style: normal
+font-variant: normal
+font-weight: normal
+height: 20px
+justify-content: flex-start
+left: auto
+letter-spacing: normal
+line-height: normal
+list-style-image: none
+list-style-position: outside
+list-style-type: disc
+margin-top: 0px
+margin-right: 0px
+margin-bottom: 0px
+margin-left: 0px
+max-height: none
+max-width: none
+min-height: auto
+min-width: auto
+opacity: 1.000
+order: 0
+outline-color: invert
+outline-style: none
+outline-width: 2px
+overflow-x: visible
+overflow-y: visible
+padding-top: 0px
+padding-right: 0px
+padding-bottom: 0px
+padding-left: 0px
+position: static
+quotes: none
+right: auto
+stroke-opacity: 1.000
+table-layout: auto
+text-align: default
+text-decoration: none
+text-indent: 0px
+text-transform: none
+top: auto
+unicode-bidi: normal
+vertical-align: baseline
+visibility: visible
+white-space: normal
+width: 10px
+word-spacing: normal
+writing-mode: horizontal-tb
+z-index: auto
+#reset

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<title>Math.pow is exact where browsers are</title>
+<body style="font:13px monospace">
+<pre id="out">running...</pre>
+<script>
+/* The SDK's libm pow() is the x87 fyl2x/f2xm1 sequence and answers
+ * pow(10, 3) an ulp above 1000. decimal.js's exp() (xe.com) scales every
+ * term by Math.pow(10, n) and stops when successive terms print the same
+ * digits -- with the scale off by an ulp they never do, and the page sat
+ * 50 s in one callback. QuickJS now carries musl's pow (quickjs-ng/nsk_pow.c);
+ * these are V8's answers (node 22), byte for byte. */
+var out = [], fails = 0;
+function log(t) {
+  try { console.log(t); } catch (e) { }
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+function ok(name, got, want) {
+  var pass = (typeof want === 'number' && isNaN(want)) ? isNaN(got) : got === want;
+  if (!pass) { fails++; }
+  log((pass ? 'PASS ' : 'FAIL ') + name + (pass ? '' : '   got: ' + got + ' want: ' + want));
+}
+
+ok('Math.pow(10, 3)', Math.pow(10, 3), 1000);
+ok('10 ** 3', 10 ** 3, 1000);
+var bad = 0;
+for (var k = 0; k <= 22; k++) { if (Math.pow(10, k) !== Number('1e' + k)) bad++; }
+ok('10^k exact for k <= 22 (misses)', bad, 0);
+bad = 0;
+for (k = 1; k <= 20; k++) { if (Math.pow(2, k) !== (1 << Math.min(k, 30)) && k <= 30) bad++; }
+ok('2^k exact for k <= 20 (misses)', bad, 0);
+ok('10 ** -1', 10 ** -1, 0.1);
+ok('10 ** -5', 10 ** -5, 0.00001);
+ok('7 ** -2', 7 ** -2, 0.02040816326530612);
+ok('2 ** 0.5', 2 ** 0.5, 1.4142135623730951);
+ok('1.1 ** 2', 1.1 ** 2, 1.2100000000000002);
+ok('3 ** 20', 3 ** 20, 3486784401);
+ok('10 ** 23', 10 ** 23, 1.0000000000000001e+23);
+ok('2 ** -1074 (min subnormal)', 2 ** -1074, 5e-324);
+ok('2 ** 1024', 2 ** 1024, Infinity);
+ok('(-2) ** 3', (-2) ** 3, -8);
+ok('(-8) ** (1/3) is NaN', Math.pow(-8, 1 / 3), NaN);
+ok('1 ** Infinity is NaN (ES, not IEEE)', Math.pow(1, Infinity), NaN);
+ok('0 ** 0', Math.pow(0, 0), 1);
+ok('(-0) ** -1', Math.pow(-0, -1), -Infinity);
+ok('Math.E ** 1', Math.pow(Math.E, 1), Math.E);
+
+/* decimal.js's move: 10000 / 10^3 must be exactly 10 for the digit strings
+ * of a convergence loop to ever agree. */
+ok('10000 / 10^3', 10000 / Math.pow(10, 3), 10);
+ok('(10^3).toString()', Math.pow(10, 3).toString(), '1000');
+
+log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+document.title = fails ? (fails + ' FAILED') : 'all passed';
+try { console.log('VERDICT ' + document.title); } catch (e) { }
+</script>
+</body>

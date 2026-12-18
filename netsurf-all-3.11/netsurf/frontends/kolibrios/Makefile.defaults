@@ -1,0 +1,56 @@
+# ----------------------------------------------------------------------------
+# Framebuffer-target-specific options
+# ----------------------------------------------------------------------------
+
+# Optimisation levels
+CFLAGS += -O2
+
+# Framebuffer default surface provider. The ColibriOS port hardcodes "kolibri"
+# in gui.c/main, so this is only a nominal default.
+NETSURF_FB_FRONTEND := kolibri
+
+# Use libharu to enable PDF export and GTK printing support.
+# Valid options: YES, NO
+NETSURF_USE_HARU_PDF := NO
+
+# Persistent on-disk cache (llcache filesystem backing store)
+NETSURF_FS_BACKING_STORE := YES
+
+# SVG rendering via libsvgtiny — required for inline <svg> (serialised to a
+# data:image/svg+xml object by svg_inline.c) and for standalone .svg images.
+NETSURF_USE_NSSVG := YES
+NETSURF_USE_ROSPRITE := NO
+
+# Library to use for font plotting. freetype (external sans.ttf) avoids the
+# convert_font host tool entirely.
+NETSURF_FB_FONTLIB := freetype
+
+# Default freetype font files. On ColibriOS the matching nsoptions default to
+# NULL (see options.h), so fb_new_face ignores these and loads res/<generic
+# name>.ttf instead -- these strings only name the face in the log. The bundle
+# in res/ is FreeSans + FreeSansBold for sans (a matched pair: DejaVu Sans Bold
+# next to FreeSans regular was a different family and effectively an extra-bold,
+# which read as blobby) and DejaVu for the serif/mono/italic faces.
+NETSURF_FB_FONT_SANS_SERIF := sans.ttf
+NETSURF_FB_FONT_SANS_SERIF_BOLD := FreeSansBold.ttf
+NETSURF_FB_FONT_SANS_SERIF_ITALIC := DejaVuSans-Oblique.ttf
+NETSURF_FB_FONT_SANS_SERIF_ITALIC_BOLD := DejaVuSans-BoldOblique.ttf
+NETSURF_FB_FONT_SERIF := DejaVuSerif.ttf
+NETSURF_FB_FONT_SERIF_BOLD := DejaVuSerif-Bold.ttf
+NETSURF_FB_FONT_MONOSPACE := DejaVuSansMono.ttf
+NETSURF_FB_FONT_MONOSPACE_BOLD := DejaVuSansMono-Bold.ttf
+NETSURF_FB_FONT_CURSIVE := Comic_Sans_MS.ttf
+NETSURF_FB_FONT_FANTASY := Impact.ttf
+
+# Default binary install path
+NETSURF_FRAMEBUFFER_BIN := $(PREFIX)/bin
+
+# Default resource install path
+NETSURF_FRAMEBUFFER_RESOURCES := $(PREFIX)/share/netsurf
+
+# Default framebuffer search path
+NETSURF_FB_RESPATH := $${HOME}/.netsurf/:$${NETSURFRES}:$(NETSURF_FRAMEBUFFER_RESOURCES):./frontends/kolibrios/res
+
+# freetype compiled in font serch path
+NETSURF_FB_FONTPATH := /usr/share/fonts/truetype/dejavu:/usr/share/fonts/truetype/msttcorefonts
+

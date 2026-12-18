@@ -30,7 +30,9 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <dom/dom.h>
 
 #include "utils/corestrings.h"
@@ -48,14 +50,20 @@
 #include "content/fetch.h"
 #include "content/hlcache.h"
 #include "css/utils.h"
+#include "css/select.h"
 #include "desktop/knockout.h"
 #include "desktop/scrollbar.h"
 #include "desktop/textarea.h"
 
+#include "javascript/js.h"
+
 #include "html/html.h"
 #include "html/private.h"
+#include "html/dom_event.h"
+#include "html/style_features.h"
 #include "html/layout.h"
 #include "html/box.h"
+#include "html/box_construct.h"
 #include "html/box_inspect.h"
 #include "html/font.h"
 #include "html/form_internal.h"
@@ -88,6 +96,71 @@ static plot_font_style_t plot_fstyle_entry = {
 	.background = 0xffffff,
 	.foreground = 0x000000,
 };
+
+
+/**
+ * Convert a string character by character, sending the characters the
+ * charset cannot hold as decimal character references -- what every browser
+ * submits for them (HTML, "encoding" a form entry list).
+ *
+ * The whole-string conversion cannot do this: GNU libiconv answers EILSEQ
+ * for a character with no mapping even under //TRANSLIT, and utf8_to_enc()
+ * reports that as NSERROR_NOMEM. about:welcome declared no charset, so its
+ * form was Windows-1252, and a Cyrillic query failed the submission with
+ * "NetSurf is running out of memory" (Enter: silently) -- while the same
+ * query typed into the address bar went out fine.
+ *
+ * \param item  NUL-terminated UTF-8 string
+ * \param len   its length in bytes
+ * \param cset  destination charset, as passed to utf8_to_enc()
+ * \return converted string (on heap, caller frees), or NULL
+ */
+static char *
+form_encode_item_ncr(const char *item, size_t len, const char *cset)
+{
+	/* Worst case: every byte a character of its own, each going out as
+	 * a reference no longer than "&#1114111;". */
+	char *ret = malloc(len * 10 + 1);
+	size_t off = 0, n = 0;
+
+	if (ret == NULL)
+		return NULL;
+
+	while (off < len) {
+		size_t next = utf8_next(item, len, off);
+		char *enc = NULL;
+
+		if (next <= off)
+			next = off + 1;	/* malformed tail: never loop */
+
+		if (utf8_to_enc(item + off, cset, next - off, &enc) ==
+				NSERROR_OK && enc != NULL) {
+			size_t el = strlen(enc);
+
+			/* Only a stateful charset writes more than
+			 * this per character; keep to the reference. */
+			if (el <= 10) {
+				memcpy(ret + n, enc, el);
+				n += el;
+				free(enc);
+				off = next;
+				continue;
+			}
+		}
+		free(enc);
+		{
+			uint32_t cp = utf8_to_ucs4(item + off, next - off);
+
+			if (cp == 0 || cp > 0x10FFFF)
+				cp = 0xFFFD;	/* keeps the 10-byte bound */
+			n += sprintf(ret + n, "&#%u;", (unsigned) cp);
+		}
+		off = next;
+	}
+	ret[n] = '\0';
+
+	return ret;
+}
 
 
 /**
@@ -140,19 +213,26 @@ form_encode_item(const char *item,
 			}
 
 			if (err == NSERROR_BAD_ENCODING) {
-				/* that also failed, use 8859-1 */
-				err = utf8_to_enc(item, "ISO-8859-1//TRANSLIT",
-						0, &ret);
+				/* that also failed, use 8859-1 (named in cset
+				 * too: the per-character pass below uses it) */
+				snprintf(cset, sizeof cset,
+						"ISO-8859-1//TRANSLIT");
+				err = utf8_to_enc(item, cset, 0, &ret);
 				if (err == NSERROR_BAD_ENCODING) {
 					/* and without transliteration */
-					err = utf8_to_enc(item, "ISO-8859-1",
-							0, &ret);
+					snprintf(cset, sizeof cset,
+							"ISO-8859-1");
+					err = utf8_to_enc(item, cset, 0, &ret);
 				}
 			}
 		}
 	}
-	if (err == NSERROR_NOMEM) {
-		return NULL;
+	if (err == NSERROR_NOMEM && ret == NULL) {
+		/* A character the charset lacks (see above), or a real
+		 * allocation failure, which the per-character pass reports
+		 * by failing the same way. */
+		return form_encode_item_ncr(item, len != 0 ? len :
+					    strlen(item), cset);
 	}
 
 	return ret;
@@ -292,6 +372,95 @@ fetch_data_list_add(dom_string *name,
 	return NSERROR_OK;
 }
 
+
+/* The html_content a form belongs to, or NULL: the route to its JS thread,
+ * which is where a form-associated custom element's submission value lives. */
+static html_content *form_html_content(struct form *form)
+{
+	dom_document *owner = NULL;
+	html_content *htmlc = NULL;
+
+	if (form == NULL || form->node == NULL) {
+		return NULL;
+	}
+	if (dom_node_get_owner_document((dom_node *) form->node,
+					&owner) != DOM_NO_ERR ||
+	    owner == NULL) {
+		return NULL;
+	}
+	if (dom_node_get_user_data((dom_node *) owner,
+			corestring_dom___ns_key_html_content_data,
+			&htmlc) != DOM_NO_ERR) {
+		htmlc = NULL;
+	}
+	dom_node_unref((dom_node *) owner);
+
+	return htmlc;
+}
+
+/**
+ * append the form-associated custom elements' entries to the submission.
+ *
+ * Their values were set through ElementInternals.setFormValue() and are held
+ * by the JS registry: libdom's `form.elements` is the listed elements only,
+ * so the walk above cannot see them however associated they are. They land
+ * after the built-in controls rather than in tree order -- see
+ * ceFormValuesFor() in generics.js.
+ *
+ * \param form The form being submitted.
+ * \param form_charset The form character set
+ * \param doc_charset The document character set for fallback
+ * \param fetch_data_next_ptr The multipart data list being constructed.
+ * \return NSERROR_OK on success or appropriate error code.
+ */
+static nserror
+form_dom_to_data_custom(struct form *form,
+			const char *form_charset,
+			const char *doc_charset,
+			struct fetch_multipart_data ***fetch_data_next_ptr)
+{
+	html_content *htmlc = form_html_content(form);
+	char **values = NULL;
+	size_t pairs, i;
+	nserror res = NSERROR_OK;
+
+	if (htmlc == NULL || htmlc->jsthread == NULL) {
+		return NSERROR_OK;
+	}
+
+	pairs = js_form_custom_values(htmlc->jsthread,
+				      (dom_node *) form->node, &values);
+	if (pairs == 0) {
+		return NSERROR_OK;
+	}
+
+	for (i = 0; i < pairs; i++) {
+		dom_string *name = NULL, *value = NULL;
+
+		if (res == NSERROR_OK &&
+		    dom_string_create((const uint8_t *) values[i * 2],
+				      strlen(values[i * 2]),
+				      &name) == DOM_NO_ERR &&
+		    dom_string_create((const uint8_t *) values[i * 2 + 1],
+				      strlen(values[i * 2 + 1]),
+				      &value) == DOM_NO_ERR) {
+			res = fetch_data_list_add(name, value, NULL,
+						  form_charset, doc_charset,
+						  fetch_data_next_ptr);
+		}
+		if (name != NULL) {
+			dom_string_unref(name);
+		}
+		if (value != NULL) {
+			dom_string_unref(value);
+		}
+		free(values[i * 2]);
+		free(values[i * 2 + 1]);
+	}
+	free(values);
+
+	return res;
+}
 
 /**
  * process form HTMLTextAreaElement into multipart data.
@@ -1155,7 +1324,7 @@ form_dom_to_data(struct form *form,
 		} else {
 			/* Form element is not handled */
 			NSLOG(netsurf, INFO,
-			      "Unhandled element type: %*s",
+			      "Unhandled element type: %.*s",
 			      (int)dom_string_byte_length(nodename),
 			      dom_string_data(nodename));
 			res = NSERROR_DOM;
@@ -1169,6 +1338,12 @@ form_dom_to_data(struct form *form,
 		if (res != NSERROR_OK) {
 			goto form_dom_to_data_error;
 		}
+	}
+
+	res = form_dom_to_data_custom(form, charset, form->document_charset,
+				      &fetch_data_next);
+	if (res != NSERROR_OK) {
+		goto form_dom_to_data_error;
 	}
 
 	*fetch_data_out = fetch_data;
@@ -1301,66 +1476,54 @@ form_select_menu_scroll_callback(void *client_data,
 }
 
 
+/* Exported interface documented in html/form_internal.h */
+void form_gadget_fire_input(struct form_control *control)
+{
+	if (control == NULL || control->node == NULL || control->html == NULL) {
+		return;
+	}
+
+	fire_generic_dom_event(corestring_dom_input,
+			(dom_node *)control->node, true, false);
+}
+
+
+/* Exported interface documented in html/form_internal.h */
+void form_gadget_fire_change(struct form_control *control)
+{
+	if (control == NULL || control->node == NULL || control->html == NULL) {
+		return;
+	}
+
+	fire_generic_dom_event(corestring_dom_change,
+			(dom_node *)control->node, true, false);
+}
+
+
 /**
- * Process a selection from a form select menu.
+ * Redraw a select gadget's box with the text of its current selection.
  *
- * \param  html The html content handle for the form
- * \param  control  form control with menu
- * \param  item	    index of item selected from the menu
+ * \param  html     The html content handle for the form
+ * \param  control  select form control whose selection just changed
  * \return NSERROR_OK or appropriate error code.
  */
 static nserror
-form__select_process_selection(html_content *html,
-			       struct form_control *control,
-			       int item)
+form__select_refresh_text(html_content *html, struct form_control *control)
 {
 	struct box *inline_box;
-	struct form_option *o;
-	int count;
 	nserror ret = NSERROR_OK;
 
-	assert(control != NULL);
-	assert(html != NULL);
-
-	/**
-	 * \todo Even though the form code is effectively part of the html
-	 *        content handler, poking around inside contents is not good
-	 */
+	/* A list box has no summary line to rewrite -- its children ARE the
+	 * options, one line each, and the selection shows as a highlight
+	 * behind them (html_redraw_select_listbox()). Rewriting children[0]
+	 * here would overwrite the first option's text with the selected
+	 * one's. */
+	if (form_control_is_listbox(control)) {
+		html__redraw_a_box(html, control->box);
+		return NSERROR_OK;
+	}
 
 	inline_box = control->box->children->children;
-
-	for (count = 0, o = control->data.select.items;
-			o != NULL;
-			count++, o = o->next) {
-		if (!control->data.select.multiple && o->selected) {
-			o->selected = false;
-			dom_html_option_element_set_selected(o->node, false);
-		}
-
-		if (count == item) {
-			if (control->data.select.multiple) {
-				if (o->selected) {
-					o->selected = false;
-					dom_html_option_element_set_selected(
-							o->node, false);
-					control->data.select.num_selected--;
-				} else {
-					o->selected = true;
-					dom_html_option_element_set_selected(
-							o->node, true);
-					control->data.select.num_selected++;
-				}
-			} else {
-				dom_html_option_element_set_selected(
-						o->node, true);
-				o->selected = true;
-			}
-		}
-
-		if (o->selected) {
-			control->data.select.current = o;
-		}
-	}
 
 	talloc_free(inline_box->text);
 	inline_box->text = 0;
@@ -1387,6 +1550,126 @@ form__select_process_selection(html_content *html,
 	html__redraw_a_box(html, control->box);
 
 	return ret;
+}
+
+
+/**
+ * Process a selection from a form select menu.
+ *
+ * \param  html The html content handle for the form
+ * \param  control  form control with menu
+ * \param  item	    index of item selected from the menu, or -1 to select
+ *                  nothing at all (a script assigning a .value no option
+ *                  carries)
+ * \param  user_originated  whether this is the user picking an item, in
+ *                  which case input/change events are due; a script
+ *                  assigning to .selectedIndex must not fire them.
+ * \return NSERROR_OK or appropriate error code.
+ */
+static nserror
+form__select_process_selection(html_content *html,
+			       struct form_control *control,
+			       int item,
+			       bool user_originated)
+{
+	struct form_option *o;
+	int count;
+	bool changed = false;
+	nserror ret = NSERROR_OK;
+
+	assert(control != NULL);
+	assert(html != NULL);
+
+	/**
+	 * \todo Even though the form code is effectively part of the html
+	 *        content handler, poking around inside contents is not good
+	 */
+
+	/* Recounted below: the single-choice path clears whatever was
+	 * selected as it goes, so a stale count would survive a selection
+	 * that lands on no option at all. */
+	if (!control->data.select.multiple) {
+		control->data.select.num_selected = 0;
+		control->data.select.current = NULL;
+	}
+
+	for (count = 0, o = control->data.select.items;
+			o != NULL;
+			count++, o = o->next) {
+		bool was_selected = o->selected;
+
+		if (!control->data.select.multiple && o->selected) {
+			o->selected = false;
+			dom_html_option_element_set_selected(o->node, false);
+		}
+
+		if (count == item) {
+			if (control->data.select.multiple) {
+				if (o->selected) {
+					o->selected = false;
+					dom_html_option_element_set_selected(
+							o->node, false);
+					control->data.select.num_selected--;
+				} else {
+					o->selected = true;
+					dom_html_option_element_set_selected(
+							o->node, true);
+					control->data.select.num_selected++;
+				}
+				changed = true;
+			} else {
+				dom_html_option_element_set_selected(
+						o->node, true);
+				o->selected = true;
+				control->data.select.num_selected = 1;
+				if (!was_selected) {
+					changed = true;
+				}
+			}
+		}
+
+		if (o->selected) {
+			control->data.select.current = o;
+		}
+	}
+
+	ret = form__select_refresh_text(html, control);
+
+	if (changed && user_originated) {
+		form_gadget_fire_input(control);
+		form_gadget_fire_change(control);
+	}
+
+	return ret;
+}
+
+
+/* exported interface documented in html/form_internal.h */
+nserror form_select_listbox_click(struct form_control *control, int y)
+{
+	struct box *line;
+	int item = 0;
+
+	assert(control != NULL);
+	assert(form_control_is_listbox(control));
+
+	if (control->box == NULL || control->html == NULL) {
+		return NSERROR_OK;
+	}
+
+	/* One child box per option, in order, so the line the click landed in
+	 * IS the option -- no line-height arithmetic, and it stays right when
+	 * an option wraps or a page styles the rows to different heights.
+	 * `y` is already relative to the box's scrolled content origin. */
+	for (line = control->box->children; line != NULL; line = line->next) {
+		if (y >= line->y && y < line->y + line->height) {
+			return form__select_process_selection(control->html,
+					control, item, true);
+		}
+		item++;
+	}
+
+	return NSERROR_OK;
 }
 
 
@@ -1422,7 +1705,7 @@ static void form_select_menu_clicked(struct form_control *control, int x, int y)
 	}
 
 	if (option != NULL) {
-		form__select_process_selection(html, control, i);
+		form__select_process_selection(html, control, i, true);
 	}
 
 	menu->callback(menu->client_data, 0, 0, menu->width, menu->height);
@@ -1497,6 +1780,27 @@ void form_free_control(struct form_control *control)
 		}
 	}
 
+	/* A control whose element is in no <form> is held by
+	 * html_content::formless_controls instead, and the loop below would
+	 * never touch that list -- so freeing one used to leave a dangling
+	 * pointer there, and the next html_forms_get_control_for_node() walked
+	 * it into freed memory. vimeo.com died that way on every load
+	 * (2026-08-27): a formless <select> with no <option> children is
+	 * dropped by box_select()'s "no options: ignore entire select" path,
+	 * which frees the gadget the same function had just published. */
+	if (control->form == NULL && control->html != NULL) {
+		struct form_control **link = &control->html->formless_controls;
+
+		while (*link != NULL && *link != control)
+			link = &(*link)->next;
+
+		if (*link == control) {
+			*link = control->next;
+			if (control->next != NULL)
+				control->next->prev = control->prev;
+		}
+	}
+
 	/* unlink the control from the form */
 	if (control->form != NULL) {
 		for (c = control->form->controls; c != NULL; c = c->next) {
@@ -1526,8 +1830,44 @@ void form_free_control(struct form_control *control)
 
 
 /* exported interface documented in html/form_internal.h */
+void form_select_clear_options(struct form_control *control)
+{
+	struct form_option *option, *next;
+
+	assert(control);
+	assert(control->type == GADGET_SELECT);
+
+	for (option = control->data.select.items; option != NULL;
+	     option = next) {
+		next = option->next;
+		free(option->text);
+		free(option->value);
+		free(option);
+	}
+
+	control->data.select.items = NULL;
+	control->data.select.last_item = NULL;
+	control->data.select.current = NULL;
+	control->data.select.num_items = 0;
+	control->data.select.num_selected = 0;
+
+	/* The menu caches its height from the item count at the moment it was
+	 * first opened, so it cannot outlive the list it describes. Dropping
+	 * it here just makes the next open build a fresh one. */
+	if (control->data.select.menu != NULL) {
+		html_content *html = control->html;
+
+		if (html != NULL && html->visible_select_menu == control) {
+			html->visible_select_menu = NULL;
+		}
+		form_free_select_menu(control);
+	}
+}
+
+
+/* exported interface documented in html/form_internal.h */
 bool form_add_option(struct form_control *control, char *value, char *text,
-		     bool selected, void *node)
+		     bool selected, bool initial, void *node)
 {
 	struct form_option *option;
 
@@ -1548,10 +1888,15 @@ bool form_add_option(struct form_control *control, char *value, char *text,
 		control->data.select.last_item->next = option;
 	control->data.select.last_item = option;
 
+	/* What a reset goes back to is the markup, not what is selected now:
+	 * a script that moved the selection while the page was still parsing
+	 * must not redefine the default. */
+	option->initial_selected = initial;
+
 	/* set selected */
 	if (selected && (control->data.select.num_selected == 0 ||
 			control->data.select.multiple)) {
-		option->selected = option->initial_selected = true;
+		option->selected = true;
 		control->data.select.num_selected++;
 		control->data.select.current = option;
 	}
@@ -1835,7 +2180,68 @@ nserror form_select_process_selection(struct form_control *control, int item)
 {
 	assert(control != NULL);
 
-	return form__select_process_selection(control->html, control, item);
+	/* Only the front ends call this, and only to report the user having
+	 * picked an item from a native select menu.
+	 */
+	return form__select_process_selection(control->html, control, item,
+					      true);
+}
+
+
+/* exported interface documented in html/form_internal.h */
+nserror form_select_set_index(struct form_control *control, int item)
+{
+	assert(control != NULL);
+
+	return form__select_process_selection(control->html, control, item,
+					      false);
+}
+
+
+/* exported interface documented in html/form_internal.h */
+nserror form_select_sync_from_dom(struct form_control *control)
+{
+	struct form_option *o;
+
+	assert(control != NULL);
+
+	if (control->type != GADGET_SELECT || control->html == NULL) {
+		return NSERROR_OK;
+	}
+
+	control->data.select.num_selected = 0;
+	control->data.select.current = NULL;
+
+	for (o = control->data.select.items; o != NULL; o = o->next) {
+		bool selected = false;
+
+		if (dom_html_option_element_get_selected(o->node,
+							 &selected) !=
+		    DOM_NO_ERR) {
+			selected = o->selected;
+		}
+
+		/* A single-choice select takes the first one it finds and
+		 * drops the rest, however many the DOM says are selected. */
+		if (selected && control->data.select.num_selected > 0 &&
+		    control->data.select.multiple == false) {
+			selected = false;
+			dom_html_option_element_set_selected(o->node, false);
+		}
+
+		o->selected = selected;
+
+		if (selected) {
+			control->data.select.current = o;
+			control->data.select.num_selected++;
+		}
+	}
+
+	if (control->box == NULL) {
+		return NSERROR_OK;
+	}
+
+	return form__select_refresh_text(control->html, control);
 }
 
 
@@ -1996,17 +2402,34 @@ void form_radio_set(struct form_control *radio)
 	struct form_control *control;
 
 	assert(radio);
-	if (!radio->form)
-		return;
 
 	if (radio->selected)
 		return;
 
-	for (control = radio->form->controls; control;
-			control = control->next) {
+	/* The group to clear is the owning form's control list -- or, for a
+	 * radio with no form owner, the document's formless controls, which
+	 * chain through the same `next`. There used to be an early return on
+	 * a NULL form here, which made every radio outside a <form> inert:
+	 * clicking one neither checked it nor unchecked its group. A radio
+	 * needs no form at all, and the markup-only tab and accordion
+	 * patterns (`input:checked ~ .panel`) put them straight in the page.
+	 */
+	if (radio->form != NULL) {
+		control = radio->form->controls;
+	} else if (radio->html != NULL) {
+		control = radio->html->formless_controls;
+	} else {
+		control = NULL;
+	}
+
+	for (; control != NULL; control = control->next) {
 		if (control->type != GADGET_RADIO)
 			continue;
 		if (control == radio)
+			continue;
+		/* The formless list is not name-filtered on the way in, so
+		 * unlike a form's controls it can hold a nameless radio. */
+		if (control->name == NULL || radio->name == NULL)
 			continue;
 		if (strcmp(control->name, radio->name) != 0)
 			continue;
@@ -2014,13 +2437,197 @@ void form_radio_set(struct form_control *radio)
 		if (control->selected) {
 			control->selected = false;
 			dom_html_input_element_set_checked(control->node, false);
-			html__redraw_a_box(radio->html, control->box);
+			if (control->box != NULL)
+				html__redraw_a_box(radio->html, control->box);
 		}
 	}
 
 	radio->selected = true;
 	dom_html_input_element_set_checked(radio->node, true);
-	html__redraw_a_box(radio->html, radio->box);
+	if (radio->box != NULL)
+		html__redraw_a_box(radio->html, radio->box);
+
+	/* The early return above means we only get here when the checked
+	 * state actually changed, which is exactly when input/change are
+	 * due at the newly checked control (and only at that one).
+	 */
+	form_gadget_fire_input(radio);
+	form_gadget_fire_change(radio);
+}
+
+
+/* exported interface documented in html/form_internal.h */
+void form_reset(struct form *form)
+{
+	struct form_control *control;
+	html_content *htmlc;
+
+	assert(form != NULL);
+
+	/* The form-associated custom elements first: their state is theirs,
+	 * not a form_control's, and formResetCallback() may put values back
+	 * into the controls below. */
+	htmlc = form_html_content(form);
+	if (htmlc != NULL && htmlc->jsthread != NULL) {
+		js_form_custom_reset(htmlc->jsthread, (dom_node *) form->node);
+	}
+
+	/* Then the DOM, for every element the form lists rather than only the
+	 * ones with a box.  form->controls is built by the box builder, so a
+	 * form reset by a script running during the page's own parse walks an
+	 * empty list -- there is a struct form, made on demand for submit(),
+	 * but nothing is in it yet -- and `.value` / `.selectedIndex`, which
+	 * read the DOM, kept the edit the reset was meant to discard.  The
+	 * loop below undirties again as it puts the widgets back.
+	 */
+	nsk_form_reset_dom((dom_node *) form->node);
+
+	for (control = form->controls; control != NULL;
+	     control = control->next) {
+		switch (control->type) {
+		case GADGET_HIDDEN:
+		case GADGET_TEXTBOX:
+		case GADGET_TEXTAREA:
+		case GADGET_PASSWORD:
+		case GADGET_FILE:
+		{
+			char *initial;
+
+			if (control->initial_value == NULL) {
+				break;
+			}
+			initial = strdup(control->initial_value);
+			if (initial == NULL) {
+				break;
+			}
+			free(control->value);
+			control->value = initial;
+
+			/* The widget holds the text the user sees, and is
+			 * what a later submit reads back through
+			 * TEXTAREA_MSG_TEXT_MODIFIED, so it has to be put
+			 * back too -- not just the gadget and the DOM.
+			 */
+			if (control->type != GADGET_HIDDEN &&
+			    control->data.text.ta != NULL) {
+				textarea_set_text(control->data.text.ta,
+						  control->value);
+			}
+
+			/* Undirty the DOM side first.  A script assigning to
+			 * .value never told the gadget, so sync_with_dom
+			 * would find the DOM newer than anything it knows
+			 * about and pull the discarded edit straight back in.
+			 */
+			if (control->type == GADGET_TEXTAREA) {
+				dom_html_text_area_element_reset_value(
+					control->node);
+			} else {
+				dom_html_input_element_reset_value(
+					control->node);
+			}
+
+			form_gadget_sync_with_dom(control);
+
+			/* A reset discards the edit, so no change event is
+			 * owed at the next blur.
+			 */
+			control->change_pending = false;
+			break;
+		}
+
+		case GADGET_CHECKBOX:
+		case GADGET_RADIO:
+		{
+			bool initial = false;
+
+			if (dom_html_input_element_get_default_checked(
+				    (dom_html_input_element *)(control->node),
+				    &initial) != DOM_NO_ERR) {
+				break;
+			}
+
+			/* Undirty it, so the checkedness follows the checked
+			 * attribute again rather than the click that is being
+			 * discarded. */
+			dom_html_input_element_reset_checked(
+				(dom_html_input_element *)(control->node));
+
+			if (control->selected == initial) {
+				break;
+			}
+			control->selected = initial;
+			dom_html_input_element_set_checked(
+				(dom_html_input_element *)(control->node),
+				initial);
+			if (control->html != NULL && control->box != NULL) {
+				html__redraw_a_box(control->html,
+						   control->box);
+			}
+			break;
+		}
+
+		case GADGET_SELECT:
+		{
+			struct form_option *o;
+
+			control->data.select.num_selected = 0;
+			control->data.select.current = NULL;
+
+			for (o = control->data.select.items; o != NULL;
+			     o = o->next) {
+				o->selected = o->initial_selected;
+
+				/* Two options marked selected in the markup
+				 * of a single-choice select is legal HTML;
+				 * the last one wins, and only one of them may
+				 * come out of the reset selected. */
+				if (o->selected &&
+				    control->data.select.multiple == false &&
+				    control->data.select.num_selected > 0) {
+					o->selected = false;
+				}
+
+				/* Undirty rather than assign, so the option
+				 * follows its selected= attribute again --
+				 * that is what "back to the markup" means. */
+				dom_html_option_element_reset_selected(o->node);
+				if (o->selected != o->initial_selected) {
+					dom_html_option_element_set_selected(
+						o->node, o->selected);
+				}
+
+				if (o->selected) {
+					control->data.select.current = o;
+					control->data.select.num_selected++;
+				}
+			}
+
+			/* A single-choice select always shows something: with
+			 * nothing marked in the markup that is its first
+			 * option, exactly as at box construction. */
+			if (control->data.select.multiple == false &&
+			    control->data.select.num_selected == 0 &&
+			    control->data.select.items != NULL) {
+				o = control->data.select.items;
+				o->selected = true;
+				dom_html_option_element_set_selected(o->node,
+								     true);
+				control->data.select.current = o;
+				control->data.select.num_selected = 1;
+			}
+
+			if (control->html != NULL && control->box != NULL) {
+				form__select_refresh_text(control->html,
+							  control);
+			}
+			break;
+		}
+
+		default:
+			break;
+		}
+	}
 }
 
 
@@ -2038,6 +2645,25 @@ form_submit(nsurl *page_url,
 	nsurl *query_url;
 
 	assert(form != NULL);
+
+	{
+		/* See nsk_log_navsrc() in Location.bnd: the fetch log alone
+		 * cannot say whether a request came from a form or from a
+		 * script navigating to the same address. */
+		extern void nsk_log(const char *);
+		char b[512];
+
+		snprintf(b, sizeof(b), "NAVSRC form.submit %s\n",
+			 form->action != NULL ? form->action : "(null)");
+		nsk_log(b);
+	}
+
+	/* The form is locked for submission while its submit event is being
+	 * dispatched, so a handler calling form.submit() is a no-op rather
+	 * than a second navigation for the same activation. */
+	if (form->submitting) {
+		return NSERROR_OK;
+	}
 
 	/* obtain list of controls from DOM */
 	res = form_dom_to_data(form, submit_button, &success);
@@ -2106,9 +2732,302 @@ form_submit(nsurl *page_url,
 }
 
 
+/* private interface described in html/form_internal.h */
+nserror
+form_submit_activated(nsurl *page_url,
+		      struct browser_window *target,
+		      struct form *form,
+		      struct form_control *submit_button)
+{
+	bool proceed = true;
+
+	assert(form != NULL);
+
+	if (form->submitting) {
+		return NSERROR_OK;
+	}
+
+	/* Fire the submit event before doing anything else. Scripted search
+	 * boxes -- Google's among them -- listen for it, do their own
+	 * navigation and cancel ours. Submitting regardless meant one click
+	 * produced two identical requests back to back, which is precisely
+	 * the pattern rate limiters treat as a bot. */
+	if (form->node != NULL) {
+		form->submitting = true;
+		proceed = fire_generic_dom_event(corestring_dom_submit,
+						 (dom_node *)form->node,
+						 true, true);
+		form->submitting = false;
+	}
+
+	if (proceed == false) {
+		return NSERROR_OK;
+	}
+
+	return form_submit(page_url, target, form, submit_button);
+}
+
+
+/* The value stored under __ns_key_user_edited: only its address matters, the
+ * key is a flag rather than a payload. */
+static const char form_user_edited;
+
+/* Likewise for __ns_key_indeterminate. */
+static const char form_indeterminate;
+
+
+/**
+ * Is this node the first `<legend>` child of \a fieldset?
+ *
+ * The controls inside it are the fieldset's own label and stay usable, which
+ * is what lets a `<fieldset disabled>` carry an enable checkbox in its legend.
+ */
+static bool form_is_first_legend(dom_node *fieldset, dom_node *node)
+{
+	dom_node *child = NULL;
+	bool ret = false;
+
+	if (dom_node_get_first_child(fieldset, &child) != DOM_NO_ERR) {
+		return false;
+	}
+
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type = DOM_ELEMENT_NODE;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE) {
+			dom_string *name = NULL;
+
+			if (dom_node_get_node_name(child, &name) == DOM_NO_ERR &&
+					name != NULL) {
+				bool is_legend = dom_string_caseless_lwc_isequal(
+						name, corestring_lwc_legend);
+
+				dom_string_unref(name);
+
+				/* The FIRST legend only: a second one is an
+				 * ordinary descendant. */
+				if (is_legend) {
+					ret = (child == node);
+					dom_node_unref(child);
+					return ret;
+				}
+			}
+		}
+
+		(void) dom_node_get_next_sibling(child, &next);
+		dom_node_unref(child);
+		child = next;
+	}
+
+	return false;
+}
+
+
+/* exported interface documented in html/form_internal.h */
+bool form_node_is_disabled(struct dom_node *node)
+{
+	dom_node *n;
+	bool disabled = false;
+
+	if (node == NULL) {
+		return false;
+	}
+
+	/* The element's own attribute settles it. */
+	if (dom_element_has_attribute(node, corestring_dom_disabled,
+			&disabled) == DOM_NO_ERR && disabled) {
+		return true;
+	}
+
+	/* Otherwise it is disabled if it descends from a disabled
+	 * `<fieldset>`, other than through that fieldset's first `<legend>`.
+	 * This is the spec's "actually disabled" state, and the only reason
+	 * `<fieldset disabled>` does anything at all. */
+	n = node;
+	dom_node_ref(n);
+
+	while (n != NULL) {
+		dom_node *parent = NULL;
+		dom_string *name = NULL;
+
+		if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR ||
+				parent == NULL) {
+			dom_node_unref(n);
+			break;
+		}
+
+		if (dom_node_get_node_name(parent, &name) == DOM_NO_ERR &&
+				name != NULL) {
+			bool is_fieldset = dom_string_caseless_lwc_isequal(
+					name, corestring_lwc_fieldset);
+			bool has = false;
+
+			dom_string_unref(name);
+
+			if (is_fieldset &&
+			    dom_element_has_attribute(parent,
+					corestring_dom_disabled,
+					&has) == DOM_NO_ERR && has &&
+			    form_is_first_legend(parent, n) == false) {
+				dom_node_unref(n);
+				dom_node_unref(parent);
+				return true;
+			}
+		}
+
+		dom_node_unref(n);
+		n = parent;
+	}
+
+	return false;
+}
+
+
+/* exported interface documented in html/form_internal.h */
+bool form_node_get_indeterminate(struct dom_node *node)
+{
+	void *flag = NULL;
+
+	if (node == NULL) {
+		return false;
+	}
+
+	if (dom_node_get_user_data(node, corestring_dom___ns_key_indeterminate,
+				   &flag) != DOM_NO_ERR) {
+		return false;
+	}
+
+	return flag != NULL;
+}
+
+
+/* exported interface documented in html/form_internal.h */
+void form_node_set_indeterminate(struct dom_node *node, bool value)
+{
+	struct box *box;
+	void *old = NULL;
+
+	if (node == NULL) {
+		return;
+	}
+
+	/* The node is the durable copy: `indeterminate` is state rather than
+	 * an attribute, so the element itself has nowhere to keep it, and a
+	 * re-box would otherwise drop it on the floor. */
+	(void) dom_node_set_user_data(node,
+			corestring_dom___ns_key_indeterminate,
+			value ? (void *) &form_indeterminate : NULL,
+			NULL, &old);
+
+	/* And the gadget is the copy redraw reads, so it has to follow now --
+	 * there is no re-box between a script setting this and the next paint
+	 * unless something else asks for one. */
+	box = box_for_node(node);
+	if (box != NULL && box->gadget != NULL &&
+			box->gadget->type == GADGET_CHECKBOX &&
+			box->gadget->indeterminate != value) {
+		box->gadget->indeterminate = value;
+
+		if (box->gadget->html != NULL) {
+			html__redraw_a_box(box->gadget->html, box);
+
+			/* `:indeterminate` reads this and no mutation event
+			 * announces it, the same hole `:checked` has -- and
+			 * the same gate, since the widget paints its own
+			 * third state either way. */
+			if (html_style_features_checked(box->gadget->html)) {
+				html_kos_state_change_noted(
+						box->gadget->html, node,
+						false);
+			}
+		}
+	}
+}
+
+/**
+ * Re-select the styles a keystroke can have changed.
+ *
+ * `:valid`, `:placeholder-shown` and their neighbours read the live value, so
+ * an edit changes what they match with no DOM mutation to announce it -- the
+ * same hole `:checked` has, and the same fix. The scope is the enclosing form
+ * rather than the control, because a `<form>` or `<fieldset>` takes the state
+ * of the controls inside it and would otherwise keep the answer it had.
+ *
+ * Gated on the sheets actually using one of those pseudo-classes: without the
+ * gate this would be a style pass per character typed.
+ */
+static void form_value_state_invalidate(struct form_control *control)
+{
+	dom_node *scope = (dom_node *) control->node;
+	dom_node *form = NULL;
+	unsigned int state;
+
+	if (control->html == NULL ||
+			html_style_features_value_state(control->html) == false)
+		return;
+
+	/* Typing a character changes the value, but it only rarely changes
+	 * what any of these pseudo-classes match: "abcdefgh" flips
+	 * :placeholder-shown on the first character and then nothing for the
+	 * other seven.  Re-selecting the whole enclosing form regardless cost
+	 * ~100 ms per keystroke on facebook.com's login box -- the typed
+	 * character appeared visibly after the key.  Take the states, and only
+	 * pay for the restyle when one of them actually moved. */
+	state = nscss_value_state_signature((dom_node *) control->node);
+	if (control->value_state_valid && control->value_state == state)
+		return;
+	control->value_state = state;
+	control->value_state_valid = true;
+
+	if (control->form != NULL && control->form->node != NULL)
+		form = (dom_node *) control->form->node;
+
+	html_style_cache_invalidate_scope(control->html,
+			form != NULL ? form : scope);
+	html_kos_schedule_style_reconvert_noted(control->html,
+			form != NULL ? form : scope, NULL);
+}
+
 /* exported interface documented in html/form_internal.h */
 void form_gadget_update_value(struct form_control *control, char *value)
 {
+
+	/* The textarea widget reports its text as "modified" whenever it is
+	 * (re)filled, which includes every re-layout and re-box, not just the
+	 * user typing.  Comparing against the value we already hold is what
+	 * separates a real edit from that noise -- without it every reflow
+	 * fires an input event at every text field on the page.
+	 */
+	bool value_changed = (control->value == NULL) || (value == NULL) ||
+			     (strcmp(control->value, value) != 0);
+	bool echo;
+
+	/* A widget being seeded from the DOM -- the fill when its box is
+	 * built, or the re-seed on a re-box after a script wrote .value
+	 * while the element had no box to sync through -- reports the same
+	 * TEXT_MODIFIED as typing does, and the value it carries is new to
+	 * us by construction. That is not a user edit and must not fire
+	 * `input`: Monaco mirrors the current line into its hidden textarea
+	 * on every cursor move, took each such `input` for the user typing
+	 * that line, and "typed" it into the document -- 291 edits and a
+	 * dirty file from opening it (tests/vscode, 2026-09-05). */
+	if (control->seeding) {
+		value_changed = false;
+	}
+
+	/* So is the echo of form_gadget_sync_with_dom() filling the widget
+	 * FROM the DOM -- and that one must not be written back either.
+	 * set_value() dirties the element with whatever the DOM held at that
+	 * instant: form.reset() swaps a textarea's text node, the sync between
+	 * the removal and the append saw no text, and the echo pinned .value
+	 * to "" over the markup that was just put back (tests/jscheck). */
+	echo = control->syncing;
+	if (echo) {
+		value_changed = false;
+	}
+
 	switch (control->type) {
 	case GADGET_HIDDEN:
 	case GADGET_TEXTBOX:
@@ -2119,7 +3038,7 @@ void form_gadget_update_value(struct form_control *control, char *value)
 			free(control->value);
 		}
 		control->value = value;
-		if (control->node != NULL) {
+		if (control->node != NULL && !echo) {
 			dom_exception err;
 			dom_string *str;
 			err = dom_string_create((uint8_t *)value,
@@ -2144,6 +3063,58 @@ void form_gadget_update_value(struct form_control *control, char *value)
 
 	/* Finally, sync this with the DOM */
 	form_gadget_sync_with_dom(control);
+
+	/* The user typed into (or dropped a file on) the control, so an
+	 * "input" event is due now and a "change" event once it loses focus.
+	 * Only the user-driven paths reach here -- a script assigning to
+	 * .value goes through the DOM and must not fire either event.
+	 */
+	if (!value_changed) {
+		return;
+	}
+
+	switch (control->type) {
+	case GADGET_TEXTBOX:
+	case GADGET_TEXTAREA:
+	case GADGET_PASSWORD:
+	case GADGET_FILE:
+		control->change_pending = true;
+
+		/* The value is now dirty in the spec's sense: edited by the
+		 * user rather than written by the markup or by a script. That
+		 * is what `minlength` and `maxlength` are gated on, and this
+		 * is the only path that can tell the difference, so the answer
+		 * is left on the node for the CSS and script sides to read.
+		 */
+		if (control->node != NULL) {
+			void *old = NULL;
+
+			(void) dom_node_set_user_data(
+					(dom_node *) control->node,
+					corestring_dom___ns_key_user_edited,
+					(void *) &form_user_edited,
+					NULL, &old);
+
+			form_value_state_invalidate(control);
+		}
+
+		form_gadget_fire_input(control);
+		break;
+	default:
+		break;
+	}
+}
+
+
+/* exported interface documented in html/form_internal.h */
+void form_gadget_blur(struct form_control *control)
+{
+	if (control == NULL || !control->change_pending) {
+		return;
+	}
+
+	control->change_pending = false;
+	form_gadget_fire_change(control);
 }
 
 
@@ -2154,6 +3125,15 @@ form_gadget_sync_with_dom(struct form_control *control)
 	dom_exception exc;
 	dom_string *value = NULL;
 	bool changed_dom = false;
+
+	/* A slider keeps its value in the DOM and paints from it, so a
+	 * scripted `.value` only needs the repaint. */
+	if (control->type == GADGET_RANGE) {
+		if (control->box != NULL && control->html != NULL) {
+			html__redraw_a_box(control->html, control->box);
+		}
+		return;
+	}
 
 	if (control->syncing ||
 	    (control->type != GADGET_TEXTBOX &&
@@ -2220,9 +3200,11 @@ form_gadget_sync_with_dom(struct form_control *control)
 		/* The DOM has changed */
 		if (!changed_dom) {
 			/* And it wasn't us */
-			char *value_s = strndup(
-				dom_string_data(value),
-				dom_string_byte_length(value));
+			/* An emptied textarea reads back as NULL (a reset
+			 * removing its text node fires this mid-way). */
+			char *value_s = (value == NULL) ? strdup("") :
+				strndup(dom_string_data(value),
+					dom_string_byte_length(value));
 			char *dup = NULL;
 			if (value_s == NULL) {
 				goto out;
@@ -2323,6 +3305,13 @@ void form_free(struct form *form)
 	free(form->accept_charsets);
 	free(form->document_charset);
 
+	/* A form built on demand for a script-created element keeps that
+	 * element alive; one that came from the parser does not own its
+	 * node at all. */
+	if (form->script_owned && form->node != NULL) {
+		dom_node_unref((dom_node *) form->node);
+	}
+
 	free(form);
 }
 
@@ -2338,6 +3327,171 @@ struct form_control *form_new_control(void *node, form_control_type type)
 
 	control->node = node;
 	control->type = type;
+	/* Nothing used to fill this in -- submission asks the DOM directly --
+	 * so every gadget claimed to be enabled, which is why a disabled
+	 * checkbox drew and behaved exactly like a live one. Only the value at
+	 * construction, though: see form_control_disabled(). */
+	control->disabled = form_node_is_disabled((dom_node *) node);
 
 	return control;
+}
+
+
+/* exported interface documented in html/form_internal.h */
+bool form_control_disabled(struct form_control *control)
+{
+	if (control == NULL) {
+		return false;
+	}
+
+	/* Re-read rather than trust the cached flag. `disabled` is a property
+	 * script toggles constantly -- every framework button that guards a
+	 * pending action does -- and the flag was only ever written when the
+	 * box was constructed, so a control born disabled stayed disabled to
+	 * everything that asks here even after the attribute was gone.
+	 *
+	 * compressor.io's per-file Download button is exactly that: rendered
+	 * `disabled` while the upload is in flight, enabled when the result
+	 * arrives. The CSS side follows the DOM (`:disabled` stopped matching,
+	 * so it painted as a live button), but this flag did not, so the
+	 * pointer stayed an arrow over it and the native click was dropped --
+	 * only the page's own JS handler still ran, which is why it looked
+	 * dead but still fetched.
+	 *
+	 * The cache is refreshed on the way past, so anything still reading
+	 * the field directly at least gets a value this fresh. */
+	control->disabled = form_node_is_disabled(control->node);
+
+	return control->disabled;
+}
+
+
+/* A whole dom_string as a finite number, or `dflt`. Takes the string. */
+static double form_range_num(dom_string *s, double dflt)
+{
+	char buf[48];
+	char *end;
+	double v;
+	size_t len;
+
+	if (s == NULL) {
+		return dflt;
+	}
+	len = dom_string_byte_length(s);
+	if (len == 0 || len >= sizeof(buf)) {
+		dom_string_unref(s);
+		return dflt;
+	}
+	memcpy(buf, dom_string_data(s), len);
+	buf[len] = '\0';
+	dom_string_unref(s);
+	v = strtod(buf, &end);
+	return (*end != '\0' || v != v) ? dflt : v;
+}
+
+/* An attribute of a range control, as a string (NULL if absent). */
+static dom_string *form_range_attr(struct form_control *control,
+		dom_string *name)
+{
+	dom_string *s = NULL;
+
+	if (dom_element_get_attribute(control->node, name, &s) != DOM_NO_ERR)
+		return NULL;
+	return s;
+}
+
+/* min, max (never below min) and the value clamped between them; a bad or
+ * missing value is the spec's default, midway. */
+static double form_range_state(struct form_control *control,
+		double *min, double *max)
+{
+	dom_string *s = NULL;
+	double v;
+
+	*min = form_range_num(form_range_attr(control, corestring_dom_min), 0.0);
+	*max = form_range_num(form_range_attr(control, corestring_dom_max),
+			100.0);
+	if (*max < *min) {
+		*max = *min;
+	}
+	if (dom_html_input_element_get_value(
+			(dom_html_input_element *) control->node, &s) !=
+			DOM_NO_ERR) {
+		s = NULL;
+	}
+	v = form_range_num(s, *min + (*max - *min) / 2.0);
+	return (v < *min) ? *min : (v > *max) ? *max : v;
+}
+
+/* Exported interface documented in html/form_internal.h */
+float form_range_thumb_radius(int height, bool themed)
+{
+	if (!themed) {
+		return 7.5f;
+	}
+	return ((height < 16) ? height : 16) * 0.5f - 0.5f;
+}
+
+/* Exported interface documented in html/form_internal.h */
+double form_range_fraction(struct form_control *control)
+{
+	double min, max, v;
+
+	if (control == NULL || control->node == NULL) {
+		return 0.5;
+	}
+	v = form_range_state(control, &min, &max);
+	return (max > min) ? (v - min) / (max - min) : 0.0;
+}
+
+/* Exported interface documented in html/form_internal.h */
+bool form_range_set_fraction(struct form_control *control, double frac)
+{
+	double min, max, step, old, v;
+	dom_string *s, *st;
+	char buf[48];
+	bool any_step;
+
+	if (control == NULL || control->node == NULL) {
+		return false;
+	}
+	old = form_range_state(control, &min, &max);
+
+	/* step="any" leaves the value unsnapped; a bad or absent step is 1. */
+	st = form_range_attr(control, corestring_dom_step);
+	any_step = st != NULL && dom_string_byte_length(st) == 3 &&
+			strncasecmp(dom_string_data(st), "any", 3) == 0;
+	step = form_range_num(st, 1.0);
+	if (step <= 0.0) {
+		step = 1.0;
+	}
+
+	if (frac < 0.0) {
+		frac = 0.0;
+	} else if (frac > 1.0) {
+		frac = 1.0;
+	}
+	v = min + frac * (max - min);
+	if (!any_step) {
+		v = min + step * (double)(long long)((v - min) / step + 0.5);
+		if (v > max) {
+			v -= step;
+		}
+	}
+	if (v < min) {
+		v = min;
+	}
+	if (v == old) {
+		return false;
+	}
+
+	snprintf(buf, sizeof(buf), "%.10g", v);
+	if (dom_string_create((const uint8_t *) buf, strlen(buf), &s) !=
+			DOM_NO_ERR) {
+		return false;
+	}
+	dom_html_input_element_set_value(
+			(dom_html_input_element *) control->node, s);
+	dom_string_unref(s);
+	return true;
 }

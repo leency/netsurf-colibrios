@@ -86,7 +86,10 @@ static void fetch_data_send_callback(const fetch_msg *msg,
 static void fetch_data_send_header(struct fetch_data_context *ctx,
 		const char *fmt, ...)
 {
-	char header[64];
+	/* Sized for the long vendor MIME types (the OOXML ones run to 65
+	 * characters): at 64 bytes the Content-Type of such a data: URL was
+	 * silently dropped and the content sniffed instead. */
+	char header[512];
 	fetch_msg msg;
 	va_list ap;
 	int len;
@@ -201,11 +204,17 @@ static bool fetch_data_process(struct fetch_data_context *c)
 		return false;
 	}
 	
-	if (strcmp(c->mimetype + strlen(c->mimetype) - 7, ";base64") == 0) {
-		c->base64 = true;
-		c->mimetype[strlen(c->mimetype) - 7] = '\0';
-	} else {
-		c->base64 = false;
+	{
+		size_t ml = strlen(c->mimetype);
+
+		/* "data:a,hello" has a one-byte MIME part; without the length
+		 * test the suffix compare read six bytes before the block. */
+		if (ml >= 7 && strcmp(c->mimetype + ml - 7, ";base64") == 0) {
+			c->base64 = true;
+			c->mimetype[ml - 7] = '\0';
+		} else {
+			c->base64 = false;
+		}
 	}
 	
 	/* URL unescape the data first, just incase some insane page

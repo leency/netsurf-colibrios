@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>logical properties: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.box { width: 100px; height: 40px; background: #ddd; margin-bottom: 4px; }
+
+/* 1. inline-start is left in ltr, right in rtl */
+#a { margin-inline-start: 30px; }
+#b { direction: rtl; margin-inline-start: 30px; }
+/* 2. the later declaration wins, whichever spelling it uses */
+#c { margin-left: 10px; margin-inline-start: 20px; }
+#d { margin-inline-start: 20px; margin-left: 10px; }
+/* 3. flow-relative sizes */
+#e { inline-size: 150px; block-size: 20px; }
+#f { writing-mode: vertical-rl; inline-size: 150px; block-size: 20px; }
+/* 4. shorthands */
+#g { padding-block: 5px 15px; padding-inline: 10px; }
+#h { border-inline: 3px solid red; border-block-end: 5px dashed blue; }
+/* 5. corner radii and insets */
+#i { position: relative; inset-inline-start: 25px; border-start-start-radius: 8px; }
+#j { direction: rtl; position: relative; inset-inline-start: 25px; }
+/* 6. fit-content(<length>) */
+#k { width: fit-content(60px); }
+#k span { display: inline-block; width: 100px; height: 10px; }
+#l { width: fit-content(500px); }
+#l span { display: inline-block; width: 100px; height: 10px; }
+#l2 { width: fit-content(150px); }
+#l2 span { display: inline-block; width: 100px; height: 10px; }
+/* 7. inheritance of direction through logical properties */
+#m { direction: rtl; }
+#m div { margin-inline-end: 40px; width: auto; } /* auto: a 100px block in rtl would sit at the right edge */
+/* 8. !important on a corner radius must not eat the next declaration */
+#n { border-top-left-radius: 4px !important; margin-left: 33px; }
+</style>
+</head>
+<body>
+
+<h1>CSS Logical Properties 1</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div class="box" id="a">a</div>
+<div class="box" id="b">b</div>
+<div class="box" id="c">c</div>
+<div class="box" id="d">d</div>
+<div class="box" id="e">e</div>
+<div class="box" id="f">f</div>
+<div class="box" id="g">g</div>
+<div class="box" id="h">h</div>
+<div class="box" id="i">i</div>
+<div class="box" id="j">j</div>
+<div class="box" id="k"><span></span><span></span></div>
+<div class="box" id="l"><span></span><span></span></div>
+<div class="box" id="l2"><span></span><span></span></div>
+<div id="m"><div class="box" id="m1">m</div></div>
+<div class="box" id="n">n</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function supports(decl) {
+	check("CSS.supports(" + decl + ")", CSS.supports(decl), true);
+}
+
+function left(id) {
+	return document.getElementById(id).getBoundingClientRect().left;
+}
+
+window.onload = function () {
+	var base = left("a") - 30;	/* the body margin */
+	var cs;
+
+	check("computed direction of #b", getComputedStyle(
+		document.getElementById("b")).direction, "rtl");
+	check("margin-inline-start ltr -> left 30", left("a") - base, 30);
+	check("margin-inline-start rtl -> left 0", left("b") - base, 0);
+	check("later logical wins", left("c") - base, 20);
+	check("later physical wins", left("d") - base, 10);
+	check("inline-size -> width",
+		document.getElementById("e").offsetWidth, 150);
+	check("block-size -> height",
+		document.getElementById("e").offsetHeight, 20);
+	check("padding-block 5px 15px: top",
+		document.getElementById("g").clientHeight, 40 + 5 + 15);
+	check("padding-inline 10px: width",
+		document.getElementById("g").clientWidth, 100 + 20);
+	cs = getComputedStyle(document.getElementById("h"));
+	check("border-inline: left width", cs.borderLeftWidth, "3px");
+	check("border-inline: right style", cs.borderRightStyle, "solid");
+	check("border-block-end: bottom width", cs.borderBottomWidth, "5px");
+	check("border-block-end: top untouched", cs.borderTopWidth, "0px");
+	check("inset-inline-start ltr -> left 25", left("i") - base, 25);
+	check("inset-inline-start rtl -> right 25 (left -25)",
+		left("j") - base, -25);
+	/* min-content is 100 (one unbreakable span), max-content 200 */
+	check("fit-content(60px) = max(min-content 100, 60)",
+		document.getElementById("k").offsetWidth, 100);
+	check("fit-content(150px) = 150",
+		document.getElementById("l2").offsetWidth, 150);
+	check("fit-content(500px) clamps to max-content 200",
+		document.getElementById("l").offsetWidth, 200);
+	check("rtl inherited: margin-inline-end -> left 40",
+		left("m1") - base, 40);
+	check("declaration after radius !important survives",
+		left("n") - base, 33);
+
+	supports("margin-block-start: 1px");
+	supports("border-inline-end-color: red");
+	supports("border-end-end-radius: 1px 2px");
+	supports("inset-block: 1px 2px");
+	supports("max-inline-size: fit-content(10%)");
+	check("three-value margin-block rejected",
+		CSS.supports("margin-block: 1px 2px 3px"), false);
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "logical properties: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

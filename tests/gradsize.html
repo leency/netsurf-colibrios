@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>background-size on a gradient</title>
+<meta name="ns-sweep" content="visual">
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+p.note { color: #555; max-width: 46em; }
+.row { margin: 0 0 14px; }
+.label { font-family: monospace; font-size: 12px; margin: 0 0 3px; }
+
+/* nbcnews' masthead: the ramp is twice the bar tall, so only its navy half
+   is inside the bar. The white half waits below for the scroll animation to
+   slide it up with background-position. Stretched to the bar instead, the
+   white half lands over the bottom of the nav. */
+.bar { height: 60px; width: 420px; color: #fff; line-height: 60px;
+       padding-left: 10px; box-sizing: border-box;
+       background-image: linear-gradient(to bottom,
+                         #102039 0, #102039 50%, #fff 50%, #fff 100%); }
+
+#all-navy  { background-size: 100% 200%; background-position: 0 0; }
+#all-white { background-size: 100% 200%; background-position: 0 100%;
+             color: #102039; }
+/* No background-size: the ramp does span the box, half and half. */
+#half-half { }
+/* Horizontal, to show the other axis is not confused with it. */
+#side { background-image: linear-gradient(to right,
+                          #102039 0, #102039 50%, #fff 50%, #fff 100%);
+        background-size: 200% 100%; }
+</style>
+</head>
+<body>
+<h1>background-size on a gradient</h1>
+<p class="note">A gradient has no intrinsic size, so <code>background-size</code>
+still decides how big its tile is. Each bar below is 60px tall and carries the
+same four-stop ramp: navy for the first half, white for the second.</p>
+
+<div class="row">
+  <p class="label">background-size: 100% 200%; background-position: 0 0
+     &rarr; ALL NAVY, white text readable</p>
+  <div class="bar" id="all-navy">navy all the way down</div>
+</div>
+
+<div class="row">
+  <p class="label">background-size: 100% 200%; background-position: 0 100%
+     &rarr; ALL WHITE, navy text readable</p>
+  <div class="bar" id="all-white">white all the way down</div>
+</div>
+
+<div class="row">
+  <p class="label">no background-size &rarr; navy top half, white bottom half
+     (the text's descenders sit on white)</p>
+  <div class="bar" id="half-half">half and half</div>
+</div>
+
+<div class="row">
+  <p class="label">background-size: 200% 100% on a to-right ramp
+     &rarr; ALL NAVY</p>
+  <div class="bar" id="side">navy all the way across</div>
+</div>
+
+<p class="note">Known gap: a tile SMALLER than the box on a repeating axis is
+still stretched to the box rather than tiled, so
+<code>background-size: 100% 50%</code> with the default
+<code>background-repeat: repeat</code> renders as one full-height ramp instead
+of two stacked ones.</p>
+</body>
+</html>

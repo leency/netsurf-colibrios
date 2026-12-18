@@ -20,8 +20,9 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_background_attachment,
 	css__parse_background_color,
 	css__parse_background_image,
-	css__parse_background_position,
-	css__parse_background_repeat,
+	css__parse_background_position_prop,
+	css__parse_background_repeat_prop,
+	css__parse_background_size_prop,
 	css__parse_border,
 	css__parse_border_bottom,
 	css__parse_border_bottom_color,
@@ -89,7 +90,14 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_font_style,
 	css__parse_font_variant,
 	css__parse_font_weight,
+	css__parse_grid_column,
+	css__parse_grid_column_end,
+	css__parse_grid_column_start,
+	css__parse_grid_row,
+	css__parse_grid_row_end,
+	css__parse_grid_row_start,
 	css__parse_height,
+	css__parse_inset,
 	css__parse_justify_content,
 	css__parse_left,
 	css__parse_letter_spacing,
@@ -107,6 +115,7 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_max_width,
 	css__parse_min_height,
 	css__parse_min_width,
+	css__parse_object_fit,
 	css__parse_opacity,
 	css__parse_order,
 	css__parse_orphans,
@@ -117,6 +126,7 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_overflow,
 	css__parse_overflow_x,
 	css__parse_overflow_y,
+	css__parse_overflow_wrap,
 	css__parse_padding,
 	css__parse_padding_bottom,
 	css__parse_padding_left,
@@ -158,7 +168,368 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_width,
 	css__parse_word_spacing,
 	css__parse_writing_mode,
-	css__parse_z_index
+	css__parse_z_index,
+	/* Appended, matching the MASK_IMAGE / WEBKIT_MASK_IMAGE entries at the
+	 * tail of the propstrings property range. Both names parse the same. */
+	css__parse_mask_image,
+	css__parse_mask_image,
+	css__parse_transform,
+	/* CSS Logical Properties 1: flow-relative longhands, resolved to
+	 * their physical side at cascade time (select/properties/logical.c). */
+	css__parse_margin_inline_start,
+	css__parse_margin_inline_end,
+	css__parse_padding_inline_start,
+	css__parse_padding_inline_end,
+	/* Gap properties, likewise appended: `row-gap` is a longhand of its
+	 * own, `gap`/`grid-gap` set both axes, and the `grid-`prefixed
+	 * single-axis names are the legacy aliases grid-era stylesheets still
+	 * ship (hellomagazine's card grid uses `grid-gap` + `grid-row-gap`,
+	 * and without them its columns touched). */
+	css__parse_row_gap,
+	css__parse_gap,
+	css__parse_gap,
+	css__parse_row_gap,
+	css__parse_column_gap,
+	/* Grid track lists and auto-placement control. */
+	css__parse_grid_template_columns,
+	css__parse_grid_template_rows,
+	css__parse_grid_template,
+	css__parse_grid_auto_columns,
+	css__parse_grid_auto_rows,
+	css__parse_grid_auto_flow,
+	css__parse_grid_area,
+	css__parse_grid_template_areas,
+	css__parse_mask,
+	css__parse_mask,
+	/* border-radius and its corner longhands. */
+	css__parse_border_radius,
+	css__parse_border_top_left_radius,
+	css__parse_border_top_right_radius,
+	css__parse_border_bottom_right_radius,
+	css__parse_border_bottom_left_radius,
+	/* Logical sizing and insets: flow-relative longhands of their own,
+	 * mapped to the physical property by the element's writing-mode and
+	 * direction when its style is selected. */
+	css__parse_inline_size,
+	css__parse_block_size,
+	css__parse_min_inline_size,
+	css__parse_min_block_size,
+	css__parse_max_inline_size,
+	css__parse_max_block_size,
+	css__parse_inset_block_start,
+	css__parse_inset_block_end,
+	css__parse_inset_inline_start,
+	css__parse_inset_inline_end,
+	/* SVG paint. */
+	css__parse_fill,
+	css__parse_stroke,
+	css__parse_aspect_ratio,
+	css__parse_pointer_events,
+	css__parse_mix_blend_mode,
+	css__parse_background_blend_mode,
+	/* `line-clamp` and the `-webkit-` spelling sites actually ship; both
+	 * emit CSS_PROP_LINE_CLAMP, as mask-image does for its alias. */
+	css__parse_line_clamp,
+	css__parse_line_clamp,
+	css__parse_scroll_snap_type,
+	css__parse_scroll_snap_align,
+	css__parse_justify_items,
+	css__parse_place_items,
+	/* Shorthand and longhand both land in CSS_PROP_TRANSITION_DURATION. */
+	css__parse_transition,
+	css__parse_transition_duration,
+	/* `background-clip` and the `-webkit-` spelling, which is the one
+	 * `background-clip: text` is nearly always written in. Both emit
+	 * CSS_PROP_BACKGROUND_CLIP. */
+	css__parse_background_clip,
+	css__parse_background_clip,
+	css__parse_justify_self,
+	/* The three text-decoration longhands. `-line` is the CSS2.1
+	 * text-decoration parser under its modern name: same property, so it
+	 * does NOT reset the other two the way the shorthand does. */
+	css__parse_text_decoration_line,
+	css__parse_text_decoration_style,
+	css__parse_text_decoration_color,
+	/* Internal; only the background parsers emit it. The handler exists
+	 * because the table is indexed by propstrings position. */
+	css__parse_background_layers,
+	css__parse_text_decoration_thickness,
+	css__parse_animation,
+	css__parse_animation_name,
+	css__parse_animation_direction,
+	css__parse_animation_fill_mode,
+	css__parse_animation_iteration_count,
+	css__parse_animation_play_state,
+	/* CSS Box Alignment 3 two-axis shorthands. Like place-items they
+	 * emit only the longhands they expand to, so they need no opcode
+	 * and no unit mask of their own. */
+	css__parse_place_content,
+	css__parse_place_self,
+	css__parse_background_position_x,
+	css__parse_background_position_y,
+	css__parse_accent_color,
+	css__parse_transform_origin,
+	css__parse_object_position,	/* Added by hosttools/addprops.py, in propstrings order. */
+	css__parse_text_align_last,
+	css__parse_word_break,
+	css__parse_line_break,
+	css__parse_hyphens,
+	css__parse_text_wrap_mode,
+	css__parse_text_wrap_style,
+	css__parse_white_space_collapse,
+	css__parse_text_group_align,
+	css__parse_text_decoration_skip_ink,
+	css__parse_text_decoration_skip_box,
+	css__parse_text_orientation,
+	css__parse_overflow_block,
+	css__parse_overflow_inline,
+	css__parse_overflow_anchor,
+	css__parse_overscroll_behavior_x,
+	css__parse_overscroll_behavior_y,
+	css__parse_overscroll_behavior_inline,
+	css__parse_overscroll_behavior_block,
+	css__parse_scrollbar_width,
+	css__parse_scroll_snap_stop,
+	css__parse_isolation,
+	css__parse_transform_box,
+	css__parse_transform_style,
+	css__parse_backface_visibility,
+	css__parse_box_decoration_break,
+	css__parse_background_origin,
+	css__parse_font_kerning,
+	css__parse_font_variant_caps,
+	css__parse_font_variant_position,
+	css__parse_font_variant_emoji,
+	css__parse_font_optical_sizing,
+	css__parse_font_synthesis_weight,
+	css__parse_font_synthesis_style,
+	css__parse_font_synthesis_small_caps,
+	css__parse_font_stretch,
+	css__parse_print_color_adjust,
+	css__parse_forced_color_adjust,
+	css__parse_mask_type,
+	css__parse_clip_rule,
+	css__parse_fill_rule,
+	css__parse_text_anchor,
+	css__parse_dominant_baseline,
+	css__parse_alignment_baseline,
+	css__parse_baseline_source,
+	css__parse_text_box_trim,
+	css__parse_user_select,
+	css__parse_resize,
+	css__parse_caret_shape,
+	css__parse_field_sizing,
+	css__parse_input_security,
+	css__parse_appearance,
+	css__parse_image_rendering,
+	css__parse_ruby_align,
+	css__parse_ruby_overhang,
+	css__parse_ruby_merge,
+	css__parse_marker_side,
+	css__parse_math_style,
+	css__parse_math_shift,
+	css__parse_grid,
+	css__parse_box_shadow,
+	css__parse_box_shadow,
+	css__parse_text_wrap,
+	css__parse_border_image,	/* CSS Logical Properties 1 (addlogical.py), in propstrings order. */
+	css__parse_margin_block_start,
+	css__parse_margin_block_end,
+	css__parse_padding_block_start,
+	css__parse_padding_block_end,
+	css__parse_border_block_start_width,
+	css__parse_border_block_end_width,
+	css__parse_border_inline_start_width,
+	css__parse_border_inline_end_width,
+	css__parse_border_block_start_style,
+	css__parse_border_block_end_style,
+	css__parse_border_inline_start_style,
+	css__parse_border_inline_end_style,
+	css__parse_border_block_start_color,
+	css__parse_border_block_end_color,
+	css__parse_border_inline_start_color,
+	css__parse_border_inline_end_color,
+	css__parse_border_start_start_radius,
+	css__parse_border_start_end_radius,
+	css__parse_border_end_start_radius,
+	css__parse_border_end_end_radius,
+	css__parse_margin_block,
+	css__parse_margin_inline,
+	css__parse_padding_block,
+	css__parse_padding_inline,
+	css__parse_inset_block,
+	css__parse_inset_inline,
+	css__parse_border_block,
+	css__parse_border_inline,
+	css__parse_border_block_start,
+	css__parse_border_block_end,
+	css__parse_border_inline_start,
+	css__parse_border_inline_end,
+	css__parse_border_block_width,
+	css__parse_border_block_style,
+	css__parse_border_block_color,
+	css__parse_border_inline_width,
+	css__parse_border_inline_style,
+	css__parse_border_inline_color,	/* CSS Scroll Snap 1, flow-relative (addscroll.py), in propstrings order. */
+	css__parse_scroll_margin_block_start,
+	css__parse_scroll_margin_block_end,
+	css__parse_scroll_margin_inline_start,
+	css__parse_scroll_margin_inline_end,
+	css__parse_scroll_padding_block_start,
+	css__parse_scroll_padding_block_end,
+	css__parse_scroll_padding_inline_start,
+	css__parse_scroll_padding_inline_end,	/* CSS Scroll Snap 1 (addscroll.py), in propstrings order. */
+	css__parse_scroll_margin_top,
+	css__parse_scroll_margin_right,
+	css__parse_scroll_margin_bottom,
+	css__parse_scroll_margin_left,
+	css__parse_scroll_padding_top,
+	css__parse_scroll_padding_right,
+	css__parse_scroll_padding_bottom,
+	css__parse_scroll_padding_left,
+	css__parse_scroll_margin,
+	css__parse_scroll_margin_block,
+	css__parse_scroll_margin_inline,
+	css__parse_scroll_padding,
+	css__parse_scroll_padding_block,
+	css__parse_scroll_padding_inline,	/* CSS Masking 1 (addmask.py), in propstrings order. */
+	css__parse_mask_images,
+	css__parse_mask_mode,
+	css__parse_mask_repeat,
+	css__parse_mask_position,
+	css__parse_mask_clip,
+	css__parse_mask_origin,
+	css__parse_mask_size,
+	css__parse_mask_composite,
+	css__parse_clip_path,	/* CSS Fonts 3/4 (addfonts.py), in propstrings order. */
+	css__parse_font_size_adjust,
+	css__parse_font_variant_ligatures,
+	css__parse_font_variant_numeric,
+	css__parse_font_variant_east_asian,
+	css__parse_font_variant_alternates,
+	css__parse_font_feature_settings,
+	css__parse_font_variation_settings,
+	css__parse_font_language_override,
+	css__parse_font_palette,
+	css__parse_font_synthesis,	/* CSS UI 3/4, Text 3, Will Change, Containment, Images 3 (addmisc.py), in propstrings order. */
+	css__parse_text_overflow,
+	css__parse_outline_offset,
+	css__parse_caret_color,
+	css__parse_will_change,
+	css__parse_contain,
+	css__parse_content_visibility,
+	css__parse_tab_size,
+	css__parse_image_orientation,	/* word-wrap, the overflow-wrap alias (addmisc.py), in propstrings order. */
+	css__parse_overflow_wrap,	/* CSS Lists 3 counter-set (addmisc.py), in propstrings order. */
+	css__parse_counter_set,	/* CSS Backgrounds 3 border-image longhands (addmisc.py), in propstrings order. */
+	css__parse_border_image_source,
+	css__parse_border_image_slice,
+	css__parse_border_image_width,
+	css__parse_border_image_outset,
+	css__parse_border_image_repeat,	/* CSS Transitions 1 / Animations 1 timing longhands (addmisc.py), in propstrings order. */
+	css__parse_transition_property,
+	css__parse_transition_timing_function,
+	css__parse_transition_delay,
+	css__parse_animation_duration,
+	css__parse_animation_timing_function,
+	css__parse_animation_delay,	/* CSS Transforms 2 individual properties (addmisc.py), in propstrings order. */
+	css__parse_translate,
+	css__parse_scale,
+	css__parse_rotate,
+	css__parse_perspective,
+	css__parse_perspective_origin,	/* CSS Text Decoration 3 (addbatch3.py), in propstrings order. */
+	css__parse_text_underline_position,
+	css__parse_text_emphasis_style,
+	css__parse_text_emphasis_color,
+	css__parse_text_emphasis_position,	/* text-emphasis shorthand (addbatch3.py), in propstrings order. */
+	css__parse_text_emphasis,	/* Pointer Events, Color Adjust 1, Scrollbars 1 (addbatch3.py), in propstrings order. */
+	css__parse_touch_action,
+	css__parse_color_scheme,
+	css__parse_scrollbar_color,	/* -webkit-transition*, the same parsers as the unprefixed spellings. */
+	css__parse_transition,
+	css__parse_transition_duration,
+	css__parse_transition_property,
+	css__parse_transition_timing_function,
+	css__parse_transition_delay,
+	/* The prefixed spellings, in propstrings order: each one is
+	 * the handler of the property it aliases. */
+	css__parse_animation,	/* -moz-animation */
+	css__parse_animation_delay,	/* -moz-animation-delay */
+	css__parse_animation_direction,	/* -moz-animation-direction */
+	css__parse_animation_duration,	/* -moz-animation-duration */
+	css__parse_animation_fill_mode,	/* -moz-animation-fill-mode */
+	css__parse_animation_iteration_count,	/* -moz-animation-iteration-count */
+	css__parse_animation_name,	/* -moz-animation-name */
+	css__parse_animation_play_state,	/* -moz-animation-play-state */
+	css__parse_animation_timing_function,	/* -moz-animation-timing-function */
+	css__parse_appearance,	/* -moz-appearance */
+	css__parse_border_inline_end,	/* -moz-border-end */
+	css__parse_border_inline_end_color,	/* -moz-border-end-color */
+	css__parse_border_inline_end_style,	/* -moz-border-end-style */
+	css__parse_border_inline_end_width,	/* -moz-border-end-width */
+	css__parse_border_image,	/* -moz-border-image */
+	css__parse_border_inline_start,	/* -moz-border-start */
+	css__parse_border_inline_start_color,	/* -moz-border-start-color */
+	css__parse_border_inline_start_style,	/* -moz-border-start-style */
+	css__parse_border_inline_start_width,	/* -moz-border-start-width */
+	css__parse_box_sizing,	/* -moz-box-sizing */
+	css__parse_font_feature_settings,	/* -moz-font-feature-settings */
+	css__parse_font_language_override,	/* -moz-font-language-override */
+	css__parse_hyphens,	/* -moz-hyphens */
+	css__parse_margin_inline_end,	/* -moz-margin-end */
+	css__parse_margin_inline_start,	/* -moz-margin-start */
+	css__parse_padding_inline_end,	/* -moz-padding-end */
+	css__parse_padding_inline_start,	/* -moz-padding-start */
+	css__parse_tab_size,	/* -moz-tab-size */
+	css__parse_user_select,	/* -moz-user-select */
+	css__parse_align_content,	/* -webkit-align-content */
+	css__parse_align_items,	/* -webkit-align-items */
+	css__parse_align_self,	/* -webkit-align-self */
+	css__parse_animation,	/* -webkit-animation */
+	css__parse_animation_delay,	/* -webkit-animation-delay */
+	css__parse_animation_direction,	/* -webkit-animation-direction */
+	css__parse_animation_duration,	/* -webkit-animation-duration */
+	css__parse_animation_fill_mode,	/* -webkit-animation-fill-mode */
+	css__parse_animation_iteration_count,	/* -webkit-animation-iteration-count */
+	css__parse_animation_name,	/* -webkit-animation-name */
+	css__parse_animation_play_state,	/* -webkit-animation-play-state */
+	css__parse_animation_timing_function,	/* -webkit-animation-timing-function */
+	css__parse_appearance,	/* -webkit-appearance */
+	css__parse_backface_visibility,	/* -webkit-backface-visibility */
+	css__parse_background_origin,	/* -webkit-background-origin */
+	css__parse_background_size_prop,	/* -webkit-background-size */
+	css__parse_border_bottom_left_radius,	/* -webkit-border-bottom-left-radius */
+	css__parse_border_bottom_right_radius,	/* -webkit-border-bottom-right-radius */
+	css__parse_border_image,	/* -webkit-border-image */
+	css__parse_border_radius,	/* -webkit-border-radius */
+	css__parse_border_top_left_radius,	/* -webkit-border-top-left-radius */
+	css__parse_border_top_right_radius,	/* -webkit-border-top-right-radius */
+	css__parse_box_sizing,	/* -webkit-box-sizing */
+	css__parse_clip_path,	/* -webkit-clip-path */
+	css__parse_flex,	/* -webkit-flex */
+	css__parse_flex_basis,	/* -webkit-flex-basis */
+	css__parse_flex_direction,	/* -webkit-flex-direction */
+	css__parse_flex_flow,	/* -webkit-flex-flow */
+	css__parse_flex_grow,	/* -webkit-flex-grow */
+	css__parse_flex_shrink,	/* -webkit-flex-shrink */
+	css__parse_flex_wrap,	/* -webkit-flex-wrap */
+	css__parse_justify_content,	/* -webkit-justify-content */
+	css__parse_mask_clip,	/* -webkit-mask-clip */
+	css__parse_mask_composite,	/* -webkit-mask-composite */
+	css__parse_mask_origin,	/* -webkit-mask-origin */
+	css__parse_mask_position,	/* -webkit-mask-position */
+	css__parse_mask_repeat,	/* -webkit-mask-repeat */
+	css__parse_mask_size,	/* -webkit-mask-size */
+	css__parse_order,	/* -webkit-order */
+	css__parse_perspective,	/* -webkit-perspective */
+	css__parse_perspective_origin,	/* -webkit-perspective-origin */
+	css__parse_transform,	/* -webkit-transform */
+	css__parse_transform_origin,	/* -webkit-transform-origin */
+	css__parse_transform_style,	/* -webkit-transform-style */
+	css__parse_user_select,	/* -webkit-user-select */
+	css__parse_print_color_adjust,	/* color-adjust */
+	/* Added by hosttools/addprops.py, in propstrings order. */
+	css__parse_text_justify,
 };
 
 /** Mapping from property bytecode index to bytecode unit class mask. */
@@ -168,9 +539,15 @@ const uint32_t property_unit_mask[CSS_N_PROPERTIES] = {
 	[CSS_PROP_BACKGROUND_COLOR]      = UNIT_MASK_BACKGROUND_COLOR,
 	[CSS_PROP_BACKGROUND_IMAGE]      = UNIT_MASK_BACKGROUND_IMAGE,
 	[CSS_PROP_BACKGROUND_POSITION]   = UNIT_MASK_BACKGROUND_POSITION,
+	[CSS_PROP_TRANSFORM_ORIGIN]      = UNIT_MASK_BACKGROUND_POSITION,
+	[CSS_PROP_OBJECT_POSITION]       = UNIT_MASK_BACKGROUND_POSITION,
+	[CSS_PROP_BACKGROUND_POSITION_X] = UNIT_MASK_BACKGROUND_POSITION,
+	[CSS_PROP_BACKGROUND_POSITION_Y] = UNIT_MASK_BACKGROUND_POSITION,
 	[CSS_PROP_BACKGROUND_REPEAT]     = UNIT_MASK_BACKGROUND_REPEAT,
 	[CSS_PROP_BORDER_COLLAPSE]       = UNIT_MASK_BORDER_COLLAPSE,
 	[CSS_PROP_BORDER_SPACING]        = UNIT_MASK_BORDER_SPACING,
+	[CSS_PROP_BOX_SHADOW]            = UNIT_MASK_BOX_SHADOW,
+	[CSS_PROP_BORDER_IMAGE]          = 0,
 	[CSS_PROP_BORDER_TOP_COLOR]      = UNIT_MASK_BORDER_SIDE_COLOR,
 	[CSS_PROP_BORDER_RIGHT_COLOR]    = UNIT_MASK_BORDER_SIDE_COLOR,
 	[CSS_PROP_BORDER_BOTTOM_COLOR]   = UNIT_MASK_BORDER_SIDE_COLOR,
@@ -249,6 +626,11 @@ const uint32_t property_unit_mask[CSS_N_PROPERTIES] = {
 	[CSS_PROP_TABLE_LAYOUT]          = UNIT_MASK_TABLE_LAYOUT,
 	[CSS_PROP_TEXT_ALIGN]            = UNIT_MASK_TEXT_ALIGN,
 	[CSS_PROP_TEXT_DECORATION]       = UNIT_MASK_TEXT_DECORATION,
+	[CSS_PROP_TEXT_DECORATION_STYLE] = UNIT_MASK_TEXT_DECORATION_STYLE,
+	[CSS_PROP_TEXT_DECORATION_COLOR] = UNIT_MASK_TEXT_DECORATION_COLOR,
+	[CSS_PROP_ACCENT_COLOR]          = UNIT_MASK_ACCENT_COLOR,
+	[CSS_PROP_TEXT_DECORATION_THICKNESS] =
+					UNIT_MASK_TEXT_DECORATION_THICKNESS,
 	[CSS_PROP_TEXT_INDENT]           = UNIT_MASK_TEXT_INDENT,
 	[CSS_PROP_TEXT_TRANSFORM]        = UNIT_MASK_TEXT_TRANSFORM,
 	[CSS_PROP_TOP]                   = UNIT_MASK_TOP,
@@ -289,4 +671,147 @@ const uint32_t property_unit_mask[CSS_N_PROPERTIES] = {
 	[CSS_PROP_FLEX_WRAP]             = UNIT_MASK_FLEX_WRAP,
 	[CSS_PROP_JUSTIFY_CONTENT]       = UNIT_MASK_JUSTIFY_CONTENT,
 	[CSS_PROP_ORDER]                 = UNIT_MASK_ORDER,
+	[CSS_PROP_MASK_IMAGE]            = UNIT_MASK_MASK_IMAGE,
+	[CSS_PROP_TRANSFORM]             = UNIT_MASK_TRANSFORM,
+	[CSS_PROP_ROW_GAP]               = UNIT_MASK_ROW_GAP,
+	[CSS_PROP_BORDER_TOP_LEFT_RADIUS]     =
+			UNIT_MASK_BORDER_TOP_LEFT_RADIUS,
+	[CSS_PROP_BORDER_TOP_RIGHT_RADIUS]    =
+			UNIT_MASK_BORDER_TOP_RIGHT_RADIUS,
+	[CSS_PROP_BORDER_BOTTOM_RIGHT_RADIUS] =
+			UNIT_MASK_BORDER_BOTTOM_RIGHT_RADIUS,
+	[CSS_PROP_BORDER_BOTTOM_LEFT_RADIUS]  =
+			UNIT_MASK_BORDER_BOTTOM_LEFT_RADIUS,
+	[CSS_PROP_FILL]                  = UNIT_MASK_FILL,
+	[CSS_PROP_STROKE]                = UNIT_MASK_STROKE,
+	[CSS_PROP_ASPECT_RATIO]          = UNIT_MASK_ASPECT_RATIO,
+	[CSS_PROP_POINTER_EVENTS]        = UNIT_MASK_POINTER_EVENTS,
+	[CSS_PROP_MIX_BLEND_MODE]        = UNIT_MASK_MIX_BLEND_MODE,
+	[CSS_PROP_BACKGROUND_BLEND_MODE] = UNIT_MASK_BACKGROUND_BLEND_MODE,
+	[CSS_PROP_LINE_CLAMP]            = UNIT_MASK_LINE_CLAMP,
+	[CSS_PROP_SCROLL_SNAP_TYPE]      = UNIT_MASK_SCROLL_SNAP_TYPE,
+	[CSS_PROP_SCROLL_SNAP_ALIGN]     = UNIT_MASK_SCROLL_SNAP_ALIGN,
+	[CSS_PROP_JUSTIFY_ITEMS]         = UNIT_MASK_JUSTIFY_ITEMS,
+	[CSS_PROP_TRANSITION_DURATION]   = UNIT_MASK_TRANSITION_DURATION,
+	[CSS_PROP_BACKGROUND_CLIP]       = UNIT_MASK_BACKGROUND_CLIP,
+	[CSS_PROP_JUSTIFY_SELF]          = UNIT_MASK_JUSTIFY_SELF,
+	[CSS_PROP_BACKGROUND_LAYERS]     = UNIT_MASK_BACKGROUND_LAYERS,
+	[CSS_PROP_ANIMATION_NAME]        = UNIT_MASK_ANIMATION_NAME,
+	[CSS_PROP_ANIMATION_DIRECTION]   = UNIT_MASK_ANIMATION_DIRECTION,
+	[CSS_PROP_ANIMATION_FILL_MODE]   = UNIT_MASK_ANIMATION_FILL_MODE,
+	[CSS_PROP_ANIMATION_ITERATION_COUNT] =
+			UNIT_MASK_ANIMATION_ITERATION_COUNT,
+	[CSS_PROP_ANIMATION_PLAY_STATE]  = UNIT_MASK_ANIMATION_PLAY_STATE,
+	/* CSS Logical Properties 1 (addlogical.py) */
+	[CSS_PROP_MARGIN_BLOCK_START] = UNIT_MASK_MARGIN_SIDE,
+	[CSS_PROP_MARGIN_BLOCK_END] = UNIT_MASK_MARGIN_SIDE,
+	[CSS_PROP_MARGIN_INLINE_START] = UNIT_MASK_MARGIN_SIDE,
+	[CSS_PROP_MARGIN_INLINE_END] = UNIT_MASK_MARGIN_SIDE,
+	[CSS_PROP_PADDING_BLOCK_START] = UNIT_MASK_PADDING_SIDE,
+	[CSS_PROP_PADDING_BLOCK_END] = UNIT_MASK_PADDING_SIDE,
+	[CSS_PROP_PADDING_INLINE_START] = UNIT_MASK_PADDING_SIDE,
+	[CSS_PROP_PADDING_INLINE_END] = UNIT_MASK_PADDING_SIDE,
+	[CSS_PROP_INSET_BLOCK_START] = UNIT_MASK_TOP,
+	[CSS_PROP_INSET_BLOCK_END] = UNIT_MASK_TOP,
+	[CSS_PROP_INSET_INLINE_START] = UNIT_MASK_TOP,
+	[CSS_PROP_INSET_INLINE_END] = UNIT_MASK_TOP,
+	[CSS_PROP_BLOCK_SIZE] = UNIT_MASK_HEIGHT,
+	[CSS_PROP_INLINE_SIZE] = UNIT_MASK_WIDTH,
+	[CSS_PROP_MIN_BLOCK_SIZE] = UNIT_MASK_MIN_HEIGHT,
+	[CSS_PROP_MIN_INLINE_SIZE] = UNIT_MASK_MIN_WIDTH,
+	[CSS_PROP_MAX_BLOCK_SIZE] = UNIT_MASK_MAX_HEIGHT,
+	[CSS_PROP_MAX_INLINE_SIZE] = UNIT_MASK_MAX_WIDTH,
+	[CSS_PROP_BORDER_BLOCK_START_WIDTH] = UNIT_MASK_BORDER_SIDE_WIDTH,
+	[CSS_PROP_BORDER_BLOCK_END_WIDTH] = UNIT_MASK_BORDER_SIDE_WIDTH,
+	[CSS_PROP_BORDER_INLINE_START_WIDTH] = UNIT_MASK_BORDER_SIDE_WIDTH,
+	[CSS_PROP_BORDER_INLINE_END_WIDTH] = UNIT_MASK_BORDER_SIDE_WIDTH,
+	[CSS_PROP_BORDER_BLOCK_START_STYLE] = UNIT_MASK_BORDER_SIDE_STYLE,
+	[CSS_PROP_BORDER_BLOCK_END_STYLE] = UNIT_MASK_BORDER_SIDE_STYLE,
+	[CSS_PROP_BORDER_INLINE_START_STYLE] = UNIT_MASK_BORDER_SIDE_STYLE,
+	[CSS_PROP_BORDER_INLINE_END_STYLE] = UNIT_MASK_BORDER_SIDE_STYLE,
+	[CSS_PROP_BORDER_BLOCK_START_COLOR] = UNIT_MASK_BORDER_SIDE_COLOR,
+	[CSS_PROP_BORDER_BLOCK_END_COLOR] = UNIT_MASK_BORDER_SIDE_COLOR,
+	[CSS_PROP_BORDER_INLINE_START_COLOR] = UNIT_MASK_BORDER_SIDE_COLOR,
+	[CSS_PROP_BORDER_INLINE_END_COLOR] = UNIT_MASK_BORDER_SIDE_COLOR,
+	[CSS_PROP_BORDER_START_START_RADIUS] = UNIT_MASK_BORDER_TOP_LEFT_RADIUS,
+	[CSS_PROP_BORDER_START_END_RADIUS] = UNIT_MASK_BORDER_TOP_LEFT_RADIUS,
+	[CSS_PROP_BORDER_END_START_RADIUS] = UNIT_MASK_BORDER_TOP_LEFT_RADIUS,
+	[CSS_PROP_BORDER_END_END_RADIUS] = UNIT_MASK_BORDER_TOP_LEFT_RADIUS,
+	/* CSS Scroll Snap 1, flow-relative (addscroll.py) */
+	[CSS_PROP_SCROLL_MARGIN_BLOCK_START] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_MARGIN_BLOCK_END] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_MARGIN_INLINE_START] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_MARGIN_INLINE_END] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_PADDING_BLOCK_START] = UNIT_MASK_SCROLL_PADDING,
+	[CSS_PROP_SCROLL_PADDING_BLOCK_END] = UNIT_MASK_SCROLL_PADDING,
+	[CSS_PROP_SCROLL_PADDING_INLINE_START] = UNIT_MASK_SCROLL_PADDING,
+	[CSS_PROP_SCROLL_PADDING_INLINE_END] = UNIT_MASK_SCROLL_PADDING,
+	/* CSS Scroll Snap 1 (addscroll.py) */
+	[CSS_PROP_SCROLL_MARGIN_TOP] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_MARGIN_RIGHT] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_MARGIN_BOTTOM] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_MARGIN_LEFT] = UNIT_MASK_SCROLL_MARGIN,
+	[CSS_PROP_SCROLL_PADDING_TOP] = UNIT_MASK_SCROLL_PADDING,
+	[CSS_PROP_SCROLL_PADDING_RIGHT] = UNIT_MASK_SCROLL_PADDING,
+	[CSS_PROP_SCROLL_PADDING_BOTTOM] = UNIT_MASK_SCROLL_PADDING,
+	[CSS_PROP_SCROLL_PADDING_LEFT] = UNIT_MASK_SCROLL_PADDING,
+	/* CSS Masking 1 (addmask.py) */
+	[CSS_PROP_MASK_IMAGES] = 0,
+	[CSS_PROP_MASK_MODE] = 0,
+	[CSS_PROP_MASK_REPEAT] = 0,
+	[CSS_PROP_MASK_POSITION] = UNIT_MASK_BACKGROUND_POSITION,
+	[CSS_PROP_MASK_CLIP] = 0,
+	[CSS_PROP_MASK_ORIGIN] = 0,
+	[CSS_PROP_MASK_SIZE] = UNIT_MASK_BACKGROUND_SIZE,
+	[CSS_PROP_MASK_COMPOSITE] = 0,
+	[CSS_PROP_CLIP_PATH] = (UNIT_LENGTH | UNIT_PCT),
+	/* CSS Fonts 3/4 (addfonts.py) */
+	[CSS_PROP_FONT_SIZE_ADJUST] = 0,
+	[CSS_PROP_FONT_VARIANT_LIGATURES] = 0,
+	[CSS_PROP_FONT_VARIANT_NUMERIC] = 0,
+	[CSS_PROP_FONT_VARIANT_EAST_ASIAN] = 0,
+	[CSS_PROP_FONT_VARIANT_ALTERNATES] = 0,
+	[CSS_PROP_FONT_FEATURE_SETTINGS] = 0,
+	[CSS_PROP_FONT_VARIATION_SETTINGS] = 0,
+	[CSS_PROP_FONT_LANGUAGE_OVERRIDE] = 0,
+	[CSS_PROP_FONT_PALETTE] = 0,
+	/* CSS UI 3/4, Text 3, Will Change, Containment, Images 3 (addmisc.py) */
+	[CSS_PROP_TEXT_OVERFLOW] = 0,
+	[CSS_PROP_OUTLINE_OFFSET] = UNIT_MASK_OUTLINE_WIDTH,
+	[CSS_PROP_CARET_COLOR] = 0,
+	[CSS_PROP_WILL_CHANGE] = 0,
+	[CSS_PROP_CONTAIN] = 0,
+	[CSS_PROP_CONTENT_VISIBILITY] = 0,
+	[CSS_PROP_TAB_SIZE] = UNIT_MASK_TAB_SIZE,
+	[CSS_PROP_IMAGE_ORIENTATION] = UNIT_MASK_IMAGE_ORIENTATION,
+	/* CSS Lists 3 counter-set (addmisc.py) */
+	[CSS_PROP_COUNTER_SET] = 0,
+	/* CSS Backgrounds 3 border-image longhands (addmisc.py) */
+	[CSS_PROP_BORDER_IMAGE_SOURCE] = 0,
+	[CSS_PROP_BORDER_IMAGE_SLICE] = 0,
+	[CSS_PROP_BORDER_IMAGE_WIDTH] = UNIT_MASK_BORDER_IMAGE_WIDTH,
+	[CSS_PROP_BORDER_IMAGE_OUTSET] = UNIT_MASK_BORDER_IMAGE_OUTSET,
+	[CSS_PROP_BORDER_IMAGE_REPEAT] = 0,
+	/* CSS Transitions 1 / Animations 1 timing longhands (addmisc.py) */
+	[CSS_PROP_TRANSITION_PROPERTY] = 0,
+	[CSS_PROP_TRANSITION_TIMING_FUNCTION] = 0,
+	[CSS_PROP_TRANSITION_DELAY] = UNIT_MASK_TRANSITION_DURATION,
+	[CSS_PROP_ANIMATION_DURATION] = UNIT_MASK_TRANSITION_DURATION,
+	[CSS_PROP_ANIMATION_TIMING_FUNCTION] = 0,
+	[CSS_PROP_ANIMATION_DELAY] = UNIT_MASK_TRANSITION_DURATION,
+	/* CSS Transforms 2 individual properties (addmisc.py) */
+	[CSS_PROP_TRANSLATE] = UNIT_MASK_TRANSLATE,
+	[CSS_PROP_SCALE] = 0,
+	[CSS_PROP_ROTATE] = UNIT_MASK_ROTATE,
+	[CSS_PROP_PERSPECTIVE] = UNIT_MASK_PERSPECTIVE,
+	[CSS_PROP_PERSPECTIVE_ORIGIN] = UNIT_MASK_TRANSFORM_ORIGIN,
+	/* CSS Text Decoration 3 (addbatch3.py) */
+	[CSS_PROP_TEXT_UNDERLINE_POSITION] = 0,
+	[CSS_PROP_TEXT_EMPHASIS_STYLE] = 0,
+	[CSS_PROP_TEXT_EMPHASIS_COLOR] = 0,
+	[CSS_PROP_TEXT_EMPHASIS_POSITION] = 0,
+	/* Pointer Events, Color Adjust 1, Scrollbars 1 (addbatch3.py) */
+	[CSS_PROP_TOUCH_ACTION] = 0,
+	[CSS_PROP_COLOR_SCHEME] = 0,
+	[CSS_PROP_SCROLLBAR_COLOR] = 0,
 };

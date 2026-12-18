@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>synthetic click re-entry</title>
+<meta name="ns-sweep" content="manual">
+<style>
+  #sb_form_c { padding: 20px; border: 2px solid #888; display: inline-block; }
+  #out { font: 14px/1.5 monospace; white-space: pre; }
+</style>
+
+<!-- Reproduces bing.com's search-box wrapper: the wrapper re-clicks the input
+     from its own click handler, via setTimeout, bracketed by a state flip. -->
+<div id="sb_form_c">
+  <input id="sb_form_q" type="search" placeholder="type here">
+</div>
+<p id="out">click the box</p>
+
+<script>
+var wrapperHits = 0;   /* times the wrapper's handler ran */
+var synthetic = 0;     /* times we called input.click() */
+var CAP = 40;          /* do not actually spin forever in a real browser */
+var done = false;
+
+function C(v) { /* stands in for bing's state setter */ }
+
+var input = document.getElementById('sb_form_q');
+var wrap  = document.getElementById('sb_form_c');
+var out   = document.getElementById('out');
+
+function report(why) {
+  out.textContent =
+    why + '\n' +
+    'wrapper handler ran: ' + wrapperHits + '\n' +
+    'synthetic click()  : ' + synthetic;
+}
+
+wrap.addEventListener('click', function () {
+  wrapperHits++;
+  if (done) return;
+  if (wrapperHits > CAP) {
+    done = true;
+    report('LOOPS: wrapper re-entered past the cap');
+    return;
+  }
+  C(false);
+  setTimeout(function () {
+    synthetic++;
+    input.click();
+    C(true);
+    input.focus();
+  }, 0);
+});
+
+/* If the chain ever stops, say so. */
+setTimeout(function () {
+  if (!done) report(wrapperHits > 1 ? 'LOOPS (settled)' : 'DOES NOT LOOP');
+}, 3000);
+</script>

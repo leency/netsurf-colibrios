@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+body { font-family: sans-serif; padding: 20px; }
+.box { border: 2px solid red; }
+
+/* simple case (known working) */
+.g4  { display: inline-flex; align-items: center; gap: 4px; }
+.item { background: #cde; padding: 2px 6px; }
+
+/* faithful replica of gitea's nested commit line */
+.grid { display: grid; width: 880px; }
+.repo-file-line { display: flex; gap: 7px; min-width: 0; }
+.latest-commit { display: flex; align-items: center; gap: 7px; flex: 1 1 0%; overflow: hidden; }
+.avatar-stack-names { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.avatar-stack { width: 26px; height: 20px; background: #888; display: inline-block; }
+.avatar-stack-names > a.muted { overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+</style>
+</head>
+<body>
+<h3>flex gap test</h3>
+
+<p>A) simple inline-flex gap:4px:<br>
+<span class="box g4"><b class="item">Leency</b><span class="item">and</span><b class="item">Burer</b></span>
+</p>
+
+<p>B) faithful gitea nesting (grid &gt; flex &gt; flex:1 1 0% &gt; inline-flex):</p>
+<div class="grid box"><div class="repo-file-line"><div class="latest-commit"><span class="avatar-stack-names"><span class="avatar-stack"></span><a class="muted">Leency</a><span>and</span><a class="muted">Burer</a></span><span>libs/libimg: fix png</span></div></div></div>
+
+<p>B must read "Leency and Burer" with 4px gaps, avatar separated.</p>
+</body>
+</html>

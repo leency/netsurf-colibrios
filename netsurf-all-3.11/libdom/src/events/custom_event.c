@@ -57,6 +57,22 @@ void _virtual_dom_custom_event_destroy(struct dom_event *evt)
 	_dom_custom_event_destroy((dom_custom_event *) evt);
 }
 
+/**
+ * Is this event a CustomEvent?
+ *
+ * Exact-class check via the file-private vtable, the way the UI, mouse and
+ * keyboard variants do it. dom_event_is_custom() cannot answer this: its
+ * `custom` flag is only ever set to false.
+ *
+ * A binding needs the answer to pick the JS prototype, and it has to be
+ * available before initCustomEvent() has run -- which is the whole point,
+ * since that method lives on the prototype being picked.
+ */
+bool _dom_event_is_custom_event(struct dom_event *evt)
+{
+	return evt != NULL && evt->vtable == &_event_vtable;
+}
+
 /*----------------------------------------------------------------------*/
 /* The public API */
 

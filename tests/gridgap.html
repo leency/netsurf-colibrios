@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>grid/flex gap properties</title>
+<style>
+body { font-family: sans-serif; padding: 16px; }
+.g { display: grid; grid-template-columns: repeat(3, 1fr); width: 600px;
+     background: #eee; }
+.g > div { background: #cde; padding: 4px; }
+
+/* Legacy grid-* spellings: what hellomagazine's card grid actually ships. */
+#a { grid-gap: 48px; grid-row-gap: 40px; }
+/* Modern shorthand, two values: row then column. */
+#b { gap: 40px 48px; }
+/* Single-axis longhands. */
+#c { row-gap: 40px; column-gap: 48px; }
+/* One value sets both axes. */
+#d { gap: 48px; }
+/* Column flex: the main-axis gap is row-gap, not column-gap. */
+#e { display: flex; flex-direction: column; row-gap: 24px; column-gap: 90px;
+     width: 200px; background: #eee; }
+#e > div { background: #cde; }
+
+#out { font-family: monospace; white-space: pre; }
+</style>
+</head>
+<body>
+<div class="g" id="a"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div></div>
+<p></p>
+<div class="g" id="b"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div></div>
+<p></p>
+<div class="g" id="c"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div></div>
+<p></p>
+<div class="g" id="d"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div></div>
+<p></p>
+<div id="e"><div>1</div><div>2</div><div>3</div></div>
+
+<h3>results</h3>
+<div id="out">running...</div>
+<script>
+/* Layout is deferred, so measure in onload: at parse time every offset* is 0. */
+window.onload = function () {
+	var lines = [], fails = 0;
+	function near(a, b) { return Math.abs(a - b) <= 2; }
+	function check(name, got, want) {
+		var ok = near(got, want);
+		if (!ok) fails++;
+		lines.push((ok ? "PASS " : "FAIL ") + name + ": " + got + " (want " + want + ")");
+	}
+	["a", "b", "c", "d"].forEach(function (id) {
+		var grid = document.getElementById(id), kids = grid.children;
+		/* A zero-sized cell means layout never ran; the gaps below would
+		   then all read 0 and look like real failures. */
+		check(id + " cell measured", kids[0].offsetWidth > 0 ? 1 : 0, 1);
+		/* Column gap: left edge of cell 2 minus right edge of cell 1. */
+		check(id + " column-gap",
+			kids[1].offsetLeft - (kids[0].offsetLeft + kids[0].offsetWidth),
+			48);
+		/* Row gap: top of cell 4 minus bottom of cell 1. */
+		check(id + " row-gap",
+			kids[3].offsetTop - (kids[0].offsetTop + kids[0].offsetHeight),
+			id === "d" ? 48 : 40);
+		/* The grid must start flush with its container, not inset by a gap. */
+		check(id + " no leading gap", kids[0].offsetLeft, grid.offsetLeft);
+	});
+	(function () {
+		var kids = document.getElementById("e").children;
+		check("e cell measured", kids[0].offsetHeight > 0 ? 1 : 0, 1);
+		check("e main gap (column flex uses row-gap)",
+			kids[1].offsetTop - (kids[0].offsetTop + kids[0].offsetHeight), 24);
+	})();
+	lines.push(fails === 0 ? "ALL PASS" : fails + " FAILED");
+	document.getElementById("out").textContent = lines.join("\n");
+};
+</script>
+</body>
+</html>

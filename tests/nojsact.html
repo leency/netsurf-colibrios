@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>No-script activation: label / details</title>
+<meta name="ns-sweep" content="manual">
+<style>
+body { font: 16px sans-serif; margin: 20px; max-width: 640px; }
+h2 { font-size: 16px; margin: 24px 0 6px; }
+.hint { color: #666; font-size: 13px; margin: 0 0 8px; }
+
+/* --- shared panel look ------------------------------------------------ */
+.panel { display: none; background: #cfc; border: 2px solid #2a2;
+         padding: 8px; margin-top: 6px; }
+.panel::before { content: "OPEN \2713 "; font-weight: bold; }
+.btn { display: inline-block; background: #24d; color: #fff;
+       padding: 6px 12px; cursor: pointer; }
+
+/* --- 1: brave.com's menu: display:none checkbox, label, sibling rule --- */
+.hidden { display: none; }
+#c1:checked ~ .panel { display: block; }
+#c1:checked ~ .toggle .btn { background: #a00; }
+
+/* --- 2: label wrapping its control, no for= --------------------------- */
+#c2:checked ~ .panel { display: block; }
+
+/* --- 3: visible checkbox clicked directly ----------------------------- */
+#c3:checked ~ .panel { display: block; }
+
+/* --- 4: radio group --------------------------------------------------- */
+#r1:checked ~ .p1, #r2:checked ~ .p2 { display: block; }
+
+/* --- 5/6: details ----------------------------------------------------- */
+details { border: 2px solid #888; padding: 0 8px; margin-bottom: 4px; }
+summary { cursor: pointer; padding: 8px 0; list-style: none; font-weight: bold; }
+summary::-webkit-details-marker { display: none; }
+.mark::before { content: "+ "; }
+details[open] .mark::before { content: "\2212 "; }
+details[open] > summary { color: #060; }
+</style>
+</head>
+<body>
+
+<h1>No-script activation</h1>
+<p class="hint">Every case below is pure HTML + CSS. Nothing here needs
+JavaScript; each one should work with scripting switched off.</p>
+
+<h2>1. label[for] &rarr; display:none checkbox (brave.com's menu)</h2>
+<p class="hint">The input generates no box at all, so only the label can be
+clicked. Expect the panel to appear and the button to turn red.</p>
+<div>
+  <input type="checkbox" id="c1" class="hidden">
+  <label for="c1" class="toggle"><span class="btn">Menu</span></label>
+  <div class="panel">panel 1 &mdash; label[for] reached a boxless checkbox</div>
+</div>
+
+<h2>2. label wrapping its control (no for=)</h2>
+<p class="hint">Clicking the words must toggle the checkbox next to them.</p>
+<div>
+  <label><input type="checkbox" id="c2"> click this text, not the box
+    <span class="panel">panel 2 &mdash; implicit label association</span>
+  </label>
+</div>
+
+<h2>3. checkbox clicked directly</h2>
+<p class="hint">Regression guard: this always toggled, but the sibling rule
+used to be left selecting against the old state, so nothing appeared.</p>
+<div>
+  <input type="checkbox" id="c3"> <span>toggle me</span>
+  <div class="panel">panel 3 &mdash; :checked ~ after a direct click</div>
+</div>
+
+<h2>4. radio group</h2>
+<p class="hint">Turning one on must turn the other off, panels following.</p>
+<div>
+  <input type="radio" name="r" id="r1"> <label for="r1">one</label>
+  <input type="radio" name="r" id="r2"> <label for="r2">two</label>
+  <div class="panel p1">panel 4a &mdash; radio one</div>
+  <div class="panel p2">panel 4b &mdash; radio two</div>
+</div>
+
+<h2>5. details / summary accordion</h2>
+<p class="hint">Click a heading: it opens, the + becomes &minus;, and the
+heading turns green. The second one starts open, so it should close.</p>
+<details>
+  <summary><span class="mark"></span>Is this a real disclosure widget?</summary>
+  <p>Yes &mdash; the body is not boxed at all until <code>open</code> is set.</p>
+</details>
+<details open>
+  <summary><span class="mark"></span>Does it start open?</summary>
+  <p>This one does, and clicking the heading must close it again.</p>
+</details>
+<details>
+  <summary><span class="mark"></span>Nested content survives?</summary>
+  <ul><li>list item</li><li>another, with <b>markup</b></li></ul>
+</details>
+
+<h2>6. precedence inside a summary</h2>
+<p class="hint">The link must navigate; clicking anywhere else on the heading
+must toggle instead.</p>
+<details>
+  <summary><span class="mark"></span>heading with a
+    <a href="nojs.html#went">link</a> in it</summary>
+  <p id="went">If you landed here the link won, which is correct.</p>
+</details>
+
+<h2>7. a second summary is not a widget</h2>
+<p class="hint">Only the first summary discloses; the second is ordinary
+content and must stay hidden while closed.</p>
+<details>
+  <summary><span class="mark"></span>first summary (this one toggles)</summary>
+  <summary>second summary &mdash; content, not a widget</summary>
+  <p>body text</p>
+</details>
+
+</body>
+</html>

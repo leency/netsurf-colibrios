@@ -1,0 +1,525 @@
+/* HTML select element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLSelectElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+#include "html/box.h"
+#include "html/form_internal.h"
+#include "html/box_construct.h"
+
+/* Assigning to selectedIndex has to move the rendered widget too, not just
+ * the DOM: the gadget keeps its own copy of which option is current and the
+ * text drawn in the box comes from that.  Going through the core selection
+ * path keeps all three in step; it is the scripted variant, so -- unlike the
+ * user picking an item -- it fires no input/change events.
+ */
+static void nsk_select_set_index(dom_node *node, int32_t idx)
+{
+	struct box *box = box_for_node(node);
+
+	if (box != NULL && box->gadget != NULL) {
+		form_select_set_index(box->gadget, (int)idx);
+		return;
+	}
+
+	/* Not rendered (display:none), or the page is still parsing and no
+	 * box exists yet -- there is no gadget to keep in step, so the DOM is
+	 * the whole story.
+	 */
+	dom_html_select_element_set_selected_index(
+		(struct dom_html_select_element *)node, idx);
+}
+
+%}
+
+init HTMLSelectElement(struct dom_html_element *html_select_element::html_element);
+
+getter HTMLSelectElement::disabled();
+setter HTMLSelectElement::disabled();
+
+getter HTMLSelectElement::multiple();
+setter HTMLSelectElement::multiple();
+
+getter HTMLSelectElement::name();
+setter HTMLSelectElement::name();
+
+getter HTMLSelectElement::type();
+
+/* Same displayed-first-option rule as selectedIndex: options set through
+ * innerHTML carry no selectedness, libdom then reports no value at all, and
+ * a page that keys its filter on select.value ("*" = all images, tail512)
+ * matched nothing.  Report the first option's value for a non-multiple
+ * select instead. */
+getter HTMLSelectElement::value()
+%{
+	dom_html_select_element *sel =
+		(dom_html_select_element *)((node_private_t *)priv)->node;
+	dom_string *val = NULL;
+	dom_exception exc;
+
+	exc = dom_html_select_element_get_value(sel, &val);
+	if (exc != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+
+	if (val == NULL) {
+		bool multiple = false;
+		struct dom_html_options_collection *coll = NULL;
+		dom_node *opt = NULL;
+
+		if (dom_html_select_element_get_multiple(sel, &multiple) ==
+			    DOM_NO_ERR && multiple == false &&
+		    dom_html_select_element_get_options(sel, &coll) ==
+			    DOM_NO_ERR && coll != NULL) {
+			if (dom_html_options_collection_item(coll, 0, &opt) ==
+				    DOM_NO_ERR && opt != NULL) {
+				if (dom_html_option_element_get_value(
+					    (dom_html_option_element *)opt,
+					    &val) != DOM_NO_ERR) {
+					val = NULL;
+				}
+				dom_node_unref(opt);
+			}
+			dom_html_options_collection_unref(coll);
+		}
+	}
+
+	return nsq_dom_string_take(ctx, val, false);
+%}
+
+
+getter HTMLSelectElement::selectedIndex()
+%{
+	dom_exception exc;
+	int32_t idx = -1;
+
+	exc = dom_html_select_element_get_selected_index(
+		(struct dom_html_select_element *)((node_private_t *)priv)->node,
+		&idx);
+	if (exc != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+
+	/* No option carries selectedness, but a non-multiple select with
+	 * options always displays its first one -- that is what is selected,
+	 * so report 0, not -1. */
+	if (idx < 0) {
+		bool multiple = false;
+		uint32_t len = 0;
+
+		if (dom_html_select_element_get_multiple(
+			    (struct dom_html_select_element *)
+			    ((node_private_t *)priv)->node,
+			    &multiple) == DOM_NO_ERR &&
+		    multiple == false &&
+		    dom_html_select_element_get_length(
+			    (struct dom_html_select_element *)
+			    ((node_private_t *)priv)->node,
+			    &len) == DOM_NO_ERR &&
+		    len > 0) {
+			idx = 0;
+		}
+	}
+
+	return JS_NewInt32(ctx, idx);
+%}
+
+
+setter HTMLSelectElement::selectedIndex()
+%{
+	int32_t idx;
+
+	if (JS_ToInt32(ctx, &idx, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_select_set_index(((node_private_t *)priv)->node, idx);
+	return JS_UNDEFINED;
+%}
+
+
+/* select.value = "x" selects the first option carrying that value, and
+ * selects nothing when none does.  It goes the same way as selectedIndex
+ * rather than through libdom directly, so the widget follows.
+ */
+setter HTMLSelectElement::value()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct dom_html_options_collection *coll = NULL;
+	size_t want_len = 0;
+	const char *want;
+	uint32_t i, len = 0;
+	int32_t found = -1;
+
+	if (dom_html_select_element_get_options(
+		    (struct dom_html_select_element *)node,
+		    &coll) != DOM_NO_ERR || coll == NULL) {
+		return JS_UNDEFINED;
+	}
+	want = JS_ToCStringLen(ctx, &want_len, val);
+	if (want == NULL) {
+		dom_html_options_collection_unref(coll);
+		return JS_EXCEPTION;
+	}
+
+	if (dom_html_options_collection_get_length(coll, &len) != DOM_NO_ERR) {
+		len = 0;
+	}
+
+	for (i = 0; i < len && found < 0; i++) {
+		dom_node *opt = NULL;
+		dom_string *ds_val = NULL;
+
+		if (dom_html_options_collection_item(coll, i, &opt) !=
+		    DOM_NO_ERR || opt == NULL) {
+			continue;
+		}
+
+		if (dom_html_option_element_get_value(
+			    (struct dom_html_option_element *)opt,
+			    &ds_val) == DOM_NO_ERR && ds_val != NULL) {
+			if (dom_string_byte_length(ds_val) == want_len &&
+			    memcmp(dom_string_data(ds_val), want, want_len) == 0) {
+				found = (int32_t)i;
+			}
+			dom_string_unref(ds_val);
+		}
+
+		dom_node_unref(opt);
+	}
+
+	dom_html_options_collection_unref(coll);
+	JS_FreeCString(ctx, want);
+
+	nsk_select_set_index(node, found);
+	return JS_UNDEFINED;
+%}
+
+
+getter HTMLSelectElement::length()
+%{
+	uint32_t len = 0;
+
+	if (dom_html_select_element_get_length((struct dom_html_select_element *)((node_private_t *)priv)->node, &len) != DOM_NO_ERR) {
+		len = 0;
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+
+getter HTMLSelectElement::options()
+%{
+	struct dom_html_options_collection *coll = NULL;
+	JSValue r;
+
+	if (dom_html_select_element_get_options((struct dom_html_select_element *)((node_private_t *)priv)->node, &coll) != DOM_NO_ERR ||
+	    coll == NULL) {
+		return JS_UNDEFINED;
+	}
+	r = nsq_html_options_collection___new(ctx,
+			(struct dom_html_collection *)coll);
+	dom_html_options_collection_unref(coll);
+	return r;
+%}
+
+
+method HTMLSelectElement::item()
+%{
+	struct dom_html_options_collection *coll = NULL;
+	dom_node *node = NULL;
+	uint32_t idx;
+
+	if (JS_ToUint32(ctx, &idx, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_html_select_element_get_options((struct dom_html_select_element *)((node_private_t *)priv)->node, &coll) != DOM_NO_ERR ||
+	    coll == NULL) {
+		return JS_NULL;
+	}
+	if (dom_html_options_collection_item(coll, idx, &node) != DOM_NO_ERR) {
+		node = NULL;
+	}
+	dom_html_options_collection_unref(coll);
+	return nsq_node_take(ctx, node);
+%}
+
+
+/* add(element, before): before may be a node, an index into options (the
+ * old DOM2 signature), or null/absent to append. */
+method HTMLSelectElement::add()
+%{
+	struct dom_html_select_element *select = (struct dom_html_select_element *)((node_private_t *)priv)->node;
+	dom_node *el, *before = NULL;
+	dom_exception exc;
+
+	el = nsq_arg_node(ctx, argv[0], "HTMLSelectElement", "add", 1);
+	if (el == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (JS_IsNumber(argv[1])) {
+		struct dom_html_options_collection *coll = NULL;
+		uint32_t idx;
+
+		if (JS_ToUint32(ctx, &idx, argv[1]) < 0) {
+			return JS_EXCEPTION;
+		}
+		if (dom_html_select_element_get_options(select, &coll) ==
+				DOM_NO_ERR && coll != NULL) {
+			dom_html_options_collection_item(coll, idx, &before);
+			dom_html_options_collection_unref(coll);
+		}
+	} else if (!nsq_is_nullish(argv[1])) {
+		before = nsq_to_node(argv[1]);
+		if (before != NULL) {
+			dom_node_ref(before);
+		}
+	}
+	exc = dom_html_select_element_add(select, el, before);
+	if (before != NULL) {
+		dom_node_unref(before);
+	}
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "add");
+	}
+	return JS_UNDEFINED;
+%}
+
+
+/* Owning <form> element (same rationale as HTMLInputElement::form). */
+/* The owner is a POSITION, not a stored pointer: the `form` content
+ * attribute names one by id, and failing that it is the nearest ancestor
+ * form. libdom's own `form` field is filled in only by the HTML parser, so a
+ * control that script created -- or CLONED, which is how every Lit component
+ * is stamped -- has none of its own; asking libdom returned the form of
+ * whatever the clone was made FROM. nsk_form_owner() is the spec's rule and
+ * is what the other form-associated elements already use. */
+getter HTMLSelectElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLSelectElement::required()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "required");
+%}
+
+setter HTMLSelectElement::required()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "required", val);
+%}
+
+getter HTMLSelectElement::autofocus()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "autofocus");
+%}
+
+setter HTMLSelectElement::autofocus()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "autofocus", val);
+%}
+
+getter HTMLSelectElement::autocomplete()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete");
+%}
+
+setter HTMLSelectElement::autocomplete()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete", val);
+%}
+
+/* ---- constraint validation ----------------------------------------------
+ *
+ * Implemented once in nsk_forms.c and wired up on every control, because the
+ * IDL has always claimed all of this and nothing answered: `validity` read
+ * back as undefined while `'validity' in element` said true. */
+
+getter HTMLSelectElement::willValidate()
+%{
+	return JS_NewBool(ctx, nsk_will_validate(((node_private_t *)priv)->node));
+%}
+
+getter HTMLSelectElement::validity()
+%{
+	return nsk_push_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLSelectElement::validationMessage()
+%{
+	return nsk_push_validation_message(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLSelectElement::checkValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* reportValidity() differs only by showing the user the message; this front
+ * end has no validation bubble, so the two coincide. */
+method HTMLSelectElement::reportValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLSelectElement::setCustomValidity()
+%{
+	return nsk_set_custom_validity(ctx, ((node_private_t *)priv)->node, argv[0]);
+%}
+
+/* select.selectedOptions -- the selected <option>s, in tree order.
+ *
+ * The idiomatic way to read a multi-select, and the shortest way to read a
+ * single one (`sel.selectedOptions[0].dataset.x`).  It was undefined, so
+ * both threw.  A plain array, as querySelectorAll returns here: not live,
+ * but length and indexing answer the same. */
+getter HTMLSelectElement::selectedOptions()
+%{
+	dom_html_options_collection *options = NULL;
+	uint32_t len = 0, i, out = 0;
+	JSValue arr = JS_NewArray(ctx);
+
+	if (JS_IsException(arr)) {
+		return arr;
+	}
+	if (dom_html_select_element_get_options((struct dom_html_select_element *)((node_private_t *)priv)->node, &options) != DOM_NO_ERR ||
+	    options == NULL) {
+		return arr;
+	}
+	if (dom_html_options_collection_get_length(options, &len) !=
+			DOM_NO_ERR) {
+		len = 0;
+	}
+	for (i = 0; i < len; i++) {
+		dom_node *opt = NULL;
+		bool selected = false;
+
+		if (dom_html_options_collection_item(options, i, &opt) !=
+				DOM_NO_ERR || opt == NULL) {
+			continue;
+		}
+		if (dom_html_option_element_get_selected(
+			    (dom_html_option_element *)opt,
+			    &selected) == DOM_NO_ERR && selected) {
+			JS_SetPropertyUint32(ctx, arr, out++,
+					     nsq_node(ctx, opt));
+		}
+		dom_node_unref(opt);
+	}
+	dom_html_options_collection_unref(options);
+	return arr;
+%}
+
+/* size reflects the content attribute; the default is 0, which the DOM uses
+ * to mean "the UA decides" rather than "no rows". */
+getter HTMLSelectElement::size()
+%{
+	dom_string *val = NULL;
+	long n = 0;
+
+	if (dom_element_get_attribute(
+		    (dom_element *)((node_private_t *)priv)->node,
+		    corestring_dom_size, &val) == DOM_NO_ERR && val != NULL) {
+		char buf[16];
+		size_t len = dom_string_byte_length(val);
+
+		if (len >= sizeof(buf)) {
+			len = sizeof(buf) - 1;
+		}
+		memcpy(buf, dom_string_data(val), len);
+		buf[len] = '\0';
+		dom_string_unref(val);
+		n = strtol(buf, NULL, 10);
+		if (n < 0) {
+			n = 0;
+		}
+	}
+
+	return JS_NewInt32(ctx, (int32_t)n);
+%}
+
+setter HTMLSelectElement::size()
+%{
+	double v;
+
+	if (JS_ToFloat64(ctx, &v, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	nsk_el_set_attr_double(((node_private_t *)priv)->node, corestring_dom_size, v);
+	return JS_UNDEFINED;
+%}
+
+/* labels: see nsk_element_labels() in netsurf.bnd. */
+getter HTMLSelectElement::labels()
+%{
+	return nsk_element_labels(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* Assigning select.length truncates the option list -- `sel.length = 0` is
+ * the standard idiom for emptying a dropdown before refilling it, and with
+ * the setter a stub the old options stayed and the new ones doubled up. */
+setter HTMLSelectElement::length()
+%{
+	struct dom_html_select_element *select = (struct dom_html_select_element *)((node_private_t *)priv)->node;
+	uint32_t want, len = 0;
+
+	if (JS_ToUint32(ctx, &want, val) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_html_select_element_get_length(select, &len) != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+	while (len > want) {
+		len--;
+		if (dom_html_select_element_remove(select, len) != DOM_NO_ERR)
+			break;
+	}
+	return JS_UNDEFINED;
+%}
+
+method HTMLSelectElement::namedItem()
+%{
+	struct dom_html_options_collection *coll = NULL;
+	dom_string *name = NULL;
+	dom_node *node = NULL;
+
+	if (nsq_to_dom_string(ctx, argv[0], &name) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_html_select_element_get_options((struct dom_html_select_element *)((node_private_t *)priv)->node, &coll) == DOM_NO_ERR &&
+	    coll != NULL) {
+		dom_html_options_collection_named_item(coll, name, &node);
+		dom_html_options_collection_unref(coll);
+	}
+	dom_string_unref(name);
+	return nsq_node_take(ctx, node);
+%}
+
+/* remove(index) -- and remove() with no argument is the ChildNode mixin,
+ * removing the select itself, which is the disambiguation the spec makes. */
+method HTMLSelectElement::remove()
+%{
+	int32_t idx;
+
+	/* no argument: ChildNode.remove() of the select itself */
+	if (argc == 0) {
+		return nsk_child_node_remove(ctx, ((node_private_t *)priv)->node);
+	}
+	if (JS_ToInt32(ctx, &idx, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_html_select_element_remove((struct dom_html_select_element *)((node_private_t *)priv)->node, idx);
+	return JS_UNDEFINED;
+%}

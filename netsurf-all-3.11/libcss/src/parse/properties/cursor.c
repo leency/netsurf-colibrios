@@ -12,6 +12,53 @@
 #include "parse/properties/properties.h"
 #include "parse/properties/utils.h"
 
+/* Is this the image-set() function (CSS Images 4 section 4.3)? */
+static bool cursor_is_image_set(css_language *c, const css_token *token)
+{
+	bool match = false;
+
+	return token != NULL && token->type == CSS_TOKEN_FUNCTION &&
+			lwc_string_caseless_isequal(token->idata,
+				c->strings[IMAGE_SET], &match) == lwc_error_ok &&
+			match;
+}
+
+/*
+ * Read an image-set() the parser has just stepped into, to its closing
+ * parenthesis, and resolve its first url() as the image. The resolutions
+ * and the type() annotations are stepped over: one platform, one cursor.
+ */
+static css_error cursor_image_set_uri(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		lwc_string **uri)
+{
+	const css_token *token;
+	int depth = 1;
+	css_error error;
+
+	*uri = NULL;
+	while (depth > 0) {
+		token = parserutils_vector_iterate(vector, ctx);
+		if (token == NULL)
+			return CSS_INVALID;
+		if (token->type == CSS_TOKEN_FUNCTION) {
+			depth++;
+		} else if (tokenIsChar(token, '(')) {
+			depth++;
+		} else if (tokenIsChar(token, ')')) {
+			depth--;
+		} else if (*uri == NULL && depth == 1 &&
+				(token->type == CSS_TOKEN_URI ||
+				 token->type == CSS_TOKEN_STRING)) {
+			error = c->sheet->resolve(c->sheet->resolve_pw,
+					c->sheet->url, token->idata, uri);
+			if (error != CSS_OK)
+				return error;
+		}
+	}
+	return (*uri != NULL) ? CSS_OK : CSS_INVALID;
+}
+
 /**
  * Parse cursor
  *
@@ -44,7 +91,8 @@ css_error css__parse_cursor(css_language *c,
 	token = parserutils_vector_iterate(vector, ctx);
 	if ((token == NULL) ||
 	    (token->type != CSS_TOKEN_IDENT &&
-	     token->type != CSS_TOKEN_URI)) {
+	     token->type != CSS_TOKEN_URI &&
+	     !cursor_is_image_set(c, token))) {
 		*ctx = orig_ctx;
 		return CSS_INVALID;
 	}
@@ -63,17 +111,29 @@ css_error css__parse_cursor(css_language *c,
 #define CSS_APPEND(CSSVAL) css__stylesheet_style_append(result, first?buildOPV(CSS_PROP_CURSOR, 0, CSSVAL):CSSVAL)
 
 
-		/* URI* */
-		while (token != NULL && token->type == CSS_TOKEN_URI) {
+		/* [ <url> | image-set() ] [<x> <y>]? ',' ... */
+		while (token != NULL && (token->type == CSS_TOKEN_URI ||
+				cursor_is_image_set(c, token))) {
 			lwc_string *uri;
 			uint32_t uri_snumber;
 
-			error = c->sheet->resolve(c->sheet->resolve_pw,
-					c->sheet->url,
-					token->idata, &uri);
-			if (error != CSS_OK) {
-				*ctx = orig_ctx;
-				return error;
+			if (token->type != CSS_TOKEN_URI) {
+				/* image-set(<image> <resolution>, ...): the
+				 * first url() inside is the cursor. */
+				error = cursor_image_set_uri(c, vector, ctx,
+						&uri);
+				if (error != CSS_OK) {
+					*ctx = orig_ctx;
+					return error;
+				}
+			} else {
+				error = c->sheet->resolve(c->sheet->resolve_pw,
+						c->sheet->url,
+						token->idata, &uri);
+				if (error != CSS_OK) {
+					*ctx = orig_ctx;
+					return error;
+				}
 			}
 
 			error = css__stylesheet_string_add(c->sheet,
@@ -98,6 +158,23 @@ css_error css__parse_cursor(css_language *c,
 
 			consumeWhitespace(vector, ctx);
 
+			/* An optional hotspot: two numbers (CSS UI 3
+			 * section 7.1.1). It has nowhere to go -- the
+			 * platform cursor is not drawn from the image -- so
+			 * it is read and dropped. */
+			token = parserutils_vector_peek(vector, *ctx);
+			if (token != NULL && token->type == CSS_TOKEN_NUMBER) {
+				parserutils_vector_iterate(vector, ctx);
+				consumeWhitespace(vector, ctx);
+				token = parserutils_vector_iterate(vector, ctx);
+				if (token == NULL ||
+						token->type != CSS_TOKEN_NUMBER) {
+					*ctx = orig_ctx;
+					return CSS_INVALID;
+				}
+				consumeWhitespace(vector, ctx);
+			}
+
 			/* Expect ',' */
 			token = parserutils_vector_iterate(vector, ctx);
 			if (token == NULL || tokenIsChar(token, ',') == false) {
@@ -107,10 +184,11 @@ css_error css__parse_cursor(css_language *c,
 
 			consumeWhitespace(vector, ctx);
 
-			/* Expect either URI or IDENT */
+			/* Expect either URI, image-set() or IDENT */
 			token = parserutils_vector_iterate(vector, ctx);
 			if (token == NULL || (token->type != CSS_TOKEN_IDENT &&
-					token->type != CSS_TOKEN_URI)) {
+					token->type != CSS_TOKEN_URI &&
+					!cursor_is_image_set(c, token))) {
 				*ctx = orig_ctx;
 				return CSS_INVALID;
 			}
@@ -188,6 +266,82 @@ css_error css__parse_cursor(css_language *c,
 					token->idata, c->strings[PROGRESS],
 					&match) == lwc_error_ok && match)) {
 				error=CSS_APPEND(CURSOR_PROGRESS);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[NONE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_NONE);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[CONTEXT_MENU],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_CONTEXT_MENU);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[CELL],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_CELL);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[VERTICAL_TEXT],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_VERTICAL_TEXT);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[ALIAS],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_ALIAS);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[COPY],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_COPY);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[NO_DROP],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_NO_DROP);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[NOT_ALLOWED],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_NOT_ALLOWED);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[EW_RESIZE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_EW_RESIZE);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[NS_RESIZE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_NS_RESIZE);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[NESW_RESIZE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_NESW_RESIZE);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[NWSE_RESIZE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_NWSE_RESIZE);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[COL_RESIZE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_COL_RESIZE);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[ROW_RESIZE],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_ROW_RESIZE);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[ALL_SCROLL],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_ALL_SCROLL);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[GRAB],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_GRAB);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[GRABBING],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_GRABBING);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[ZOOM_IN],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_ZOOM_IN);
+			} else if ((lwc_string_caseless_isequal(
+					token->idata, c->strings[ZOOM_OUT],
+					&match) == lwc_error_ok && match)) {
+				error=CSS_APPEND(CURSOR_ZOOM_OUT);
 			} else {
 				error =  CSS_INVALID;
 			}

@@ -1,0 +1,50 @@
+/* Event Target binding for browser using QuickJS and libdom
+ *
+ * Copyright 2016 Daniel Silverstone <dsilvers@digital-scurf.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* The listener lists and the dispatch live in qjs_events.c. */
+class EventTarget {
+	private bool is_node;
+	private struct nsq_evtype *evtypes;
+};
+
+init EventTarget()
+%{
+	priv->is_node = false;
+	priv->evtypes = NULL;
+%}
+
+fini EventTarget()
+%{
+	nsq_evtypes_free(rt, &priv->evtypes);
+%}
+
+gcmark EventTarget()
+%{
+	nsq_evtypes_mark(rt, priv->evtypes, mark_func);
+%}
+
+method EventTarget::addEventListener()
+%{
+	return nsq_add_event_listener(ctx, this_val, priv, argc, argv);
+%}
+
+method EventTarget::removeEventListener()
+%{
+	return nsq_remove_event_listener(ctx, priv, argc, argv);
+%}
+
+method EventTarget::dispatchEvent()
+%{
+	if (argc < 1) {
+		return nsq_throw_argc(ctx, "EventTarget", "dispatchEvent",
+				      1, argc);
+	}
+	return nsq_dispatch_event(ctx, this_val, priv, argv[0]);
+%}

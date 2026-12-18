@@ -1,0 +1,65 @@
+/* HTML table section element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init HTMLTableSectionElement(struct dom_html_element *html_table_section_element::html_element);
+
+getter HTMLTableSectionElement::align();
+setter HTMLTableSectionElement::align();
+
+getter HTMLTableSectionElement::chOff();
+setter HTMLTableSectionElement::chOff();
+
+getter HTMLTableSectionElement::ch();
+setter HTMLTableSectionElement::ch();
+
+getter HTMLTableSectionElement::vAlign();
+setter HTMLTableSectionElement::vAlign();
+
+getter HTMLTableSectionElement::rows()
+%{
+	dom_html_collection *coll = NULL;
+
+	if (dom_html_table_section_element_get_rows((dom_html_table_section_element *)((node_private_t *)priv)->node, &coll) != DOM_NO_ERR || coll == NULL) {
+		return JS_UNDEFINED;
+	}
+	return nsk_collection(ctx, coll);
+%}
+
+/* The index defaults to -1 (append). */
+method HTMLTableSectionElement::insertRow()
+%{
+	dom_html_element *el = NULL;
+	dom_exception err;
+	int32_t index = -1;
+
+	if (!JS_IsUndefined(argv[0]) && JS_ToInt32(ctx, &index, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_html_table_section_element_insert_row((dom_html_table_section_element *)((node_private_t *)priv)->node, index, &el);
+	if (err != DOM_NO_ERR || el == NULL) {
+		return nsq_throw_dom(ctx, err, "insertRow");
+	}
+	return nsq_node_take(ctx, (dom_node *)el);
+%}
+
+method HTMLTableSectionElement::deleteRow()
+%{
+	dom_exception err;
+	int32_t index;
+
+	if (JS_ToInt32(ctx, &index, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_html_table_section_element_delete_row((dom_html_table_section_element *)((node_private_t *)priv)->node, index);
+	if (err != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, err, "deleteRow");
+	}
+	return JS_UNDEFINED;
+%}

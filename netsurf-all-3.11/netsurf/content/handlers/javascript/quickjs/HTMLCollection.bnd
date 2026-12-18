@@ -1,0 +1,118 @@
+/* HTMLCollection binding for browser using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class HTMLCollection {
+	private struct dom_html_collection *coll;
+};
+
+init HTMLCollection(struct dom_html_collection *coll)
+%{
+	priv->coll = coll;
+	dom_html_collection_ref(coll);
+%}
+
+fini HTMLCollection()
+%{
+	dom_html_collection_unref(priv->coll);
+%}
+
+getter HTMLCollection::length()
+%{
+	uint32_t len = 0;
+
+	if (dom_html_collection_get_length(priv->coll, &len) != DOM_NO_ERR) {
+		len = 0;
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+method HTMLCollection::item()
+%{
+	dom_node *node = NULL;
+	uint32_t i;
+
+	if (JS_ToUint32(ctx, &i, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_html_collection_item(priv->coll, i, &node) != DOM_NO_ERR) {
+		node = NULL;
+	}
+	return nsq_node_take(ctx, node);
+%}
+
+/* HTMLOptionsCollection and HTMLFormControlsCollection inherit HTMLCollection,
+ * but WebIDL has each of them redeclare one inherited member -- length and
+ * namedItem respectively -- which makes nsgenbind emit an own, unimplemented
+ * stub on the child prototype that shadows the working parent one.  The
+ * damage is not limited to the member itself: makeListProxy bounds-checks
+ * indexed access against `length`, so a select's options[i] silently yields
+ * undefined while options.item(i) works.  Forward them to the base.
+ */
+getter HTMLOptionsCollection::length()
+%{
+	uint32_t len = 0;
+
+	if (dom_html_collection_get_length(priv->parent.coll, &len) != DOM_NO_ERR) {
+		len = 0;
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+/* One control of that id or name is the element; two or more are a
+ * RadioNodeList over this collection (HTML). */
+method HTMLFormControlsCollection::namedItem()
+%{
+	dom_string *name = NULL;
+	dom_node *node = NULL;
+	JSValue r;
+	uint32_t n;
+
+	if (nsq_to_dom_string(ctx, argv[0], &name) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (dom_string_byte_length(name) == 0) {
+		dom_string_unref(name);
+		return JS_NULL;
+	}
+	r = nsq_radio_node_list___new(ctx, NULL, priv->parent.coll, name);
+	dom_string_unref(name);
+	if (JS_IsException(r)) {
+		return r;
+	}
+	n = 0;
+	nsq_nodelist_length(nsq_unwrap(r, NSQ_CLASS_NODE_LIST), &n);
+	if (n == 0) {
+		JS_FreeValue(ctx, r);
+		return JS_NULL;
+	}
+	if (n == 1) {
+		node = nsq_nodelist_item(nsq_unwrap(r, NSQ_CLASS_NODE_LIST), 0);
+		JS_FreeValue(ctx, r);
+		return nsq_node_take(ctx, node);
+	}
+	return r;
+%}
+
+method HTMLCollection::namedItem()
+%{
+	dom_string *name = NULL;
+	dom_node *node = NULL;
+	dom_exception err;
+
+	if (nsq_to_dom_string(ctx, argv[0], &name) < 0) {
+		return JS_EXCEPTION;
+	}
+	err = dom_html_collection_named_item(priv->coll, name, &node);
+	dom_string_unref(name);
+	if (err != DOM_NO_ERR) {
+		node = NULL;
+	}
+	return nsq_node_take(ctx, node);
+%}

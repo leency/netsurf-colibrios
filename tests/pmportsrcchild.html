@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<title>port handshake child</title>
+<!-- A helper pmportsrc.html loads, not a fixture: alone it reports nothing. -->
+<meta name="ns-sweep" content="helper">
+<body style="font:12px sans-serif;margin:4px;background:#eef">
+<div id="log">child loaded</div>
+<script>
+/* The initiator, as the reCAPTCHA anchor is: open a channel, ship port2 to
+ * the embedder, and start talking on port1 IMMEDIATELY -- in the same task,
+ * before the message carrying port2 has been delivered anywhere. The far end
+ * therefore does not exist yet when the first request is written, and the
+ * router has to hold it until the port lands.
+ */
+function say(t) {
+  document.getElementById('log').textContent = t;
+  try { console.log('PMPORTSRC child: ' + t); } catch (e) { }
+}
+
+/* Opened on its own there is no embedder to hand the port to, and the wait
+ * that follows looks exactly like a failure. Say which it is. */
+if (window.parent === window) {
+  say('this is the frame half of pmportsrc.html - open THAT, not this');
+  throw new Error('pmportsrcchild.html opened directly');
+}
+
+var chan = new MessageChannel();
+var replies = 0;
+
+chan.port1.onmessage = function (e) {
+  replies++;
+  say('reply ' + JSON.stringify(e.data));
+  try {
+    console.log('PMPORTSRC ' + (e.data && e.data.reply === 1 ?
+      'PASS the initiator got its answer back' :
+      'FAIL answer had the wrong payload'));
+  } catch (ignored) { }
+};
+
+window.parent.postMessage({ token: 'ns-port-setup' }, '*', [chan.port2]);
+chan.port1.postMessage({ n: 1 });
+say('shipped port2 and posted n=1 in the same task');
+
+window.setTimeout(function () {
+  if (replies === 0) {
+    try {
+      console.log('PMPORTSRC FAIL the initiator never got an answer');
+    } catch (e) { }
+    say('no answer');
+  }
+}, 20000);
+</script>
+</body>

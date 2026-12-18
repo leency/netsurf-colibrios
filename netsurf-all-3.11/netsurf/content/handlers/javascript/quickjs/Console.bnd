@@ -1,0 +1,751 @@
+/* Console binding for browser using QuickJS and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ * Copyright 2015 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class Console {
+      private unsigned int group;
+      private JSValue timers;	/* label -> start, monotonic ms */
+      private JSValue counts;	/* label -> count */
+      prologue %{
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <nsutils/time.h>
+#include "netsurf/browser_window.h"
+
+/* How much JSON one console call may spend on its object arguments, and how
+ * many times the SAME message gets the full allowance. */
+#define CONSOLE_DUMP_BUDGET 2000
+#define CONSOLE_REPEAT_BUDGET 160
+#define CONSOLE_REPEAT_FULL 8
+#define CONSOLE_SEEN_SLOTS 64
+
+/**
+ * Budget for serialising this call's object arguments, cut down once the
+ * same message has been logged often enough to have said all it can.
+ *
+ * A framework in dev mode repeats one warning per component. browserscore.dev
+ * renders a component per feature, so Vue's "textContent prop will override
+ * its children" arrives 1161 times, each carrying the offending component's
+ * props -- the whole feature tree behind reactive proxies. Even bounded to
+ * 2000 characters, walking a Vue proxy costs a track() per property read, and
+ * those 1161 calls came to 89 SECONDS: the JS watchdog interrupted the module
+ * mid-render at 118s and the page came out blank (2026-09-05).
+ *
+ * The first few carry everything; the rest keep their text and lose their
+ * arguments, and say so. Keyed on the first argument, which for every logger
+ * of this shape is the message and for none of them is the varying part.
+ *
+ * The table is per context -- a page gets a fresh one, so nothing carries
+ * over from the last -- and round-robins over a fixed set of slots, so a page
+ * logging endless distinct strings cannot grow it.
+ */
+static size_t console_dump_budget(JSContext *ctx, JSValueConst first,
+				  unsigned int *repeat)
+{
+	static JSContext *seen_ctx = NULL;
+	static struct {
+		uint32_t hash;
+		unsigned int count;
+	} seen[CONSOLE_SEEN_SLOTS];
+	static unsigned int seen_next = 0;
+	const char *s;
+	size_t len = 0, n, i;
+	uint32_t hash = 2166136261u;
+
+	*repeat = 0;
+
+	if (!JS_IsString(first)) {
+		return CONSOLE_DUMP_BUDGET;
+	}
+	s = JS_ToCStringLen(ctx, &len, first);
+	if (s == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return CONSOLE_DUMP_BUDGET;
+	}
+	if (len == 0) {
+		JS_FreeCString(ctx, s);
+		return CONSOLE_DUMP_BUDGET;
+	}
+
+	if (ctx != seen_ctx) {
+		seen_ctx = ctx;
+		memset(seen, 0, sizeof(seen));
+		seen_next = 0;
+	}
+
+	/* FNV-1a over the head of the message. A collision costs one line its
+	 * arguments, which is why the length goes in too. */
+	n = (len > 256) ? 256 : len;
+	for (i = 0; i < n; i++) {
+		hash ^= (uint32_t)(unsigned char) s[i];
+		hash *= 16777619u;
+	}
+	JS_FreeCString(ctx, s);
+	hash ^= (uint32_t) len;
+	if (hash == 0) {
+		hash = 1;
+	}
+
+	for (i = 0; i < CONSOLE_SEEN_SLOTS; i++) {
+		if (seen[i].hash != hash) {
+			continue;
+		}
+		if (seen[i].count < UINT_MAX) {
+			seen[i].count++;
+		}
+		if (seen[i].count > CONSOLE_REPEAT_FULL) {
+			*repeat = seen[i].count;
+			return CONSOLE_REPEAT_BUDGET;
+		}
+		return CONSOLE_DUMP_BUDGET;
+	}
+
+	seen[seen_next].hash = hash;
+	seen[seen_next].count = 1;
+	seen_next = (seen_next + 1) % CONSOLE_SEEN_SLOTS;
+
+	return CONSOLE_DUMP_BUDGET;
+}
+
+/* ---- the line being built ---- */
+
+struct console_line {
+	char *buf;
+	size_t len, cap;
+	bool spaced;		/* a separator is owed before the next piece */
+};
+
+static void cl_put(struct console_line *l, const char *s, size_t n)
+{
+	if (l->len + n + 1 > l->cap) {
+		size_t cap = (l->cap != 0) ? l->cap : 128;
+		char *nb;
+
+		while (l->len + n + 1 > cap) {
+			cap *= 2;
+		}
+		nb = realloc(l->buf, cap);
+		if (nb == NULL) {
+			return;
+		}
+		l->buf = nb;
+		l->cap = cap;
+	}
+	memcpy(l->buf + l->len, s, n);
+	l->len += n;
+	l->buf[l->len] = '\0';
+}
+
+static void cl_puts(struct console_line *l, const char *s)
+{
+	cl_put(l, s, strlen(s));
+}
+
+/* A value as text, the way String() spells it -- except that it never
+ * throws: console.log(undefined), a Symbol, or an object whose toString
+ * throws are all ordinary calls, and the page's own error handling must not
+ * die inside its log line (compressor.io reports a failed upload through
+ * console.error() of an undefined). */
+static void cl_put_string(JSContext *ctx, struct console_line *l,
+			  JSValueConst v)
+{
+	JSValue s;
+	const char *c;
+	size_t n;
+
+	if (JS_IsSymbol(v)) {
+		/* String(sym) is "Symbol(description)"; ToString throws */
+		JSValue d = JS_GetPropertyStr(ctx, v, "description");
+
+		cl_puts(l, "Symbol(");
+		if (JS_IsString(d)) {
+			cl_put_string(ctx, l, d);
+		}
+		JS_FreeValue(ctx, d);
+		cl_puts(l, ")");
+		return;
+	}
+	s = JS_ToString(ctx, v);
+	if (JS_IsException(s)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		cl_puts(l, "[unstringifiable]");
+		return;
+	}
+	c = JS_ToCStringLen(ctx, &n, s);
+	JS_FreeValue(ctx, s);
+	if (c == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		cl_puts(l, "[unstringifiable]");
+		return;
+	}
+	cl_put(l, c, n);
+	JS_FreeCString(ctx, c);
+}
+
+/* An Error is its message and its stack.
+ *
+ * React and Next.js report a crashed render with console.error(err), and its
+ * string is the bare message -- "TypeError: not a function" with no hint
+ * which call it was. The stack is the only thing that makes such a report
+ * actionable, and QuickJS keeps only the frames in it, so both are written.
+ * "An object carrying a string stack" is the test that matters. */
+static bool cl_put_error(JSContext *ctx, struct console_line *l,
+			 JSValueConst v)
+{
+	JSValue stack = JS_GetPropertyStr(ctx, v, "stack");
+	const char *c;
+	size_t n;
+
+	if (JS_IsException(stack)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return false;
+	}
+	if (!JS_IsString(stack)) {
+		JS_FreeValue(ctx, stack);
+		return false;
+	}
+	cl_put_string(ctx, l, v);
+	c = JS_ToCStringLen(ctx, &n, stack);
+	JS_FreeValue(ctx, stack);
+	if (c != NULL) {
+		if (n > 0) {
+			cl_puts(l, "\n");
+			cl_put(l, c, n);
+		}
+		JS_FreeCString(ctx, c);
+	}
+	return true;
+}
+
+/* An object argument as JSON, bounded DURING the walk.
+ *
+ * A plain object stringifies to "[object Object]", the least informative
+ * thing it could say, and pages log their diagnostics as objects:
+ * rozetka.com.ua rejects every API response with
+ *   console.error('APP_ERROR:', 'Response validation error', e)
+ * where the third argument is the one naming what was wrong.
+ *
+ * The bound is shared by the whole call and applied as the walk goes, not to
+ * its result: a page can hand console.* the root of an enormous graph (Vue's
+ * dev build reports a warning with the component's raw props, which on
+ * browserscore.dev is the whole feature tree behind reactive proxies; 41 such
+ * warnings once cost 177 seconds). consoleJson() in generics.js counts as it
+ * emits and stops when the budget is gone. A serialiser giving up (a cycle, a
+ * toJSON that throws) is not a page error: the exception is dropped and the
+ * value written as a string instead. */
+static void cl_put_object(JSContext *ctx, struct console_line *l,
+			  JSValueConst v, size_t *json_left)
+{
+	JSValue fn, args[2], r;
+
+	if (cl_put_error(ctx, l, v)) {
+		return;
+	}
+
+	fn = nsq_generic(ctx, "consoleJson");
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = (JSValue) v;
+		args[1] = JS_NewFloat64(ctx, (double) *json_left);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 2, (JSValueConst *)args);
+		JS_FreeValue(ctx, fn);
+		if (JS_IsException(r)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		} else if (JS_IsString(r)) {
+			size_t n = 0;
+			const char *c = JS_ToCStringLen(ctx, &n, r);
+
+			if (c != NULL) {
+				cl_put(l, c, n);
+				JS_FreeCString(ctx, c);
+				*json_left = (n >= *json_left) ? 0 :
+						*json_left - n;
+				JS_FreeValue(ctx, r);
+				return;
+			}
+		}
+		JS_FreeValue(ctx, r);
+	} else {
+		JS_FreeValue(ctx, fn);
+	}
+	cl_put_string(ctx, l, v);
+}
+
+/* One argument, in the form the console shows it. */
+static void cl_put_arg(JSContext *ctx, struct console_line *l,
+		       JSValueConst v, size_t *json_left)
+{
+	if (l->spaced) {
+		cl_puts(l, " ");
+	}
+	l->spaced = true;
+	if (JS_IsObject(v) && !JS_IsFunction(ctx, v)) {
+		cl_put_object(ctx, l, v, json_left);
+	} else {
+		cl_put_string(ctx, l, v);
+	}
+}
+
+/* A number from a global parse function (parseInt / parseFloat), as text:
+ * the %d, %i and %f conversions are defined as exactly those calls. */
+static void cl_put_parsed(JSContext *ctx, struct console_line *l,
+			  const char *fname, JSValueConst v, bool radix)
+{
+	JSValue global = JS_GetGlobalObject(ctx);
+	JSValue fn = JS_GetPropertyStr(ctx, global, fname);
+	JSValue args[2], r;
+
+	JS_FreeValue(ctx, global);
+	if (JS_IsSymbol(v)) {
+		cl_puts(l, "NaN");
+		JS_FreeValue(ctx, fn);
+		return;
+	}
+	args[0] = (JSValue) v;
+	args[1] = JS_NewInt32(ctx, 10);
+	r = JS_Call(ctx, fn, JS_UNDEFINED, radix ? 2 : 1,
+		    (JSValueConst *)args);
+	JS_FreeValue(ctx, fn);
+	if (JS_IsException(r)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		cl_puts(l, "NaN");
+		return;
+	}
+	cl_put_string(ctx, l, r);
+	JS_FreeValue(ctx, r);
+}
+
+/**
+ * The console standard's Logger and Formatter: the first argument, when it is
+ * a string, consumes one following argument per %s %d %i %f %o %O %c (%% is a
+ * literal %); every argument left over is appended after a space.
+ */
+static void console_format(JSContext *ctx, struct console_line *l, int argc,
+			   JSValueConst *argv, size_t *json_left)
+{
+	int next = 1, i;
+	const char *fmt, *p, *end;
+	size_t flen;
+
+	if (argc == 0) {
+		return;
+	}
+	if (!JS_IsString(argv[0]) || argc == 1) {
+		for (i = 0; i < argc; i++) {
+			cl_put_arg(ctx, l, argv[i], json_left);
+		}
+		return;
+	}
+
+	fmt = JS_ToCStringLen(ctx, &flen, argv[0]);
+	if (fmt == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return;
+	}
+	if (l->spaced) {
+		cl_puts(l, " ");
+	}
+	l->spaced = true;
+	end = fmt + flen;
+	for (p = fmt; p < end; p++) {
+		char spec;
+
+		if (*p != '%' || p + 1 >= end) {
+			cl_put(l, p, 1);
+			continue;
+		}
+		spec = p[1];
+		if (spec == '%') {
+			cl_put(l, "%", 1);
+			p++;
+			continue;
+		}
+		if (strchr("sdifoOc", spec) == NULL || next >= argc) {
+			cl_put(l, p, 1);
+			continue;
+		}
+		switch (spec) {
+		case 's':
+			cl_put_string(ctx, l, argv[next]);
+			break;
+		case 'd':
+		case 'i':
+			cl_put_parsed(ctx, l, "parseInt", argv[next], true);
+			break;
+		case 'f':
+			cl_put_parsed(ctx, l, "parseFloat", argv[next], false);
+			break;
+		case 'o':
+		case 'O':
+			if (JS_IsObject(argv[next]) &&
+			    !JS_IsFunction(ctx, argv[next])) {
+				cl_put_object(ctx, l, argv[next], json_left);
+			} else {
+				cl_put_string(ctx, l, argv[next]);
+			}
+			break;
+		case 'c':
+			/* CSS for the devtools; a text log has no use for it */
+			break;
+		}
+		next++;
+		p++;
+	}
+	JS_FreeCString(ctx, fmt);
+
+	for (i = next; i < argc; i++) {
+		cl_put_arg(ctx, l, argv[i], json_left);
+	}
+}
+
+/**
+ * Write one console line: the group indent, an optional prefix (a label, a
+ * count), then the arguments.
+ */
+static void write_log_entry(JSContext *ctx, unsigned int group,
+			    browser_window_console_flags flags,
+			    const char *prefix, int argc, JSValueConst *argv)
+{
+	struct console_line l = { NULL, 0, 0, false };
+	unsigned int repeat = 0;
+	size_t json_left;
+	window_private_t *win;
+	unsigned int u;
+
+	json_left = console_dump_budget(ctx, argc > 0 ? argv[0] : JS_UNDEFINED,
+					&repeat);
+
+	for (u = 0; u < group; ++u) {
+		cl_puts(&l, " ");
+	}
+	if (prefix != NULL) {
+		cl_puts(&l, prefix);
+		l.spaced = true;
+	}
+
+	/* A repeat keeps its text and loses its arguments, and says so,
+	 * rather than leaving a line that looks like it never had any. */
+	if (repeat > 0) {
+		char note[64];
+
+		console_format(ctx, &l, 1, argv, &json_left);
+		snprintf(note, sizeof(note),
+			 " [same message x%u, arguments omitted]", repeat);
+		cl_puts(&l, note);
+	} else {
+		console_format(ctx, &l, argc, argv, &json_left);
+	}
+
+	win = nsq_global_this(ctx, JS_UNDEFINED);
+	if (win == NULL || win->win == NULL || win->closed_down ||
+	    browser_window_console_log(win->win, BW_CS_SCRIPT_CONSOLE,
+				       l.buf != NULL ? l.buf : "", l.len,
+				       flags) != NSERROR_OK) {
+		NSLOG(netsurf, DEBUG, "Unable to log: %s",
+		      l.buf != NULL ? l.buf : "");
+	}
+	free(l.buf);
+}
+
+/* A label table, created when first needed. Null-prototype, so a label like
+ * "toString" or "__proto__" is just a label. */
+static JSValue console_table(JSContext *ctx, JSValue *slot)
+{
+	if (!JS_IsObject(*slot)) {
+		*slot = JS_NewObjectProto(ctx, JS_NULL);
+	}
+	return *slot;
+}
+
+static double console_now(void)
+{
+	uint64_t ms = 0;
+
+	if (nsu_getmonotonic_ms(&ms) != NSUERROR_OK) {
+		return 0;
+	}
+	return (double) ms;
+}
+
+/* timeLog() and timeEnd() are one routine: report the elapsed time against
+ * the label, and for timeEnd() disarm it. */
+static JSValue console_time_report(JSContext *ctx, unsigned int group, JSValue *timers,
+				   int argc, JSValueConst *argv, bool end)
+{
+	JSValue t = console_table(ctx, timers);
+	const char *label = JS_IsUndefined(argv[0]) ? NULL :
+			    JS_ToCString(ctx, argv[0]);
+	const char *key = label != NULL ? label : "default";
+	JSValue start;
+	char line[320];
+	double t0;
+
+	if (!JS_IsUndefined(argv[0]) && label == NULL) {
+		return JS_EXCEPTION;
+	}
+	start = JS_GetPropertyStr(ctx, t, key);
+	if (!JS_IsNumber(start)) {
+		snprintf(line, sizeof(line), "Timer '%.256s' does not exist",
+			 key);
+		write_log_entry(ctx, group, BW_CS_FLAG_LEVEL_WARN, line,
+				0, NULL);
+	} else {
+		JS_ToFloat64(ctx, &t0, start);
+		snprintf(line, sizeof(line), "%.256s: %.0f ms", key,
+			 console_now() - t0);
+		/* timeLog() carries its extra data after the time */
+		write_log_entry(ctx, group, BW_CS_FLAG_LEVEL_INFO, line,
+				end ? 0 : (argc > 1 ? argc - 1 : 0),
+				argv + 1);
+		if (end) {
+			JSAtom a = JS_NewAtom(ctx, key);
+
+			JS_DeleteProperty(ctx, t, a, 0);
+			JS_FreeAtom(ctx, a);
+		}
+	}
+	JS_FreeValue(ctx, start);
+	if (label != NULL) {
+		JS_FreeCString(ctx, label);
+	}
+	return JS_UNDEFINED;
+}
+%};
+};
+
+init Console ()
+%{
+	priv->group = 0;
+%}
+
+method Console::group ()
+%{
+	if (argc > 0) {
+		write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO, NULL,
+				argc, argv);
+	}
+	priv->group ++;
+	return JS_UNDEFINED;
+%}
+
+method Console::groupCollapsed ()
+%{
+	if (argc > 0) {
+		write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO, NULL,
+				argc, argv);
+	}
+	priv->group ++;
+	return JS_UNDEFINED;
+%}
+
+method Console::groupEnd ()
+%{
+	if (priv->group)
+		priv->group --;
+	return JS_UNDEFINED;
+%}
+
+method Console::info()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO, NULL,
+			argc, argv);
+	return JS_UNDEFINED;
+%}
+
+method Console::debug()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_DEBUG, NULL,
+			argc, argv);
+	return JS_UNDEFINED;
+%}
+
+method Console::error()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_ERROR, NULL,
+			argc, argv);
+	return JS_UNDEFINED;
+%}
+
+method Console::log()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_LOG, NULL,
+			argc, argv);
+	return JS_UNDEFINED;
+%}
+
+method Console::warn()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_WARN, NULL,
+			argc, argv);
+	return JS_UNDEFINED;
+%}
+
+method Console::dir()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO, NULL,
+			argc > 0 ? 1 : 0, argv);
+	return JS_UNDEFINED;
+%}
+
+method Console::dirxml()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO, NULL,
+			argc, argv);
+	return JS_UNDEFINED;
+%}
+
+/* No tabular rendering here; an object argument is already written as JSON,
+ * which is the useful half. */
+method Console::table()
+%{
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO, NULL,
+			argc > 0 ? 1 : 0, argv);
+	return JS_UNDEFINED;
+%}
+
+method Console::clear()
+%{
+	priv->group = 0;
+	return JS_UNDEFINED;
+%}
+
+method Console::trace ()
+%{
+	JSValue err = JS_NewError(ctx);
+	JSValue stack = JS_GetPropertyStr(ctx, err, "stack");
+	const char *s = JS_IsString(stack) ? JS_ToCString(ctx, stack) : NULL;
+	char *prefix = NULL;
+
+	if (s != NULL) {
+		size_t n = strlen(s);
+
+		prefix = malloc(n + 8);
+		if (prefix != NULL) {
+			snprintf(prefix, n + 8, "Trace\n%s", s);
+		}
+		JS_FreeCString(ctx, s);
+	}
+	JS_FreeValue(ctx, stack);
+	JS_FreeValue(ctx, err);
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO,
+			prefix != NULL ? prefix : "Trace", argc, argv);
+	free(prefix);
+	return JS_UNDEFINED;
+%}
+
+/* console.assert(cond, ...) logs only when cond is falsy, and is otherwise a
+ * no-op -- but it has to EXIST. v86 (copy.sh/v86) asserts the size of its
+ * state structures at module top level, so a missing assert threw "not a
+ * function" out of the very first statement and took the whole 262K bundle
+ * with it; the page rendered fine and the Start Emulation button simply had
+ * no handler. */
+method Console::assert()
+%{
+	if (argc > 0 && JS_ToBool(ctx, argv[0]) == 1) {
+		return JS_UNDEFINED;
+	}
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_ERROR,
+			argc > 1 ? "Assertion failed:" : "Assertion failed",
+			argc > 1 ? argc - 1 : 0, argv + 1);
+	return JS_UNDEFINED;
+%}
+
+method Console::count()
+%{
+	JSValue t = console_table(ctx, &priv->counts);
+	const char *label = JS_IsUndefined(argv[0]) ? NULL :
+			    JS_ToCString(ctx, argv[0]);
+	const char *key = label != NULL ? label : "default";
+	JSValue old;
+	uint32_t count = 0;
+	char line[300];
+
+	if (!JS_IsUndefined(argv[0]) && label == NULL) {
+		return JS_EXCEPTION;
+	}
+	old = JS_GetPropertyStr(ctx, t, key);
+	if (JS_IsNumber(old)) {
+		JS_ToUint32(ctx, &count, old);
+	}
+	JS_FreeValue(ctx, old);
+	count++;
+	JS_SetPropertyStr(ctx, t, key, JS_NewUint32(ctx, count));
+	snprintf(line, sizeof(line), "%.256s: %u", key, (unsigned) count);
+	if (label != NULL) {
+		JS_FreeCString(ctx, label);
+	}
+	write_log_entry(ctx, priv->group, BW_CS_FLAG_LEVEL_INFO, line, 0,
+			NULL);
+	return JS_UNDEFINED;
+%}
+
+method Console::countReset()
+%{
+	JSValue t = console_table(ctx, &priv->counts);
+	const char *label = JS_IsUndefined(argv[0]) ? NULL :
+			    JS_ToCString(ctx, argv[0]);
+	JSAtom a;
+
+	if (!JS_IsUndefined(argv[0]) && label == NULL) {
+		return JS_EXCEPTION;
+	}
+	a = JS_NewAtom(ctx, label != NULL ? label : "default");
+	JS_DeleteProperty(ctx, t, a, 0);
+	JS_FreeAtom(ctx, a);
+	if (label != NULL) {
+		JS_FreeCString(ctx, label);
+	}
+	return JS_UNDEFINED;
+%}
+
+method Console::time()
+%{
+	JSValue t = console_table(ctx, &priv->timers);
+	const char *label = JS_IsUndefined(argv[0]) ? NULL :
+			    JS_ToCString(ctx, argv[0]);
+
+	if (!JS_IsUndefined(argv[0]) && label == NULL) {
+		return JS_EXCEPTION;
+	}
+	JS_SetPropertyStr(ctx, t, label != NULL ? label : "default",
+			  JS_NewFloat64(ctx, console_now()));
+	if (label != NULL) {
+		JS_FreeCString(ctx, label);
+	}
+	return JS_UNDEFINED;
+%}
+
+
+method Console::timeLog()
+%{
+	return console_time_report(ctx, priv->group, &priv->timers, argc,
+				   argv, false);
+%}
+
+method Console::timeEnd()
+%{
+	return console_time_report(ctx, priv->group, &priv->timers, argc,
+				   argv, true);
+%}
+
+/* Adds a marker to a devtools performance timeline. There is no such
+ * timeline here, so the correct behaviour is to accept the call and do
+ * nothing -- but the call has to exist. Instrumentation wrappers invoke it
+ * unguarded (`console.timeStamp(name)` straight after a mark), and
+ * "Console.timeStamp is not a function" then propagates out of the wrapper
+ * and kills the code it was measuring. */
+method Console::timeStamp()
+%{
+	return JS_UNDEFINED;
+%}

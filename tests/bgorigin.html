@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>background positioning area</title>
+<meta name="ns-sweep" content="visual">
+<style>
+  body { font: 14px monospace; margin: 8px; background: #fff; }
+  /* A 20x20 red dot placed at 100% 100%. background-origin defaults to
+   * padding-box, so the dot's far corner must meet the PADDING box's far
+   * corner -- 10px inside the border, not flush with the border's outer
+   * edge. A dot touching the outer corner means the positioning area is the
+   * border box. Acid3 puts its red 20x20 square at `99.8392283% 1px` inside
+   * a 1px-bordered <body>, so a border-box area moves it one pixel. */
+  .b { width: 100px; height: 100px; border: 10px solid black;
+       padding: 0; margin: 0 20px 20px 0; display: inline-block;
+       background-repeat: no-repeat;
+       background-image: url(data:image/gif;base64,R0lGODlhFAAUAIABAP8AAP///yH5BAEAAAEALAAAAAAUABQAAAIchI+py+0Po5y02ouz3rz7D4biSJbmiabqyrYFADs=); }
+  #br { background-position: 100% 100%; }
+  #tl { background-position: 0% 0%; }
+  #c  { background-position: 50% 50%; }
+  /* ...and the same with an explicit border-box origin, as the control that
+   * says the property is read at all. */
+  #bb { background-position: 100% 100%; background-origin: border-box; }
+</style>
+</head>
+<body>
+<p>100%/100%, 0/0, 50%/50% (padding-box origin) then an explicit border-box
+control. Reported relative to each box's border-box corner.</p>
+<div class="b" id="tl"></div><div class="b" id="br"></div
+><div class="b" id="c"></div><div class="b" id="bb"></div>
+<script>
+window.addEventListener('load', function () {
+  setTimeout(function () {
+    var ids = ['tl', 'br', 'c', 'bb'], i;
+    for (i = 0; i < ids.length; i++) {
+      var r = document.getElementById(ids[i]).getBoundingClientRect();
+      console.log('BGO ' + ids[i] + ' box=' + Math.round(r.left) + ',' +
+                  Math.round(r.top) + ' ' + Math.round(r.width) + 'x' +
+                  Math.round(r.height));
+    }
+    console.log('BGO done');
+  }, 600);
+});
+</script>
+</body>
+</html>

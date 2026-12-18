@@ -102,6 +102,9 @@ struct css_lexer
 		size_t dataLenForURL;	/**< Output length for "url(", for
 					 * rewinding */
 		int hexCount;		/**< Counter for reading hex digits */
+		bool numExpSeen;	/**< A number has taken its scientific
+					 * exponent, so a following 'e' is the
+					 * start of a unit */
 	} context;			/**< Context for the current state */
 
 	bool emit_comments;		/**< Whether to emit comment tokens */
@@ -487,7 +490,13 @@ css_error AtKeyword(css_lexer *lexer, css_token **token)
 	parserutils_error perror;
 	enum { Initial = 0, Escape = 1, NMChar = 2 };
 
-	/* ATKEYWORD = '@' ident
+	/* ATKEYWORD = '@' ident, and IDENT = [-]? nmstart nmchar*
+	 *
+	 * The leading hyphen used to be missing here, so every vendor-prefixed
+	 * at-rule -- `@-webkit-keyframes` above all, which is still the only
+	 * spelling a good many minified stylesheets emit -- lexed as a bare
+	 * '@' CHAR followed by an ident. The parser then saw no at-rule at
+	 * all, and the block went by as stray declarations.
 	 *
 	 * The '@' has been consumed.
 	 */
@@ -503,6 +512,26 @@ css_error AtKeyword(css_lexer *lexer, css_token **token)
 			return emitToken(lexer, CSS_TOKEN_CHAR, token);
 
 		c = *cptr;
+
+		if (c == '-') {
+			const uint8_t *nptr;
+			size_t nlen;
+
+			/* A hyphen only starts an ident if something that can
+			 * start one follows it; `@-` on its own is a CHAR. */
+			perror = parserutils_inputstream_peek(lexer->input,
+					lexer->bytesReadForToken + clen,
+					&nptr, &nlen);
+			if (perror != PARSERUTILS_OK ||
+					!startNMStart(*nptr))
+				return emitToken(lexer, CSS_TOKEN_CHAR, token);
+
+			APPEND(lexer, cptr, clen);
+
+			cptr = nptr;
+			clen = nlen;
+			c = *cptr;
+		}
 
 		if (!startNMStart(c))
 			return emitToken(lexer, CSS_TOKEN_CHAR, token);
@@ -636,6 +665,16 @@ css_error CDCOrIdentOrFunctionOrNPD(css_lexer *lexer, css_token **token)
 			APPEND(lexer, cptr, clen);
 
 			t->type = CSS_TOKEN_CDC;
+		} else if (startNMChar(c)) {
+			/* `--foo`: a custom property name. CSS Syntax 3 lets
+			 * an identifier begin with two dashes; CSS 2.1, which
+			 * this lexer otherwise follows, did not, so `--foo`
+			 * came out as CHAR '-' and the declaration around it
+			 * was discarded. The two dashes are already in the
+			 * token; carry on lexing it as an identifier. */
+			lexer->state = sIDENT;
+			lexer->substate = 0;
+			return IdentOrFunction(lexer, token);
 		} else {
 			/* Remove the '-' we read above */
 			lexer->bytesReadForToken -= 1;
@@ -1002,7 +1041,8 @@ css_error NumberOrPercentageOrDimension(css_lexer *lexer, css_token **token)
 	css_error error;
 	parserutils_error perror;
 	enum { Initial = 0, Dot = 1, MoreDigits = 2,
-		Suffix = 3, NMChars = 4, Escape = 5 };
+		Suffix = 3, NMChars = 4, Escape = 5,
+		Exponent = 6, ExpDigits = 7 };
 
 	/* NUMBER = num = [-+]? ([0-9]+ | [0-9]* '.' [0-9]+)
 	 * PERCENTAGE = num '%'
@@ -1014,6 +1054,8 @@ css_error NumberOrPercentageOrDimension(css_lexer *lexer, css_token **token)
 
 	switch (lexer->substate) {
 	case Initial:
+		lexer->context.numExpSeen = false;
+
 		error = consumeDigits(lexer);
 		if (error != CSS_OK)
 			return error;
@@ -1092,7 +1134,65 @@ css_error NumberOrPercentageOrDimension(css_lexer *lexer, css_token **token)
 			APPEND(lexer, cptr, clen);
 
 			return emitToken(lexer, CSS_TOKEN_PERCENTAGE, token);
-		} else if (!startNMStart(c)) {
+		}
+
+		/* CSS Syntax 3: a number may carry a scientific exponent, and
+		 * the generators lean on it -- Tailwind writes its "pill"
+		 * radius as `border-radius: 3.40282e38px` (FLT_MAX), which is
+		 * what `rounded-full` compiles to. Lexed as NUMBER + IDENT the
+		 * whole declaration was thrown away by error recovery, so
+		 * speedtest.net's GO button and its round icon frames came out
+		 * as squares.
+		 *
+		 * `e` also starts the `em`/`ex` units, so this only commits to
+		 * an exponent once a digit -- or a sign and a digit -- is
+		 * known to follow. Nothing has been appended at that point, so
+		 * a NEEDDATA from either peek simply re-enters this state. */
+		if ((c == 'e' || c == 'E') &&
+				lexer->context.numExpSeen == false) {
+			const uint8_t *nptr;
+			size_t nlen, off = lexer->bytesReadForToken + clen;
+			bool isexp = false;
+
+			perror = parserutils_inputstream_peek(lexer->input,
+					off, &nptr, &nlen);
+			if (perror != PARSERUTILS_OK &&
+					perror != PARSERUTILS_EOF)
+				return css_error_from_parserutils_error(perror);
+
+			if (perror == PARSERUTILS_OK) {
+				if (isDigit(*nptr)) {
+					isexp = true;
+				} else if (*nptr == '+' || *nptr == '-') {
+					const uint8_t *dptr;
+					size_t dlen;
+
+					perror = parserutils_inputstream_peek(
+							lexer->input,
+							off + nlen,
+							&dptr, &dlen);
+					if (perror != PARSERUTILS_OK &&
+					    perror != PARSERUTILS_EOF)
+						return
+						css_error_from_parserutils_error(
+								perror);
+
+					if (perror == PARSERUTILS_OK &&
+							isDigit(*dptr))
+						isexp = true;
+				}
+			}
+
+			if (isexp) {
+				lexer->context.numExpSeen = true;
+
+				APPEND(lexer, cptr, clen);
+
+				goto exponent;
+			}
+		}
+
+		if (!startNMStart(c)) {
 			return emitToken(lexer, CSS_TOKEN_NUMBER, token);
 		}
 
@@ -1132,6 +1232,34 @@ css_error NumberOrPercentageOrDimension(css_lexer *lexer, css_token **token)
 		}
 
 		goto nmchars;
+	case Exponent:
+	exponent:
+		lexer->substate = Exponent;
+
+		/* The digit that made this an exponent may be preceded by a
+		 * sign; the digits themselves are consumed by ExpDigits. */
+		perror = parserutils_inputstream_peek(lexer->input,
+				lexer->bytesReadForToken, &cptr, &clen);
+		if (perror != PARSERUTILS_OK && perror != PARSERUTILS_EOF)
+			return css_error_from_parserutils_error(perror);
+
+		if (perror != PARSERUTILS_EOF) {
+			c = *cptr;
+
+			if (c == '+' || c == '-')
+				APPEND(lexer, cptr, clen);
+		}
+
+		/* Fall through */
+	case ExpDigits:
+		lexer->substate = ExpDigits;
+
+		error = consumeDigits(lexer);
+		if (error != CSS_OK)
+			return error;
+
+		/* A unit may still follow: `3.40282e38px` is one DIMENSION. */
+		goto suffix;
 	}
 
 	return emitToken(lexer, CSS_TOKEN_DIMENSION, token);

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>popover attribute</title>
+<meta name="ns-sweep" content="manual">
+<style>
+  body { font: 14px sans-serif; margin: 24px; }
+  .row { display: flex; gap: 12px; align-items: center; margin: 14px 0; }
+  .dropdown { display: contents; }
+  button { font: inherit; padding: 8px 16px; cursor: pointer;
+           background: #eee; border: 1px solid #999; border-radius: 4px; }
+
+  /* The two things one.com's header does, and the two this has to prove:
+     a `:has()` on an ANCESTOR of the panel, and `:not(:popover-open)` as
+     the panel's own hidden state. */
+  .dropdown:has(.panel:popover-open) button { background: #fff9e5; }
+  .dropdown:has(.panel:popover-open) .chevron { transform: rotate(180deg); }
+  .chevron { display: inline-block; transition: transform .2s; }
+
+  .panel { margin: 0; padding: 0; background: none; border: none;
+           overflow: visible; }
+  .panel:not(:popover-open) { display: none; }
+  .card { padding: 16px 20px; background: #fff; border: 1px solid #ccc;
+          border-radius: 12px; box-shadow: 0 4px 16px #0002; }
+
+  #manual { top: 40%; }
+  .state { font: 12px monospace; color: #555; }
+</style>
+
+<h1>popover</h1>
+
+<p>Each button below is a plain <code>&lt;button popovertarget=…&gt;</code>
+with no script anywhere on the page. Chrome opens all three with javascript
+switched off.</p>
+
+<div class="row">
+  <div class="dropdown">
+    <button popovertarget="p-auto" aria-expanded="false">
+      Auto popover <span class="chevron">v</span>
+    </button>
+    <div id="p-auto" popover="auto" class="panel">
+      <div class="card">
+        <b>auto</b> — closes on Escape, and on a click anywhere outside.<br>
+        <a href="#stay">A link in here must still be clickable.</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="row">
+  <button popovertarget="manual">Manual popover</button>
+  <button popovertarget="manual" popovertargetaction="hide">Close it</button>
+  <div id="manual" popover="manual" class="panel">
+    <div class="card">
+      <b>manual</b> — a click outside must NOT close this one. Only the
+      "Close it" button (<code>popovertargetaction=hide</code>) does.
+    </div>
+  </div>
+</div>
+
+<div class="row">
+  <button popovertarget="p-show" popovertargetaction="show">Show only</button>
+  <div id="p-show" popover="auto" class="panel">
+    <div class="card">
+      <b>show</b> — this button can only open. Escape or a click outside
+      closes it.
+    </div>
+  </div>
+</div>
+
+<h2 id="stay">What should happen</h2>
+<ol>
+  <li>Nothing is visible until a button is pressed: the UA sheet's
+      <code>[popover]:not(:popover-open){display:none}</code> hides all
+      three panels.</li>
+  <li>Pressing a button opens its panel over the page, and the auto one
+      tints its button and flips the chevron — that is the
+      <code>:has(… :popover-open)</code> on the ancestor.</li>
+  <li>Pressing the same button again closes it. Escape closes the topmost
+      auto panel. A click on the page background closes the auto panels
+      and leaves the manual one alone.</li>
+  <li>The log gets one <code>POPOVER show</code> / <code>POPOVER hide</code>
+      line per toggle.</li>
+</ol>

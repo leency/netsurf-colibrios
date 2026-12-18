@@ -1,0 +1,29 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tests",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8731",
+        "--directory",
+        "tests"
+      ],
+      "port": 8731
+    },
+    {
+      "name": "tests2",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8752",
+        "--directory",
+        "tests"
+      ],
+      "port": 8752
+    }
+  ]
+}

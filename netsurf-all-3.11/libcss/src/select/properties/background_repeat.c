@@ -22,7 +22,11 @@ css_error css__cascade_background_repeat(uint32_t opv, css_style *style,
 	UNUSED(style);
 
 	if (hasFlagValue(opv) == false) {
-		switch (getValue(opv)) {
+		if (getValue(opv) & BACKGROUND_REPEAT_AXES) {
+			/* the two-value form with space or round: the same
+			 * numbering on both sides of the cascade */
+			value = getValue(opv);
+		} else switch (getValue(opv)) {
 		case BACKGROUND_REPEAT_NO_REPEAT:
 			value = CSS_BACKGROUND_REPEAT_NO_REPEAT;
 			break;

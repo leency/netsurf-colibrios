@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>MacSurf — fixes141 (standard transform, simplified)</title>
+<style>
+  body {
+    font-family: Helvetica, sans-serif;
+    background: #f0f0f0;
+    color: #222;
+    margin: 16px;
+  }
+  h1 {
+    color: #003366;
+    font-size: 14pt;
+    margin: 0 0 4px 0;
+  }
+  .lede {
+    color: #666;
+    font-size: 8pt;
+    margin: 0 0 12px 0;
+  }
+  .card {
+    background: #fff;
+    border: 1px solid #ccc;
+    padding: 12px;
+    margin: 0 0 14px 0;
+  }
+  .card-title {
+    color: #003366;
+    font-size: 10pt;
+    font-weight: bold;
+    margin: 0 0 8px 0;
+  }
+  .expect {
+    color: #888;
+    font-style: italic;
+    font-size: 8pt;
+    margin: 8px 0 0 0;
+  }
+  .box {
+    display: inline-block;
+    width: 100px;
+    height: 50px;
+    background: #cde;
+    border: 2px solid #036;
+    color: #003366;
+    text-align: center;
+    line-height: 50px;
+    font-weight: bold;
+    margin-right: 24px;
+  }
+
+  /* fixes141 probes. Plain inline-block boxes, no flex container.
+   * Each pair has a vendor (-macsurf-transform) and a standard
+   * (transform) box that should render identically. */
+
+  .vendor-rotate    { -macsurf-transform: rotate(10deg); }
+  .standard-rotate  {          transform: rotate(10deg); }
+
+  .vendor-translate    { -macsurf-transform: translate(30px, 10px); }
+  .standard-translate  {          transform: translate(30px, 10px); }
+
+  .vendor-scale    { -macsurf-transform: scale(1.2); }
+  .standard-scale  {          transform: scale(1.2); }
+
+  .chain { transform: translate(20px, 5px) rotate(8deg) scale(1.1); }
+  .none  { transform: none; }
+
+  .both {
+    -macsurf-transform: rotate(5deg);
+             transform: rotate(15deg);
+  }
+</style>
+</head>
+<body>
+
+<h1>MacSurf — fixes141 (standard transform)</h1>
+<p class="lede">Standard CSS transform bridges into the existing
+fixes73 -macsurf-transform engine. Vendor and standard boxes should
+render identically.</p>
+
+<div class="card">
+  <p class="card-title">PROBE T1 — rotate(10deg)</p>
+  <div class="box vendor-rotate">vendor</div>
+  <div class="box standard-rotate">standard</div>
+  <p class="expect">EXPECT: both rotated 10 degrees identically.</p>
+</div>
+
+<div class="card">
+  <p class="card-title">PROBE T2 — translate(30px, 10px)</p>
+  <div class="box vendor-translate">vendor</div>
+  <div class="box standard-translate">standard</div>
+  <p class="expect">EXPECT: both shifted 30px right + 10px down
+  identically.</p>
+</div>
+
+<div class="card">
+  <p class="card-title">PROBE T3 — scale(1.2)</p>
+  <div class="box vendor-scale">vendor</div>
+  <div class="box standard-scale">standard</div>
+  <p class="expect">EXPECT: both 1.2x scaled identically.</p>
+</div>
+
+<div class="card">
+  <p class="card-title">PROBE T4 — chain (translate + rotate + scale)</p>
+  <div class="box chain">chain</div>
+  <p class="expect">EXPECT: visibly translated, rotated, and
+  scaled.</p>
+</div>
+
+<div class="card">
+  <p class="card-title">PROBE T5 — none</p>
+  <div class="box none">none</div>
+  <p class="expect">EXPECT: untransformed.</p>
+</div>
+
+<div class="card">
+  <p class="card-title">PROBE T6 — cascade (standard wins by source order)</p>
+  <div class="box both">both</div>
+  <p class="expect">EXPECT: rotate(15deg) -- standard wins because
+  it comes later.</p>
+</div>
+
+</body>
+</html>

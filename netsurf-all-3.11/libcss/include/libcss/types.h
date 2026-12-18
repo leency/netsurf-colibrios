@@ -99,6 +99,20 @@ typedef enum css_unit {
 	CSS_UNIT_VMAX               = 0x10,
 	CSS_UNIT_Q                  = 0x11,
 
+	/** Container query inline unit (`cqw`/`cqi`): a hundredth of the query
+	 * container's inline size. Like a percentage it is not a length until
+	 * layout supplies the basis, and unlike a percentage it means the same
+	 * thing -- a slice of the container's INLINE size -- in whichever
+	 * property it appears, so a `height` in cqw still measures against a
+	 * width. There is no `@container` rule support, so the client
+	 * approximates the query container with the containing block. */
+	CSS_UNIT_CQW                = 0x12,
+
+	/** A full circle. An angle unit, so it never reaches the length
+	 * conversions; it is here rather than beside DEG below because the
+	 * codes there are full and a unit must fit in five bits. */
+	CSS_UNIT_TURN               = 0x13,
+
 	CSS_UNIT_PCT                = 0x15,	/* Percentage */
 
 	CSS_UNIT_DEG                = 0x16,
@@ -109,7 +123,24 @@ typedef enum css_unit {
 	CSS_UNIT_S                  = 0x1a,
 
 	CSS_UNIT_HZ                 = 0x1b,
-	CSS_UNIT_KHZ                = 0x1c
+	CSS_UNIT_KHZ                = 0x1c,
+
+	/** A calc() expression pending resolution; the value is an index into
+	 * libcss's interned expression table. Never present in a computed
+	 * style handed to a client: css__compute_absolute_values() resolves
+	 * it along with the other relative units. */
+	CSS_UNIT_CALC               = 0x1d,
+
+	/** CSS Grid <flex> unit (`1fr`). Only ever appears inside
+	 * css_computed_grid_track values: it is a share of leftover space,
+	 * not a length, so it must never reach the length conversion
+	 * routines. */
+	CSS_UNIT_FR                 = 0x1e,
+
+	/** CSS_UNIT_CALC whose percentage part came from a container query
+	 * inline unit rather than a `%`. Resolved exactly like CSS_UNIT_CALC,
+	 * but against the inline basis -- see CSS_UNIT_CQW. */
+	CSS_UNIT_CALC_CQW           = 0x1f
 } css_unit;
 
 /**

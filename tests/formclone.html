@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>form owner across clones</title>
+<style>
+body { font: 14px sans-serif; margin: 12px; }
+td { padding: 2px 10px 2px 0; border-bottom: 1px solid #ddd; }
+.ok  { color: #060; }
+.bad { color: #c00; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<h3>form owner across clones</h3>
+
+<!--
+  The form owner is a POSITION, not a stored pointer: `form="id"` names one,
+  otherwise it is the nearest ancestor form, and a control that is nowhere has
+  none. libdom used to COPY the owner in _dom_html_*_element_copy_internal(),
+  so every clone pointed at the form it was cloned FROM.
+
+  That is invisible until something clones templates for a living. Lit parses
+  each template literal once into a detached <template> -- the parser gives the
+  controls in it an owner, the template's own <form> -- and then clones that
+  content per instance. archive.org's Wayback box submitted the prototype form
+  inside the template: no listener on it, so the component's handleSubmit()
+  never ran, nothing called preventDefault(), and the browser POSTed to the
+  page (the real form is `method="post"` with no action) and got a 405.
+-->
+
+<form id="parsed"><input id="pi" name="a"><button id="pb">go</button></form>
+
+<template id="tpl">
+  <form class="inner"><input class="ii" name="b"><select class="is"></select></form>
+</template>
+
+<form id="byid"></form>
+<input id="assoc" form="byid">
+
+<div id="mount"></div>
+<table id="out"></table>
+
+<script>
+var rows = [], bad = 0;
+
+function check(name, got, want) {
+  var ok = got === want;
+  if (!ok) { bad++; }
+  rows.push('<tr><td>' + name + '</td><td class="' + (ok ? 'ok' : 'bad') +
+            '">' + (ok ? 'OK' : 'FAIL got=' + got + ' want=' + want) +
+            '</td></tr>');
+}
+
+window.onload = function () {
+  var mount = document.getElementById('mount');
+
+  /* 1. The parser's own association, which was never in doubt. */
+  var parsed = document.getElementById('parsed');
+  check('parsed input.form', document.getElementById('pi').form, parsed);
+  check('parsed button.form', document.getElementById('pb').form, parsed);
+
+  /* 2. importNode of a <template>'s content -- the Lit shape. The clone must
+   *    answer with ITS form, never with the one still in the template. */
+  var tpl = document.getElementById('tpl');
+  var frag = document.importNode(tpl.content, true);
+  var stamped = frag.querySelector('form.inner');
+  mount.appendChild(frag);
+  check('imported input.form', mount.querySelector('.ii').form, stamped);
+  check('imported select.form', mount.querySelector('.is').form, stamped);
+  check('imported form is not the template one',
+        mount.querySelector('.ii').form === tpl.content.querySelector('form'),
+        false);
+
+  /* 3. The same again from the same template: two instances must not share
+   *    an owner, which is what a copied pointer produced. */
+  var frag2 = document.importNode(tpl.content, true);
+  var stamped2 = frag2.querySelector('form.inner');
+  mount.appendChild(frag2);
+  var inputs = mount.querySelectorAll('.ii');
+  check('two stamps, two owners', inputs[0].form === inputs[1].form, false);
+  check('second stamp owner', inputs[1].form, stamped2);
+
+  /* 4. cloneNode of a whole form. */
+  var cloned = parsed.cloneNode(true);
+  cloned.id = 'cloned';
+  mount.appendChild(cloned);
+  check('cloned form input.form', cloned.querySelector('input').form, cloned);
+
+  /* 5. A detached clone has NO owner until it is somewhere. */
+  var loose = parsed.querySelector('input').cloneNode(true);
+  check('detached clone has no form', loose.form, null);
+
+  /* 6. form="id" wins over position, and survives the clone. */
+  check('form= attribute', document.getElementById('assoc').form,
+        document.getElementById('byid'));
+
+  /* 7. The listener a component puts on ITS form is the one a submit must
+   *    reach; with a copied owner the event went to the prototype. */
+  var seen = null;
+  stamped.addEventListener('submit', function (e) {
+    e.preventDefault();
+    seen = e.currentTarget;
+  });
+  stamped.dispatchEvent(new Event('submit',
+                                  { bubbles: true, cancelable: true }));
+  check('submit reaches the stamped form', seen, stamped);
+
+  document.getElementById('out').innerHTML = rows.join('');
+  document.title = bad === 0 ? 'formclone PASS' : 'formclone FAIL ' + bad;
+  console.log('VERDICT ' + document.title);
+};
+</script>
+</body>
+</html>

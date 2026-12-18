@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta name="ns-sweep" content="visual">
+<!-- Incremental re-box exercise: three mutation flavours against separate
+     cards, fired after load so each hits the debounced re-box path.
+     Expected in NSDBG.TXT: "REBOXINC ok targets=..." lines and NO full
+     "REBOX start" after the initial conversion. F8 afterwards: card2 has
+     the inserted <p>, card3 lost its middle line, card4's text changed,
+     everything else identical. -->
+<html>
+<head>
+<style>
+  body { margin: 0; font: 14px sans-serif; }
+  .card { border: 2px solid #333; margin: 8px; padding: 8px; }
+  .flexy { display: flex; gap: 8px; }
+  .flexy > div { flex: 1; background: #ddf; }
+  .late { background: #dfd; }
+</style>
+</head>
+<body>
+  <div class="card" id="card1"><b>card1</b> untouched control</div>
+  <div class="card" id="card2"><b>card2</b> gets a child appended</div>
+  <div class="card" id="card3"><b>card3</b> loses a child
+    <p id="doomed">this paragraph is removed</p>
+    <p>this one stays</p>
+  </div>
+  <div class="card" id="card4"><b>card4</b> <span id="txt">text A</span></div>
+  <div class="card flexy" id="card5">
+    <div>flex item 1</div>
+    <div id="flexmut">flex item 2</div>
+  </div>
+  <div class="card" id="card6"><b>card6</b> untouched control at the bottom</div>
+
+<script>
+window.onload = function () {
+  var log = function (s) { try { console.log('INCREBOX ' + s); } catch (e) {} };
+
+  /* Wave 1: insertion. */
+  setTimeout(function () {
+    var p = document.createElement('p');
+    p.className = 'late';
+    p.textContent = 'inserted into card2';
+    document.getElementById('card2').appendChild(p);
+    log('wave1 insert done');
+  }, 300);
+
+  /* Wave 2: removal + text change, one debounce window. */
+  setTimeout(function () {
+    var d = document.getElementById('doomed');
+    d.parentNode.removeChild(d);
+    document.getElementById('txt').textContent = 'text B (changed)';
+    log('wave2 remove+text done');
+  }, 900);
+
+  /* Wave 3: mutation inside a flex container. */
+  setTimeout(function () {
+    var el = document.getElementById('flexmut');
+    var p = document.createElement('div');
+    p.textContent = 'flex item 3 (inserted)';
+    el.parentNode.appendChild(p);
+    log('wave3 flex insert done');
+  }, 1500);
+
+  /* Verify geometry after everything settled. */
+  setTimeout(function () {
+    var c2 = document.getElementById('card2');
+    var c6 = document.getElementById('card6');
+    log('card2 h=' + c2.offsetHeight + ' (expect > 40)');
+    log('card6 y=' + c6.getBoundingClientRect().top + ' (moved down = splice laid out)');
+    log('ALL WAVES DONE');
+  }, 2200);
+};
+</script>
+</body>
+</html>

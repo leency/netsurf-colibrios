@@ -45,6 +45,19 @@ typedef struct css_language {
 	/** Interned strings */
 	lwc_string **strings;
 
+	bool selector_test;		/**< Parsing a selector() test for
+					 * @supports: a selector that parses
+					 * but can never match is not
+					 * "supported" */
+
+	uint32_t sel_fn_depth;		/**< Nesting depth of `:is()` and
+					 * friends: inside one, a selector
+					 * ends at the closing parenthesis as
+					 * well as at a comma */
+
+	uint32_t sel_has_depth;		/**< Nesting depth of `:has()`, which
+					 * may not contain another */
+
 	lwc_string *default_namespace;	/**< Default namespace URI */
 	css_namespace *namespaces;	/**< Array of namespace mappings */
 	uint32_t num_namespaces;	/**< Number of namespace mappings */
@@ -53,6 +66,30 @@ typedef struct css_language {
 css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
 		void **language);
 css_error css__language_destroy(css_language *language);
+
+/**
+ * Determine whether a declaration is one this engine can parse
+ *
+ * \param c	   Parsing context
+ * \param property IDENT token naming the property
+ * \param value	   Vector holding exactly the declaration's value
+ * \param result   Pointer to location to receive the answer
+ * \return CSS_OK on success, appropriate error otherwise
+ */
+css_error css__language_test_declaration(css_language *c,
+		const css_token *property, const parserutils_vector *value,
+		bool *result);
+
+/**
+ * Determine whether a selector is one this engine can match
+ *
+ * \param c	  Parsing context
+ * \param vector  Vector holding exactly the selector
+ * \param result  Pointer to location to receive the answer
+ * \return CSS_OK on success, appropriate error otherwise
+ */
+css_error css__language_test_selector(css_language *c,
+		const parserutils_vector *vector, bool *result);
 
 /******************************************************************************
  * Helper functions                                                           *

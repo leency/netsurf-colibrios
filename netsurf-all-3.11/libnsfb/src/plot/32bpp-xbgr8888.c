@@ -64,9 +64,18 @@ static inline uint32_t colour_to_pixel(UNUSED nsfb_t *nsfb, nsfb_colour_t c)
  * \param pixel The pixel value
  * \return The netsurf colour value.
  */
+/* ColibriOS port: the surface buffer is consumed by ColibriOS fn 65 (32bpp)
+ * which wants 0x00RRGGBB pixels, blitted from a +1 byte offset (see
+ * libnsfb/src/surface/kolibri.c). So a pixel must be laid out in memory as
+ * [00, B, G, R] = 0xRRGGBB00. nsfb_colour_t is 0xAABBGGRR (R in the low byte),
+ * so we can't just return it verbatim (that stock identity gives a wrong
+ * channel order and the +1 blit then shows red/blue swapped). */
 static inline nsfb_colour_t pixel_to_colour(UNUSED nsfb_t *nsfb, uint32_t pixel)
 {
-        return pixel | 0xFF000000U;
+        return 0xFF000000U |
+               (((pixel >>  8) & 0xFFU) << 16) |   /* B */
+               (((pixel >> 16) & 0xFFU) <<  8) |   /* G */
+               ( (pixel >> 24) & 0xFFU);           /* R */
 }
 
 
@@ -79,7 +88,12 @@ static inline nsfb_colour_t pixel_to_colour(UNUSED nsfb_t *nsfb, uint32_t pixel)
  */
 static inline uint32_t colour_to_pixel(UNUSED nsfb_t *nsfb, nsfb_colour_t c)
 {
-        return c;
+        /* byte0 is the alpha of the previous pixel in the +1 blit:
+         * opaque, the kernel honours f65 alpha now */
+        return ((c & 0x000000FFU) << 24) |   /* R -> byte3 */
+               ((c & 0x0000FF00U) <<  8) |   /* G -> byte2 */
+               ((c & 0x00FF0000U) >>  8) |   /* B -> byte1 */
+               0xFFU;
 }
 
 #endif
@@ -97,6 +111,7 @@ const nsfb_plotter_fns_t _nsfb_32bpp_xbgr8888_plotters = {
         .bitmap_tiles = bitmap_tiles,
         .glyph8 = glyph8,
         .glyph1 = glyph1,
+        .glyph_lcd = glyph_lcd,
         .readrect = readrect,
 };
 

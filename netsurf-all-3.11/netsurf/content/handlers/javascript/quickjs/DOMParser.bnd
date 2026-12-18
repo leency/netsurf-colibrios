@@ -1,0 +1,123 @@
+/* DOMParser binding for browser using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * parseFromString builds a *detached* document: one with no browsing context,
+ * no scripts run, no subresources fetched. That is what the spec asks for and
+ * also all this port can offer -- the returned document has no html_content
+ * behind it, so it can be walked, queried and serialised, but not laid out or
+ * navigated.
+ *
+ * There is only one parser here: hubbub, an HTML parser. Asking it for XML
+ * gives the same tree with different error handling, and pretending otherwise
+ * by accepting "text/xml" and returning an HTML parse is more useful than
+ * failing outright, since scripts overwhelmingly reach for this to turn a
+ * string of markup into nodes.
+ *
+ * The one difference callers *do* observe is the shape of the top of the tree.
+ * An HTML parse always fabricates <html><head></head><body>...</body></html>,
+ * so `doc.documentElement` and `doc.firstChild` are the <html> wrapper rather
+ * than the root the caller wrote. For an XML content type that is simply
+ * wrong, and it is what real code trips over: Gitea does
+ *
+ *     parseDom(svgString, 'image/svg+xml').firstChild.getAttribute('viewBox')
+ *
+ * at module scope, gets null, and takes the whole frontend down with it. So
+ * for the XML types the wrapper is unwound afterwards and the first real
+ * element is promoted to be the document element.
+ */
+
+class DOMParser {
+      prologue %{
+#include <dom/bindings/hubbub/parser.h>
+#include "content/handlers/javascript/quickjs/domparser_unwrap.h"
+%};
+};
+
+method DOMParser::parseFromString()
+%{
+	dom_hubbub_parser_params parse_params;
+	dom_hubbub_parser *parser = NULL;
+	dom_document *doc = NULL;
+	dom_hubbub_error error;
+	struct html_content *owner;
+	size_t size = 0;
+	const char *src, *type;
+	bool is_xml;
+
+	(void) priv;
+	src = JS_ToCStringLen(ctx, &size, argv[0]);
+	if (src == NULL) {
+		return JS_EXCEPTION;
+	}
+	type = JS_ToCString(ctx, argv[1]);
+	if (type == NULL) {
+		JS_FreeCString(ctx, src);
+		return JS_EXCEPTION;
+	}
+	/* Everything that is not the HTML type is an XML type as far as this
+	 * API is concerned, and XML has no fabricated <html> wrapper. */
+	is_xml = strcasecmp(type, "text/html") != 0;
+	JS_FreeCString(ctx, type);
+
+	parse_params.enc = "UTF-8";
+	parse_params.fix_enc = true;
+	/* A parsed-from-string document has no browsing context, so its
+	 * scripts must not run: they would execute against this page's
+	 * window, which is precisely the injection this API is used to
+	 * avoid. */
+	parse_params.enable_script = false;
+	parse_params.msg = NULL;
+	parse_params.script = NULL;
+	parse_params.ctx = NULL;
+	parse_params.daf = NULL;
+
+	error = dom_hubbub_parser_create(&parse_params, &parser, &doc);
+	if (error != DOM_HUBBUB_OK) {
+		JS_FreeCString(ctx, src);
+		NSLOG(netsurf, ERROR, "Unable to create parser for DOMParser");
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	error = dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)src,
+					      size);
+	JS_FreeCString(ctx, src);
+	if (error == DOM_HUBBUB_OK) {
+		error = dom_hubbub_parser_completed(parser);
+	}
+
+	/* hubbub builds a well-formed tree even out of the markup it
+	 * complained about, so a chunk error is no reason to drop it */
+	dom_hubbub_parser_destroy(parser);
+	if (doc == NULL) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	if (error != DOM_HUBBUB_OK) {
+		NSLOG(netsurf, INFO,
+		      "DOMParser saw parse error 0x%x, returning the tree anyway",
+		      error);
+	}
+	if (is_xml) {
+		domparser_unwrap(doc);
+	}
+
+	/* The parsed document's URL is the URL of the document whose window
+	 * the parser belongs to: every relative URL inside the markup
+	 * resolves against it. Left unset, img.src read back as about:///...
+	 * (adobe.com's milo copies those onto the live page). */
+	owner = nsq_owner_doc(ctx);
+	if (owner != NULL && owner->document != NULL) {
+		dom_string *uri = NULL;
+
+		if (dom_document_get_uri(owner->document, &uri) ==
+				DOM_NO_ERR && uri != NULL) {
+			dom_document_set_uri(doc, uri);
+			dom_string_unref(uri);
+		}
+	}
+	return nsq_node_take(ctx, (struct dom_node *)doc);
+%}

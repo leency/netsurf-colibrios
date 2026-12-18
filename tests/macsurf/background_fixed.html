@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>MacSurf — fixes137 (background-attachment: fixed)</title>
+<style>
+  body {
+    font-family: Helvetica, sans-serif;
+    background: #f0f0f0;
+    color: #222;
+    margin: 16px;
+  }
+  h1 {
+    color: #003366;
+    font-size: 14pt;
+    margin: 0 0 4px 0;
+  }
+  .lede {
+    color: #666;
+    font-size: 8pt;
+    margin: 0 0 12px 0;
+  }
+  .card {
+    background: #fff;
+    border: 1px solid #ccc;
+    padding: 12px;
+    margin: 0 0 14px 0;
+  }
+  .card-title {
+    color: #003366;
+    font-size: 10pt;
+    font-weight: bold;
+    margin: 0 0 8px 0;
+  }
+  .expect {
+    color: #888;
+    font-style: italic;
+    font-size: 8pt;
+    margin: 8px 0 0 0;
+  }
+
+  /* fixes137 -- background-attachment probes.
+   *
+   * Probes use background-repeat: repeat so the visual difference
+   * between "scrolls with box" and "anchored to viewport" is
+   * unambiguous: a tiled background under scroll attachment moves
+   * with the element; the same tiled background under fixed
+   * attachment stays in the same WINDOW position as the page
+   * scrolls. */
+  .filler {
+    height: 240px;
+    background: #ddd;
+    border: 1px solid #999;
+    color: #555;
+    padding: 8px;
+    margin: 8px 0;
+  }
+  .bgbox {
+    width: 480px;
+    height: 220px;
+    border: 2px solid black;
+    padding: 10px;
+    background-image: url(img/logo.png);
+    background-repeat: repeat;
+    color: #fff;
+    text-shadow: 1px 1px #000;
+    font-weight: bold;
+  }
+  .scroll {
+    background-attachment: scroll;
+  }
+  .fixed {
+    background-attachment: fixed;
+  }
+  .fixed-tl {
+    background-attachment: fixed;
+    background-repeat: no-repeat;
+    background-position: top left;
+  }
+</style>
+</head>
+<body>
+
+<h1>MacSurf — fixes137 (background-attachment: fixed)</h1>
+<p class="lede">Three probes. B1 (scroll) tiles move with the box.
+B2 (fixed, repeat) tiles stay anchored to the viewport — as you
+scroll, B2 moves but the tile pattern stays put on screen. B3
+(fixed, no-repeat, top-left) shows a single logo anchored to the
+viewport top-left, visible inside B3 only when B3 overlaps that
+corner of the window.</p>
+
+<div class="filler">Filler 1 — scroll past this to see B1.</div>
+
+<div class="card">
+  <p class="card-title">PROBE B1 — scroll attachment (default), repeat</p>
+  <div class="bgbox scroll">SCROLL: tiles move WITH the box.</div>
+  <p class="expect">EXPECT: as you scroll the page, the tile
+  pattern moves up the screen together with the box. When B1 is
+  off-screen the image is gone.</p>
+</div>
+
+<div class="filler">Filler 2 — scroll past this to see B2.</div>
+
+<div class="card">
+  <p class="card-title">PROBE B2 — fixed attachment, repeat</p>
+  <div class="bgbox fixed">FIXED: tiles stay in the same WINDOW
+  position as you scroll.</div>
+  <p class="expect">EXPECT: as you scroll the page, the tile
+  pattern stays in the same position relative to the visible
+  window. B2 moves on screen but the tile grid does not. This is
+  the classic "parallax" look.</p>
+</div>
+
+<div class="filler">Filler 3 — scroll past this to see B3.</div>
+
+<div class="card">
+  <p class="card-title">PROBE B3 — fixed attachment, no-repeat, top left</p>
+  <div class="bgbox fixed-tl">FIXED + top-left: one image at
+  viewport (0,0).</div>
+  <p class="expect">EXPECT: a single logo anchored to the top-left
+  of the visible window. It only shows inside B3 when B3's visible
+  area overlaps the viewport's top-left corner — so usually only
+  when B3 has scrolled past the top edge of the window.</p>
+</div>
+
+<div class="filler">Filler 4 — adds vertical space.</div>
+
+<div class="filler">Filler 5.</div>
+
+<div class="filler">Filler 6 — last filler. Scroll the page back
+up to compare B1, B2, and B3 again.</p></div>
+
+</body>
+</html>

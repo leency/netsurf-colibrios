@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>gCS + offsetParent + ShadowRoot: script did not run</title>
+<style>
+:root { --gcs-css: 7px; }
+body { font: 14px sans-serif; margin: 1em; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.probe { color: #666; }
+.count { color: #444; font-weight: bold; }
+
+/* ---- fixtures for getComputedStyle ---------------------------------- *
+ *
+ * Every declaration here is one the computed-style text mapping has to
+ * answer for. They are deliberately values no initial style would produce,
+ * so a getter that quietly reports the initial value fails too -- the old
+ * failure was "" for all of them, which reads as "not set" to a script. */
+#kw {
+	box-sizing: border-box;
+	direction: rtl;
+	font-style: italic;
+	font-weight: bold;
+	font-variant: small-caps;
+	text-transform: uppercase;
+	clear: both;
+	pointer-events: none;
+	list-style-position: inside;
+	border-top-style: dashed;
+	border-top-width: 3px;
+	outline-style: solid;
+	outline-width: 2px;
+	border-top-color: #ff0000;
+	border-left-color: currentColor;
+	color: #0000ff;
+	letter-spacing: 2px;
+	word-spacing: 4px;
+	text-indent: 6px;
+	min-width: 5px;
+	max-width: 300px;
+	line-height: 1.5;
+	text-decoration: underline;
+	font-family: Arial, sans-serif;
+}
+
+#flex {
+	display: flex;
+	flex-direction: column;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: center;
+	align-content: center;
+	row-gap: 7px;
+	column-gap: 9px;
+}
+#flexkid {
+	align-self: flex-end;
+	flex-grow: 2;
+	flex-shrink: 0;
+	flex-basis: 40px;
+	order: 3;
+	line-height: 20px;
+}
+
+#tbl { border-collapse: collapse; table-layout: fixed; }
+
+#abs { position: absolute; top: 11px; left: 22px; }
+
+/* ---- fixtures for offsetParent / offsetLeft -------------------------- */
+#op-static { padding: 5px; }
+#op-rel {
+	position: relative;
+	margin-left: 30px;
+	padding-left: 10px;
+	padding-top: 10px;
+	border-left: 2px solid #ccc;
+	border-top: 2px solid #ccc;
+	width: 200px;
+}
+#op-kid { height: 10px; background: #dde; }
+#op-none { display: none; }
+#op-fixed { position: fixed; top: 0; left: 0; }
+</style>
+</head>
+<body>
+
+<h1>getComputedStyle + offsetParent + ShadowRoot</h1>
+
+<!-- Three fixes, one page:
+     * getComputedStyle().getPropertyValue() used to answer "" for every
+       property outside a short hand-written list, which a script cannot
+       tell apart from "the author set nothing";
+     * offsetParent was a stub returning undefined, with offsetLeft/Top
+       reporting document-absolute coordinates to compensate;
+     * there was no ShadowRoot global at all, so `x instanceof ShadowRoot`
+       was a ReferenceError rather than a false.
+
+     Same reporting shape as jscheck.html: results go into the page and into
+     the title, because console.log does not reach nsdbg.txt.
+
+     Every expectation here was checked against a real browser first, so a
+     failure means the port disagrees with one -- not that the fixture is
+     guessing. -->
+
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<div id="fixtures">
+	<div id="kw">keywords</div>
+	<div id="flex"><div id="flexkid">flex item</div></div>
+	<table id="tbl"><tr><td id="cell">cell</td></tr></table>
+	<div id="abs">absolutely positioned</div>
+
+	<div id="op-static">
+		<div id="op-rel">
+			<div id="op-kid">kid of a positioned parent</div>
+		</div>
+		<div id="op-none">not rendered</div>
+	</div>
+	<div id="op-fixed">fixed</div>
+	<div id="sd-host">host</div>
+</div>
+
+<script>
+/* ---- harness (same as jscheck.html) ------------------------------------ */
+var total = 0, failed = 0, current = null;
+
+function el(tag, cls, text) {
+	var e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+}
+
+function renderCount(s) {
+	s.count.textContent = s.pass + "/" + s.total + " passed" +
+		(s.pass === s.total ? "" : "  <-- FAILURES");
+	s.count.className = (s.pass === s.total) ? "count" : "count fail";
+}
+
+function section(title) {
+	var s = { pass: 0, total: 0 };
+	s.host = el("div", "section");
+	s.host.appendChild(el("h2", null, title));
+	s.count = el("div", "count", "");
+	s.host.appendChild(s.count);
+	document.getElementById("report").appendChild(s.host);
+	current = s;
+	renderCount(s);
+	return s;
+}
+
+/* Failures and probes also go to console.log, which this port writes into
+ * NSDBG.TXT as JSLOG -- so a failing run can be diagnosed by pulling the log
+ * out of the image instead of reading a screenshot. Passes stay out of it:
+ * seventy "ok" lines would bury the three that matter. */
+function row(cls, text) {
+	(current ? current.host : document.getElementById("report"))
+		.appendChild(el("div", "row " + cls, text));
+
+	if (cls.indexOf("pass") < 0 && typeof console === "object" &&
+	    console && typeof console.log === "function") {
+		console.log("GCSVIEW " + text);
+	}
+}
+
+function tally(ok) {
+	total++;
+	if (!ok) failed++;
+	if (current) {
+		current.total++;
+		if (ok) current.pass++;
+		renderCount(current);
+	}
+}
+
+function check(name, fn) {
+	var ok;
+	try {
+		ok = !!fn();
+	} catch (e) {
+		row("fail", "FAIL " + name + ": threw " + e);
+		tally(false);
+		return;
+	}
+	row(ok ? "pass" : "fail", (ok ? "ok   " : "FAIL ") + name);
+	tally(ok);
+}
+
+function eq(name, got, want) {
+	var ok = (String(got) === String(want));
+	row(ok ? "pass" : "fail", (ok ? "ok   " : "FAIL ") + name +
+		(ok ? "" : "  got [" + got + "] want [" + want + "]"));
+	tally(ok);
+}
+
+function probe(name, fn) {
+	var v;
+	try { v = "[" + String(fn()) + "]"; } catch (e) { v = "threw " + e; }
+	row("probe", "     " + name + " = " + v);
+}
+
+function run(title, fn) {
+	section(title);
+	try {
+		fn();
+	} catch (e) {
+		row("fail", "FAIL section threw: " + e);
+		tally(false);
+	}
+}
+
+function id(s) { return document.getElementById(s); }
+
+/* getPropertyValue is the path that matters: the named getters cover only
+ * the properties someone wrote an accessor for, this one covers everything. */
+function gcs(node, prop) {
+	return getComputedStyle(node).getPropertyValue(prop);
+}
+
+function cssEq(elemId, prop, want) {
+	eq(elemId + " " + prop, gcs(id(elemId), prop), want);
+}
+
+/* Everything runs from onload: this port defers layout, and a measurement
+ * taken at parse time reads back 0. */
+window.onload = function () {
+
+run("computed keywords", function () {
+	cssEq("kw", "box-sizing", "border-box");
+	cssEq("kw", "direction", "rtl");
+	cssEq("kw", "font-style", "italic");
+	/* Serialised as a number, as every browser does. */
+	cssEq("kw", "font-weight", "700");
+	cssEq("kw", "font-variant", "small-caps");
+	cssEq("kw", "text-transform", "uppercase");
+	cssEq("kw", "clear", "both");
+	cssEq("kw", "pointer-events", "none");
+	cssEq("kw", "list-style-position", "inside");
+	cssEq("kw", "border-top-style", "dashed");
+	cssEq("kw", "outline-style", "solid");
+	cssEq("tbl", "border-collapse", "collapse");
+	cssEq("tbl", "table-layout", "fixed");
+	cssEq("flex", "flex-direction", "column");
+	cssEq("flex", "flex-wrap", "wrap");
+	cssEq("flex", "justify-content", "space-between");
+	cssEq("flex", "align-items", "center");
+	cssEq("flex", "align-content", "center");
+	cssEq("flexkid", "align-self", "flex-end");
+	/* The initial values still have to be spelled out, not "". */
+	cssEq("cell", "pointer-events", "auto");
+	cssEq("cell", "font-style", "normal");
+});
+
+run("computed lengths", function () {
+	cssEq("kw", "letter-spacing", "2px");
+	cssEq("kw", "word-spacing", "4px");
+	cssEq("kw", "text-indent", "6px");
+	cssEq("kw", "min-width", "5px");
+	cssEq("kw", "max-width", "300px");
+	cssEq("kw", "max-height", "none");
+	cssEq("abs", "top", "11px");
+	cssEq("abs", "left", "22px");
+	/* A static box has no top/left of its own. */
+	cssEq("kw", "top", "auto");
+	cssEq("flex", "row-gap", "7px");
+	cssEq("flex", "column-gap", "9px");
+	cssEq("flexkid", "flex-basis", "40px");
+	/* Unset keeps its keyword rather than becoming "". */
+	cssEq("cell", "letter-spacing", "normal");
+	cssEq("cell", "column-gap", "normal");
+});
+
+run("computed colours", function () {
+	cssEq("kw", "border-top-color", "rgb(255, 0, 0)");
+	cssEq("kw", "color", "rgb(0, 0, 255)");
+	/* currentColor resolves to the element's own colour. */
+	cssEq("kw", "border-left-color", "rgb(0, 0, 255)");
+});
+
+run("computed numbers and lists", function () {
+	/* line-height: 1.5 is a number in the cascade. Chrome resolves it to
+	 * the used px before reporting; libcss keeps the number, and either
+	 * answer is a real one -- "" was not. */
+	check("line-height: 1.5 reports the number or the used px", function () {
+		var v = gcs(id("kw"), "line-height");
+
+		if (v === "1.5") {
+			return true;
+		}
+		return /px$/.test(v) &&
+		       Math.abs(parseFloat(v) - 1.5 * parseFloat(gcs(id("kw"),
+				"font-size"))) < 2;
+	});
+	probe("kw line-height", function () { return gcs(id("kw"), "line-height"); });
+	cssEq("flexkid", "line-height", "20px");
+	cssEq("flexkid", "flex-grow", "2");
+	cssEq("flexkid", "flex-shrink", "0");
+	cssEq("flexkid", "order", "3");
+	cssEq("cell", "flex-grow", "0");
+	cssEq("cell", "flex-shrink", "1");
+	cssEq("cell", "order", "0");
+
+	cssEq("kw", "text-decoration", "underline");
+	cssEq("cell", "text-decoration", "none");
+
+	cssEq("cell", "background-image", "none");
+	cssEq("cell", "transform", "none");
+
+	check("font-family lists the names", function () {
+		return gcs(id("kw"), "font-family").indexOf("Arial") === 0;
+	});
+	probe("kw font-family", function () { return gcs(id("kw"), "font-family"); });
+
+	/* Custom properties keep working (this path predates the rest). One
+	 * from the stylesheet, and one written by script -- the second only
+	 * answers if the computed read flushes the pending re-box first, and
+	 * set-then-read is how a design system checks its own theme. */
+	check("custom property from the stylesheet", function () {
+		return gcs(document.documentElement, "--gcs-css").indexOf("7px") >= 0;
+	});
+	check("custom property set by script", function () {
+		document.documentElement.style.setProperty("--gcs-probe", "9px");
+		return gcs(document.documentElement, "--gcs-probe").indexOf("9px") >= 0;
+	});
+	probe("--gcs-css", function () {
+		return gcs(document.documentElement, "--gcs-css");
+	});
+	probe("--gcs-probe", function () {
+		return gcs(document.documentElement, "--gcs-probe");
+	});
+});
+
+run("offsetParent", function () {
+	check("body has no offsetParent", function () {
+		return document.body.offsetParent === null;
+	});
+	check("static ancestors are skipped: body is the parent", function () {
+		return id("op-static").offsetParent === document.body;
+	});
+	check("a positioned ancestor is the parent", function () {
+		return id("op-kid").offsetParent === id("op-rel");
+	});
+	check("a table cell is a parent", function () {
+		return id("cell").offsetParent === id("tbl") ||
+		       id("cell").offsetParent === document.body;
+	});
+	check("display:none has none", function () {
+		return id("op-none").offsetParent === null;
+	});
+	check("position:fixed has none", function () {
+		return id("op-fixed").offsetParent === null;
+	});
+
+	/* offsetLeft/offsetTop are measured from the offset parent's PADDING
+	 * edge, so the kid of a bordered, padded, positioned box sits at
+	 * exactly that padding. */
+	eq("kid offsetLeft is the parent's padding", id("op-kid").offsetLeft, 10);
+	eq("kid offsetTop is the parent's padding", id("op-kid").offsetTop, 10);
+
+	/* And the classic accumulation loop still lands on the absolute
+	 * document position -- which is the point of getting both halves
+	 * right rather than one of them.
+	 *
+	 * The tolerance is not slop: the loop famously misses the BORDERS of
+	 * the offset parents it walks through (offsets are measured from the
+	 * padding edge), so in this fixture it comes up the 2px border of
+	 * #op-rel short. Chrome does the same; the check is that the answer
+	 * is the document position, not that it is exact to the pixel. */
+	check("the accumulation loop reaches the document position", function () {
+		var node = id("op-kid"), x = 0, y = 0;
+
+		while (node) {
+			x += node.offsetLeft;
+			y += node.offsetTop;
+			node = node.offsetParent;
+		}
+
+		var r = id("op-kid").getBoundingClientRect();
+		var docx = r.left + (window.pageXOffset || 0);
+		var docy = r.top + (window.pageYOffset || 0);
+
+		probe("loop", function () {
+			return x + "," + y + " vs rect " + docx + "," + docy;
+		});
+
+		return Math.abs(x - docx) <= 4 && Math.abs(y - docy) <= 4;
+	});
+});
+
+run("ShadowRoot", function () {
+	check("the global exists", function () {
+		return typeof ShadowRoot === "function";
+	});
+	check("it refuses to construct", function () {
+		try {
+			new ShadowRoot();
+		} catch (e) {
+			return true;
+		}
+		return false;
+	});
+
+	var host = id("sd-host");
+	var root = host.attachShadow({ mode: "open" });
+
+	check("attachShadow returns a root", function () { return !!root; });
+	check("the root is a ShadowRoot", function () {
+		return root instanceof ShadowRoot;
+	});
+	check("a plain element is not", function () {
+		return !(document.body instanceof ShadowRoot);
+	});
+	check("a bare <template> is not", function () {
+		return !(document.createElement("template") instanceof ShadowRoot);
+	});
+	eq("root.mode", root.mode, "open");
+	check("root.host is the host", function () { return root.host === host; });
+	check("host.shadowRoot is the root", function () {
+		return host.shadowRoot === root;
+	});
+
+	var span = document.createElement("span");
+	span.textContent = "in shadow";
+	root.appendChild(span);
+
+	check("getRootNode() stops at the shadow root", function () {
+		return span.getRootNode() === root;
+	});
+	check("getRootNode({composed:true}) reaches the document", function () {
+		return span.getRootNode({ composed: true }) === document;
+	});
+	check("getRootNode() of a light node is the document", function () {
+		return document.body.getRootNode() === document;
+	});
+});
+
+/* ---- verdict ----------------------------------------------------------- */
+(function () {
+	var v = id("verdict");
+
+	current = null;
+	v.textContent = failed === 0
+		? "ALL PASS (" + total + " checks)"
+		: failed + " of " + total + " checks FAILED";
+	v.className = failed === 0 ? "pass" : "fail";
+	if (typeof console === "object" && console &&
+	    typeof console.log === "function") {
+		console.log("GCSVIEW VERDICT " + v.textContent);
+	}
+	document.title = (failed === 0 ? "gCS/offset/shadow: all pass" :
+			  "gCS/offset/shadow: " + failed + " FAILED") +
+			 " (" + total + ")";
+})();
+
+};
+</script>
+
+</body>
+</html>

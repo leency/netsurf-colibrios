@@ -1,0 +1,198 @@
+/* Attr binding for browser using duktape and libdom
+ *
+ * Copyright 2026 KolibriOS port
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Every accessor on Attr was an empty stub, so `el.attributes[0].name` and
+ * `.value` both read as undefined -- for ordinary attributes as much as odd
+ * ones. Walking `element.attributes` and reading name/value off each entry is
+ * the standard way to copy or inspect an element's attributes, and it came
+ * back with a list of undefineds.
+ *
+ * Node.nodeName and Node.nodeValue are implemented and answer the same two
+ * questions for an Attr, which is why the gap survived: anything written
+ * against the Node interface worked, and only code using the Attr names saw
+ * nothing.
+ */
+
+prologue Attr()
+%{
+/* Write an attribute's value the way the rest of the browser does.
+ *
+ * dom_attr_set_value() on a parented attribute replaces the attribute's text
+ * child behind the element's back: the element's attribute cache is not
+ * rebuilt and no attribute-change event is delivered, so a write through
+ * attr.value changed the DOM and nothing on screen. Going through the owner
+ * element takes the same path as Element::setAttribute -- which lands on
+ * dom_attr_set_value() anyway, but only after the element has been told.
+ *
+ * A freshly created attribute (document.createAttribute, not yet inserted)
+ * has no owner, and there is nothing to notify: set it directly.
+ */
+static void kos_attr_write(struct dom_attr *attr, dom_string *value)
+{
+	struct dom_element *owner = NULL;
+	dom_string *name = NULL;
+
+	if (dom_attr_get_owner_element(attr, &owner) != DOM_NO_ERR ||
+	    owner == NULL) {
+		dom_attr_set_value(attr, value);
+		return;
+	}
+
+	if (dom_attr_get_name(attr, &name) == DOM_NO_ERR && name != NULL) {
+		dom_element_set_attribute(owner, name, value);
+		dom_string_unref(name);
+	} else {
+		dom_attr_set_value(attr, value);
+	}
+
+	dom_node_unref(owner);
+}
+%}
+
+/* nodeValue and textContent on an Attr are both the attribute's value.
+ *
+ * The Node versions are overridden here because an Attr is not in the tree:
+ * Node::textContent walks children, and an Attr's value is not a child node
+ * in libdom, so the generic walk found nothing.  Generic code that copies
+ * attributes by reading textContent -- serialisers, diffing helpers -- got
+ * undefined for every one. */
+getter Attr::nodeValue()
+%{
+	dom_string *str = NULL;
+
+	if (dom_attr_get_value((struct dom_attr *)((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+setter Attr::nodeValue()
+%{
+	dom_string *str = NULL;
+
+	if (nsq_to_dom_string(ctx, val, &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	kos_attr_write((struct dom_attr *)((node_private_t *)priv)->node, str);
+	dom_string_unref(str);
+	return JS_UNDEFINED;
+%}
+
+getter Attr::textContent()
+%{
+	dom_string *str = NULL;
+
+	if (dom_attr_get_value((struct dom_attr *)((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+setter Attr::textContent()
+%{
+	dom_string *str = NULL;
+
+	if (nsq_to_dom_string(ctx, val, &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	kos_attr_write((struct dom_attr *)((node_private_t *)priv)->node, str);
+	dom_string_unref(str);
+	return JS_UNDEFINED;
+%}
+
+getter Attr::name()
+%{
+	dom_string *str = NULL;
+
+	if (dom_attr_get_name((struct dom_attr *)((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+getter Attr::value()
+%{
+	dom_string *str = NULL;
+
+	if (dom_attr_get_value((struct dom_attr *)((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+setter Attr::value()
+%{
+	dom_string *str = NULL;
+
+	/* null and undefined are "" here, not "null" */
+	if (JS_IsNull(val) || JS_IsUndefined(val)) {
+		str = dom_string_ref(corestring_dom_empty);
+	} else if (nsq_to_dom_string(ctx, val, &str) < 0) {
+		return JS_EXCEPTION;
+	}
+	kos_attr_write((struct dom_attr *)((node_private_t *)priv)->node, str);
+	dom_string_unref(str);
+	return JS_UNDEFINED;
+%}
+
+/* The name without its prefix. libdom answers with the local name for a
+ * namespaced attribute and NULL for a plain one, where the DOM wants the
+ * whole name -- so fall back to it. */
+getter Attr::localName()
+%{
+	dom_string *str = NULL;
+
+	if (dom_node_get_local_name(((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	if (str == NULL &&
+	    dom_attr_get_name((struct dom_attr *)((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, false);
+%}
+
+/* namespaceURI and prefix are null for the plain attributes that make up
+ * almost every document, and the DOM says null rather than "". */
+getter Attr::namespaceURI()
+%{
+	dom_string *str = NULL;
+
+	if (dom_node_get_namespace(((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, true);
+%}
+
+getter Attr::prefix()
+%{
+	dom_string *str = NULL;
+
+	if (dom_node_get_prefix(((node_private_t *)priv)->node, &str) != DOM_NO_ERR) {
+		str = NULL;
+	}
+	return nsq_dom_string_take(ctx, str, true);
+%}
+
+getter Attr::ownerElement()
+%{
+	struct dom_element *element = NULL;
+
+	if (dom_attr_get_owner_element((struct dom_attr *)((node_private_t *)priv)->node, &element) != DOM_NO_ERR) {
+		element = NULL;
+	}
+	return nsq_node_take(ctx, (struct dom_node *)element);
+%}
+
+/* "useless; always returns true", says the IDL, and it is right -- but a
+ * script that reads it still deserves the answer rather than undefined. */
+getter Attr::specified()
+%{
+	return JS_NewBool(ctx, true);
+%}

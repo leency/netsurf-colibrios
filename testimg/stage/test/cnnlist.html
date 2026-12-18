@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>cnn "More from CNN" headline row</title>
+<!-- Reduction of edition.cnn.com's `container_list-headlines-with-images`
+     rows (the right-hand column of the "More from CNN" zone).
+
+     The row is a flex line with two links: the thumbnail link is
+     `flex:1 1 0%`, the headline link is `flex:0 1 auto` + `width:100%`.
+     The thumbnail link therefore has no flex base size of its own and is
+     sized entirely by its AUTOMATIC MINIMUM, i.e. its min-content width --
+     which is 130px, because `.image__container` is a hard `width:130px`.
+     A `min-width:100px` sits on the media column in between.
+
+     Chrome, row content width 474:  thumb 130, headline link 344,
+     headline text starts 142px in (130 + the 12px margin-inline-start).
+
+     NetSurf used to floor the thumbnail link at 100px -- the media
+     column's declared min-width replaced the 130px content minimum
+     instead of clamping it -- so the 130px thumbnail overhung its slot by
+     30px and the headline text was drawn across it. The ruler below marks
+     130 and 142; the thumbnail's right edge must sit on the first mark and
+     the text's left edge on the second. -->
+<style>
+* { box-sizing: border-box; }
+body { font: 16px/1.25 sans-serif; margin: 0; padding: 20px; }
+
+.row-wrap { width: 474px; border: 1px solid #ccc; }
+
+.item { display: flex; max-width: 100%; margin: 0 0 12px; padding: 0 0 12px;
+        border-bottom: 1px solid #e6e6e6; }
+.link { color: unset; width: 100%; text-decoration: none; display: flex; }
+.link:first-of-type { flex: 1 1 0%; }
+
+.media-wrapper { display: flex; flex-direction: column;
+                 justify-content: flex-start; align-self: flex-start;
+                 min-width: 100px; position: relative; }
+.media { width: 100%; }
+.image { width: 100%; }
+.image__container { display: flex; flex-direction: column; position: relative;
+                    overflow: hidden; width: 130px; background: #7fbf7f; }
+.image__picture { width: 100%; }
+.image__container img { object-fit: cover; width: 100%; height: 100%;
+                        position: absolute; top: 0; left: 0; right: 0; }
+
+.text { flex: 1 1 75%; align-items: flex-start; margin-inline-start: 12px; }
+.headline { display: flex; }
+
+/* 130px and 142px marks, aligned with the row's content box. */
+.ruler { position: relative; width: 474px; height: 14px; margin-bottom: 4px; }
+.ruler i { position: absolute; top: 0; width: 1px; height: 14px;
+           background: #d00; }
+.ruler i.a { left: 130px; }
+.ruler i.b { left: 142px; }
+</style>
+</head>
+<body>
+
+<div class="ruler"><i class="a"></i><i class="b"></i></div>
+
+<div class="row-wrap">
+  <div class="item">
+    <a class="link" href="#">
+      <div class="media-wrapper">
+        <div class="media">
+          <div class="image">
+            <div class="image__container" style="height: 73px">
+              <picture class="image__picture">
+                <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==" alt="">
+              </picture>
+            </div>
+          </div>
+        </div>
+      </div>
+    </a>
+    <a class="link" href="#">
+      <div class="text">
+        <div class="headline">
+          <span>Singer Carly Simon &lsquo;learning how to live&rsquo; with
+                Parkinson&rsquo;s disease</span>
+        </div>
+      </div>
+    </a>
+  </div>
+
+  <div class="item">
+    <a class="link" href="#">
+      <div class="media-wrapper">
+        <div class="media">
+          <div class="image">
+            <div class="image__container" style="height: 73px">
+              <picture class="image__picture">
+                <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==" alt="">
+              </picture>
+            </div>
+          </div>
+        </div>
+      </div>
+    </a>
+    <a class="link" href="#">
+      <div class="text">
+        <div class="headline">
+          <span>Tom Holland doesn&rsquo;t want us to watch some of his old
+                movies</span>
+        </div>
+      </div>
+    </a>
+  </div>
+</div>
+
+</body>
+</html>

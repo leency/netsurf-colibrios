@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>z-index: calc()</title>
+<!-- tv.apple.com's button scrim: an absolute ::before with
+     `z-index: calc(var(--z-default) - 2)`. The generated z-index parser took
+     only IDENT or NUMBER, so the declaration was dropped, the scrim kept
+     `z-index: auto` and painted OVER the label instead of under it:
+     "Accept Free Trial" came out near-white on white. -->
+<style>
+:root { --z-default: 1; }
+body { background: #000; color: #fff; font: 15px sans-serif; padding: 20px; }
+.btn {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 200px; height: 34px;
+	border-radius: 17px;
+	color: rgba(0, 0, 0, .88);
+	font-weight: 600;
+}
+.btn:before {
+	content: "";
+	position: absolute;
+	top: 0; right: 0; bottom: 0; left: 0;
+	border-radius: 17px;
+	background-color: hsla(0, 0%, 100%, .92);
+	z-index: calc(var(--z-default) - 2);	/* -1 */
+}
+.plain:before { z-index: -1; }			/* the shape that always worked */
+.broken:before { z-index: auto; }		/* what the bug produced */
+p { margin: 12px 0 4px; }
+.probe { position: relative; z-index: calc(var(--z-default) - 2); }
+</style>
+
+<p>calc(var(--z-default) - 2) &rarr; label must be BLACK</p>
+<div class="btn" id="a"><span>Accept Free Trial</span></div>
+
+<p>literal z-index:-1 &rarr; label must be BLACK</p>
+<div class="btn plain" id="b"><span>Accept Free Trial</span></div>
+
+<p>z-index:auto &rarr; label is buried (the bug, on purpose)</p>
+<div class="btn broken" id="c"><span>Accept Free Trial</span></div>
+
+<p>a bare box (not a pseudo) carrying the same calc, for getComputedStyle</p>
+<div id="probe" class="probe">probe</div>
+
+<pre id="out">running...</pre>
+<script>
+window.onload = function () {
+	var z = getComputedStyle(document.getElementById('probe')).zIndex;
+	document.getElementById('out').textContent =
+		'probe z-index = ' + z + ' | ' +
+		(z === '-1' ? 'PASS' : 'FAIL (calc z-index dropped)');
+};
+</script>

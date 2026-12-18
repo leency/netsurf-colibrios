@@ -1,0 +1,104 @@
+/* HTML link element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLLinkElement()
+%{
+/* html_css_sheet_loaded(), for the sheet getter. css.h speaks libcss
+ * types, which reach here through html/private.h. */
+#include "netsurf/content.h"
+#include "content/hlcache.h"
+#include "html/private.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "html/css.h"
+%}
+
+init HTMLLinkElement(struct dom_html_element *html_link_element::html_element);
+
+getter HTMLLinkElement::charset();
+setter HTMLLinkElement::charset();
+
+getter HTMLLinkElement::hreflang();
+setter HTMLLinkElement::hreflang();
+
+getter HTMLLinkElement::href();
+setter HTMLLinkElement::href();
+
+getter HTMLLinkElement::media();
+setter HTMLLinkElement::media();
+
+getter HTMLLinkElement::rel();
+setter HTMLLinkElement::rel();
+
+getter HTMLLinkElement::rev();
+setter HTMLLinkElement::rev();
+
+getter HTMLLinkElement::target();
+setter HTMLLinkElement::target();
+
+getter HTMLLinkElement::type();
+setter HTMLLinkElement::type();
+
+getter HTMLLinkElement::crossOrigin()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node, corestring_dom_crossorigin);
+%}
+
+setter HTMLLinkElement::crossOrigin()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node, corestring_dom_crossorigin, val);
+%}
+
+
+/* link.sheet -- the same CSSStyleSheet HTMLStyleElement::sheet hands out.
+ *
+ * A stylesheet loaded through <link> was invisible to script: code that
+ * walks document.styleSheets and then reads `.ownerNode.sheet` back, or that
+ * probes a link's sheet to know whether the CSS has arrived, saw undefined
+ * and concluded the sheet was not there. */
+getter HTMLLinkElement::sheet()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct html_content *htmlc;
+	bool loaded = false;
+
+	/* ...but NOT before the CSS has arrived. The spec has this null until
+	 * the style sheet exists, and a loader that probes it to find out
+	 * whether the sheet is there reads a non-null one as "the fetch is
+	 * over" -- then asks cssRules, gets nothing (a link's rules are not
+	 * in the node's text), and concludes the sheet is broken. See
+	 * html_css_sheet_loaded() for the site that does it. */
+	htmlc = nsk_node_content(node);
+	if (htmlc != NULL) {
+		loaded = html_css_sheet_loaded(htmlc, node);
+	}
+	if (!loaded) {
+		return JS_NULL;
+	}
+	return nsq_stylesheet(ctx, node);
+%}
+
+/* link.relList -- <a> and <area> had one, <link> did not, and <link> is the
+ * one that gets asked: `link.relList.supports('preload')` is the standard
+ * way a loader finds out whether a resource hint is worth emitting. */
+getter HTMLLinkElement::relList()
+%{
+	return nsk_token_list(ctx, this_val, ((node_private_t *)priv)->node, corestring_dom_rel);
+%}
+
+getter HTMLLinkElement::sizes()
+%{
+	return nsk_token_list(ctx, this_val, ((node_private_t *)priv)->node, corestring_dom_sizes);
+%}
+
+setter HTMLLinkElement::sizes()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_sizes, val);
+%}

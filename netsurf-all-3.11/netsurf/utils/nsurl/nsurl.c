@@ -33,6 +33,7 @@
 
 #include <assert.h>
 #include <libwapcaplet/libwapcaplet.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -434,6 +435,43 @@ size_t nsurl_length(const nsurl *url)
 	assert(url != NULL);
 
 	return url->length;
+}
+
+
+/* exported interface documented in utils/nsurl.h */
+void nsurl_origin(const nsurl *url, char *buf, size_t buflen)
+{
+	char *host = NULL, *origin = NULL;
+	size_t len;
+
+	if (buflen == 0) {
+		return;
+	}
+
+	/* The three components together, never one at a time: the punctuation
+	 * between them belongs to this module and each component string
+	 * carries its own leading separator. */
+	if (url != NULL) {
+		nsurl_get(url, NSURL_HOST, &host, &len);
+	}
+
+	if (host != NULL && *host != '\0') {
+		nsurl_get(url, NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+			  &origin, &len);
+	}
+
+	/* No host means an opaque origin -- file:, data:, about: -- which the
+	 * spec serialises as "null". It is not the empty string: two documents
+	 * with opaque origins are not same-origin, and a page that compares
+	 * against "null" is asking a question with a defined answer. */
+	if (origin != NULL) {
+		snprintf(buf, buflen, "%s", origin);
+	} else {
+		snprintf(buf, buflen, "null");
+	}
+
+	free(host);
+	free(origin);
 }
 
 

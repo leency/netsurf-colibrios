@@ -93,7 +93,7 @@ engineering to do so is formidable.
 
 The bindings are kept the main [NetSurf source code
 repository](http://git.netsurf-browser.org/netsurf.git/) within the
-duktape JavaScript handler directory `content/handlers/javascript/duktape/`
+QuickJS JavaScript handler directory `content/handlers/javascript/quickjs/`
 
 The root binding which contains all the interfaces introduced into
 the JavaScript programs initial execution context is nesurf.bnd this

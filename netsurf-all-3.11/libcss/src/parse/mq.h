@@ -32,7 +32,8 @@ typedef struct {
  * "name : value" is encoded as "name = value"
  * "name" is encoded by setting the operator to "bool"
  * "value op name" is encoded verbatim (with op2 set to "unused")
- * "name op value" inverts the operator to encode (i.e < becomes >=) (and sets op2 to "unused")
+ * "name op value" mirrors the operator to encode (i.e < becomes >, <= becomes
+ *   >=; the strictness is preserved) (and sets op2 to "unused")
  * "value op name op value" is encoded using op2 and value2
  */
 typedef enum {

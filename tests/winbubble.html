@@ -1,0 +1,162 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>winbubble</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+<div id="host"><span id="leaf">x</span></div>
+
+<!-- The Window is the last entry on a node event's propagation path: window
+     capture listeners run before the tree, window bubbling listeners (and
+     window.on<type>) after the document's. libdom's dispatch stopped at the
+     document, so an event dispatched on an element never reached a
+     window.addEventListener() handler -- reddit.com's <shreddit-app> listens
+     for its own faceplate-track events exactly there, and its feed never
+     loaded a second page because of it. -->
+
+<script>
+var lines = [], fails = 0;
+function say(s) {
+  lines.push(s);
+  try { console.log('WB ' + s); } catch (e) {}
+  document.getElementById('out').textContent = lines.join('\n');
+}
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+
+window.onload = function () {
+  var leaf = document.getElementById('leaf');
+  var host = document.getElementById('host');
+  var log = [];
+  function rec(tag) { return function (e) { log.push(tag + (e.eventPhase || '?')); }; }
+
+  /* 1. order along the whole path, both phases */
+  window.addEventListener('t1', rec('Wc'), true);
+  document.addEventListener('t1', rec('Dc'), true);
+  host.addEventListener('t1', rec('Hc'), true);
+  leaf.addEventListener('t1', rec('L'));
+  host.addEventListener('t1', rec('H'));
+  document.addEventListener('t1', rec('D'));
+  window.addEventListener('t1', rec('W'));
+  leaf.dispatchEvent(new CustomEvent('t1', { bubbles: true }));
+  chk('1 path order', log.join(' '), 'Wc1 Dc1 Hc1 L2 H3 D3 W3');
+
+  /* 2. what a window listener sees */
+  var seen = {};
+  window.addEventListener('t2', function (e) {
+    seen.cur = (e.currentTarget === window);
+    seen.tgt = (e.target === leaf);
+    seen.phase = e.eventPhase;
+    seen.detail = e.detail && e.detail.k;
+    seen.thisIsWindow = (this === window);
+  });
+  leaf.dispatchEvent(new CustomEvent('t2', { bubbles: true, detail: { k: 7 } }));
+  chk('2 currentTarget is window', seen.cur, true);
+  chk('2 target is the element', seen.tgt, true);
+  chk('2 eventPhase is BUBBLING', seen.phase, 3);
+  chk('2 detail carried', seen.detail, 7);
+  chk('2 this is window', seen.thisIsWindow, true);
+
+  /* 3. a non-bubbling event: capture yes, bubble no */
+  var c3 = 0, b3 = 0;
+  window.addEventListener('t3', function () { c3++; }, true);
+  window.addEventListener('t3', function () { b3++; });
+  leaf.dispatchEvent(new CustomEvent('t3', { bubbles: false }));
+  chk('3 non-bubbling: window capture ran', c3, 1);
+  chk('3 non-bubbling: window bubble did not', b3, 0);
+
+  /* 4. stopPropagation at the document keeps the window out */
+  var w4 = 0;
+  document.addEventListener('t4', function (e) { e.stopPropagation(); });
+  window.addEventListener('t4', function () { w4++; });
+  leaf.dispatchEvent(new CustomEvent('t4', { bubbles: true }));
+  chk('4 stopped at document: window bubble did not run', w4, 0);
+
+  /* 5. stopPropagation in a window capture listener keeps the tree out */
+  var tree5 = 0;
+  window.addEventListener('t5', function (e) { e.stopPropagation(); }, true);
+  leaf.addEventListener('t5', function () { tree5++; });
+  document.addEventListener('t5', function () { tree5++; });
+  leaf.dispatchEvent(new CustomEvent('t5', { bubbles: true }));
+  chk('5 stopped in window capture: tree did not run', tree5, 0);
+
+  /* 6. window.on<type> handler for a synthetic click */
+  var on6 = 0, l6 = 0;
+  window.onclick = function (e) { on6++; };
+  window.addEventListener('click', function () { l6++; });
+  leaf.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  chk('6 window.onclick ran for a bubbling click', on6, 1);
+  chk('6 window click listener ran once', l6, 1);
+  window.onclick = null;
+
+  /* 7. a detached subtree never reaches the window */
+  var w7 = 0;
+  window.addEventListener('t7', function () { w7++; });
+  var loose = document.createElement('div');
+  loose.dispatchEvent(new CustomEvent('t7', { bubbles: true }));
+  chk('7 detached target: window did not run', w7, 0);
+
+  /* 8. dispatch on the document itself, and on the window itself */
+  var w8 = 0;
+  window.addEventListener('t8', function () { w8++; });
+  document.dispatchEvent(new CustomEvent('t8', { bubbles: true }));
+  chk('8 document target bubbles to window', w8, 1);
+  w8 = 0;
+  window.dispatchEvent(new CustomEvent('t8', { bubbles: true }));
+  chk('8 window target: listener ran exactly once', w8, 1);
+  w8 = 0;
+  document.dispatchEvent(new CustomEvent('t8', { bubbles: false }));
+  chk('8 document target, non-bubbling: window did not run', w8, 0);
+
+  /* 9. removeEventListener on window takes it off the path */
+  var w9 = 0;
+  function f9() { w9++; }
+  window.addEventListener('t9', f9);
+  leaf.dispatchEvent(new CustomEvent('t9', { bubbles: true }));
+  window.removeEventListener('t9', f9);
+  leaf.dispatchEvent(new CustomEvent('t9', { bubbles: true }));
+  chk('9 removed window listener stays quiet', w9, 1);
+
+  /* 10. the listener-object form on the window path */
+  var w10 = 0;
+  window.addEventListener('t10', { handleEvent: function () { w10++; } });
+  leaf.dispatchEvent(new CustomEvent('t10', { bubbles: true }));
+  chk('10 handleEvent object on window', w10, 1);
+
+  /* 11. a shadow-tree target with composed:true still reaches the window */
+  var w11 = 0;
+  try {
+    var sh = document.createElement('div');
+    document.body.appendChild(sh);
+    var root = sh.attachShadow({ mode: 'open' });
+    var inner = document.createElement('span');
+    root.appendChild(inner);
+    window.addEventListener('t11', function () { w11++; });
+    inner.dispatchEvent(new CustomEvent('t11', { bubbles: true, composed: true }));
+    chk('11 composed event from a shadow tree reached window', w11, 1);
+  } catch (e) {
+    say('11 skipped: ' + e);
+  }
+
+  /* 12. load never leaves the document: a Document's parent is null for it
+   *     (DOM "get the parent"), so window listeners -- capture included --
+   *     see no node's load; error is not special and does reach a capture
+   *     listener on window. */
+  var l12c = 0, l12b = 0, e12c = 0;
+  window.addEventListener('load', function () { l12c++; }, true);
+  window.addEventListener('load', function () { l12b++; });
+  window.addEventListener('error', function () { e12c++; }, true);
+  leaf.dispatchEvent(new Event('load', { bubbles: true }));
+  document.dispatchEvent(new Event('load', { bubbles: true }));
+  leaf.dispatchEvent(new Event('error'));
+  chk('12 load from a node: window capture did not run', l12c, 0);
+  chk('12 load from a node: window bubble did not run', l12b, 0);
+  chk('12 error from a node: window capture ran', e12c, 1);
+
+  say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+  document.title = 'winbubble ' + (fails === 0 ? 'ALL PASS' : fails + ' FAIL');
+  try { console.log('VERDICT ' + document.title); } catch (e) {}
+};
+</script>

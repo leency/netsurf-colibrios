@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>inset-inline test</title>
+<style>
+body{font-family:sans-serif;margin:8px;}
+.tile{display:flex;flex-direction:row;justify-content:center;position:relative;
+      width:640px;height:150px;border:1px solid #c00;margin:10px 0;}
+.content{position:relative;width:200px;text-align:center;padding-top:20px;}
+.h{font-size:24px;font-weight:bold;}
+/* A: apple's exact tile-link decl -- logical property inset-inline-start */
+.linkA{position:absolute;top:0;inset-inline-start:0;width:100%;height:100%;background:rgba(0,120,255,0.18);}
+/* B: same but with plain left:0 */
+.linkB{position:absolute;top:0;left:0;width:100%;height:100%;background:rgba(0,180,0,0.18);}
+</style></head>
+<body>
+<p>A: absolute overlay with inset-inline-start (apple tile-link). Text centered, blue fills:</p>
+<div class="tile"><a href="#" class="linkA"></a><div class="content"><div class="h">MacBook Air</div></div></div>
+<p>B: absolute overlay with plain left:0. Green fills, text centered:</p>
+<div class="tile"><a href="#" class="linkB"></a><div class="content"><div class="h">MacBook Air</div></div></div>
+</body></html>

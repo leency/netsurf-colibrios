@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="uk">
+<meta charset="utf-8">
+<title>generated content: trailing space is a break opportunity</title>
+<style>
+  body { font: 13px sans-serif; margin: 20px; }
+  .col { width: 300px; outline: 2px solid red; }
+  .col a::after { content: ", "; }
+  .col a:last-child::after { content: ""; }
+  #out { margin-top: 20px; font: 14px monospace; white-space: pre; }
+</style>
+
+<p>Every line must stay inside the red box.</p>
+
+<div class="col" id="col">
+<a href="#">Дитячий світ</a><a href="#">Нерухомість</a><a href="#">Авто</a><a
+href="#">Запчастини</a><a href="#">Робота</a><a href="#">Тварини</a><a
+href="#">Дім і сад</a><a href="#">Електроніка</a><a href="#">Бізнес та послуги</a><a
+href="#">Житло подобово</a><a href="#">Оренда та прокат</a><a
+href="#">Мода і стиль</a><a href="#">Хобі, відпочинок і спорт</a><a
+href="#">Віддам безкоштовно</a><a href="#">Обмін</a><a href="#">До речі, відомі речі</a>
+</div>
+
+<div id="out">running...</div>
+
+<script>
+window.onload = function () {
+	var col = document.getElementById('col');
+	var worst = 0, worstText = '';
+	var links = col.getElementsByTagName('a');
+
+	for (var i = 0; i < links.length; i++) {
+		var r = links[i].getBoundingClientRect();
+		if (r.right > worst) {
+			worst = r.right;
+			worstText = links[i].textContent;
+		}
+	}
+
+	var edge = col.getBoundingClientRect().right;
+	document.getElementById('out').textContent =
+		(worst <= edge ? 'PASS' : 'FAIL') +
+		'  widest right edge ' + Math.round(worst) +
+		' vs box ' + Math.round(edge) +
+		'  ("' + worstText + '")';
+};
+</script>
+</html>

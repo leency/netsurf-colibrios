@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>rozetka Каталог button</title>
+<style>
+:root { --global-spacer: 4px; --font-size-xl: 20px; }
+body { background:#222; color:#fff; font:16px sans-serif; }
+.bar { display:flex; align-items:center; background:#000; margin-bottom:14px; }
+.reset-btn { padding:0; margin:0; background:transparent; border:none;
+             outline:none; cursor:pointer; color:inherit; text-align:left;
+             font-size:inherit; line-height:inherit; }
+.d-flex { display:flex }
+.d-block { display:block }
+.items-center { align-items:center }
+.px-4 { padding-left:calc(var(--global-spacer) * 4);
+        padding-right:calc(var(--global-spacer) * 4) }
+.gap-3 { gap:calc(var(--global-spacer) * 3) }
+.border-1 { border-width:1px; border-style:solid }
+.border-white { border-color:#fff }
+.rounded-2 { border-radius:8px }
+.text-xl { font-size:var(--font-size-xl) }
+.font-medium { font-weight:500 }
+.color-white { color:#fff }
+.fill-white { fill:#fff }
+.lbl { color:#0f0; font:13px monospace; }
+.probe { outline:2px solid #f00; }
+</style></head>
+<body>
+
+<p class="lbl">6. EXACT rozetka markup (flex + broken external &lt;use&gt; svg)</p>
+<div class="bar"><button class="reset-btn d-flex items-center px-4 gap-3 color-white border-1 border-white rounded-2 text-xl font-medium">
+<svg width="24" height="24" class="d-block fill-white"><use href="/nope/sprite.svg#icon-catalog"></use></svg> Каталог </button></div>
+
+<p class="lbl">7. same, but svg has an inline shape (control)</p>
+<div class="bar"><button class="reset-btn d-flex items-center px-4 gap-3 color-white border-1 border-white rounded-2 text-xl font-medium">
+<svg width="24" height="24" class="d-block fill-white"><rect width="24" height="24" fill="#0a0"/></svg> Каталог </button></div>
+
+<p class="lbl">8. same as 6, but no svg at all (text only)</p>
+<div class="bar"><button class="reset-btn d-flex items-center px-4 gap-3 color-white border-1 border-white rounded-2 text-xl font-medium">
+Каталог </button></div>
+
+<p class="lbl">9. same as 6, but display:block instead of flex</p>
+<div class="bar"><button class="reset-btn d-block px-4 color-white border-1 border-white rounded-2 text-xl font-medium">
+<svg width="24" height="24" class="d-block fill-white"><use href="/nope/sprite.svg#icon-catalog"></use></svg> Каталог </button></div>
+
+<p class="lbl">10. how big is a broken external-use svg? (red outline = its box)</p>
+<div class="bar"><svg width="24" height="24" class="probe"><use href="/nope/sprite.svg#icon-catalog"></use></svg><span>&lt;- 24x24 expected</span></div>
+
+<p class="lbl">11. flex button, NO items-center (default stretch) — compare with 6</p>
+<div class="bar"><button class="reset-btn d-flex px-4 gap-3 color-white border-1 border-white rounded-2 text-xl font-medium">
+<svg width="24" height="24" class="d-block fill-white"><rect width="24" height="24" fill="#0a0"/></svg> Каталог </button></div>
+
+</body></html>

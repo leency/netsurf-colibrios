@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<title>iframe reflow after the parent's layout settled</title>
+<!--
+Does a frame still get laid out when the only thing that changed is INSIDE it?
+
+layout_calculate_descendant_bboxes() used to reformat every iframe at the end
+of every layout of the parent, unconditionally. That is expensive (675ms on a
+bbc.com article, re-laying out a consent frame whose size never moved), so it
+is now gated on the box actually changing size. This checks nothing depended
+on the unconditional call:
+
+  A  script writes a tall document into a same-origin frame AFTER load, with
+     the frame's size already settled.  Its content height must follow.
+  B  script grows the frame's document again, still without touching the
+     frame's own geometry.
+  C  a frame whose element IS resized by script must re-lay-out at the new
+     size (this is the arm browser_window_set_dimensions() handles).
+
+Read the results in the page, or take the F8 box dump and check the
+"=== IFRAME n/3" headers: content_wh must be non-trivial for all three.
+-->
+<style>
+html { font: 13px sans-serif; }
+iframe { display: block; border: 2px solid #333; width: 300px; height: 60px; }
+#out { white-space: pre; font-family: monospace; }
+.pass { color: #060; } .fail { color: #a00; font-weight: bold; }
+</style>
+
+<h1>iframe reflow</h1>
+<iframe id="a"></iframe>
+<iframe id="b"></iframe>
+<iframe id="c"></iframe>
+<div id="out">running...</div>
+
+<script>
+var log = [];
+
+function note(name, ok, detail) {
+	log.push((ok ? "PASS " : "FAIL ") + name + "  " + detail);
+	var el = document.getElementById("out");
+	el.textContent = log.join("\n");
+	el.className = log.join(" ").indexOf("FAIL") >= 0 ? "fail" : "pass";
+	if (window.console && console.log) {
+		console.log("IFRREFLOW " + log[log.length - 1]);
+	}
+}
+
+/* Fill a frame's document with `n` paragraphs, via document.write into the
+ * about:blank document the element was born with. */
+function fill(frame, n, colour) {
+	var d = frame.contentDocument;
+	var i;
+
+	d.open();
+	d.write("<!DOCTYPE html><body style='margin:0;background:" + colour + "'>");
+	for (i = 0; i < n; i++) {
+		d.write("<p style='margin:0;height:20px'>line " + i + "</p>");
+	}
+	d.write("</body>");
+	d.close();
+}
+
+/* The frame's own document height, as the frame itself measures it. */
+function innerHeight(frame) {
+	var d = frame.contentDocument;
+	if (d === null || d.documentElement === null) {
+		return -1;
+	}
+	return d.documentElement.scrollHeight;
+}
+
+window.onload = function () {
+	var a = document.getElementById("a");
+	var b = document.getElementById("b");
+	var c = document.getElementById("c");
+
+	/* Let the parent's layout settle first: the whole point is that the
+	 * frame's geometry is already final when its content changes. */
+	setTimeout(function () {
+		fill(a, 10, "#eef");
+		fill(b, 10, "#efe");
+		fill(c, 10, "#fee");
+
+		setTimeout(function () {
+			var ha = innerHeight(a);
+			note("A first write", ha >= 100,
+			     "10 paragraphs of 20px -> scrollHeight " + ha +
+			     " (want >= 100)");
+
+			/* B: grow it again, geometry still untouched. */
+			fill(b, 40, "#efe");
+			setTimeout(function () {
+				var hb = innerHeight(b);
+				note("B second write", hb >= 400,
+				     "40 paragraphs -> scrollHeight " + hb +
+				     " (want >= 400)");
+
+				/* C: resize the ELEMENT, not the content. */
+				c.style.width = "160px";
+				setTimeout(function () {
+					var w = c.contentDocument === null ? -1 :
+						c.contentDocument.documentElement.clientWidth;
+					note("C element resized", w > 0 && w <= 160,
+					     "frame set to 160px -> inner clientWidth " +
+					     w + " (want 0 < w <= 160)");
+					note("done", log.join(" ").indexOf("FAIL") < 0,
+					     "all three checks reported");
+				}, 400);
+			}, 400);
+		}, 400);
+	}, 400);
+};
+</script>

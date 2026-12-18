@@ -62,6 +62,26 @@ css_error css__selector_hash_find_universal(css_selector_hash *hash,
 		css_selector_hash_iterator *iterator,
 		const struct css_selector ***matched);
 
+/* The by-attribute bucket: selectors whose subject compound has no id,
+ * class or element name but does test an attribute positively (`[lang]`,
+ * `*[hidden]`, `[data-x=y]:hover`) are filed under that attribute's name
+ * instead of joining the universal chain. The caller enumerates the filed
+ * names, asks the node ONCE per name whether the attribute is present, and
+ * walks only the chains whose gate answered yes -- tv.apple.com carries
+ * ~2700 `[lang]:lang(xx)` typography rules which otherwise cost every
+ * element ~2700 has_attr callbacks apiece (15.5M a load, 96% of all
+ * selection callbacks). Names are filed by interned identity (exact case),
+ * so the gate probes the very string the rules test and cannot diverge
+ * from per-rule matching whatever the client's case semantics. */
+uint32_t css__selector_hash_n_attr_keys(const css_selector_hash *hash);
+lwc_string *css__selector_hash_attr_key(const css_selector_hash *hash,
+		uint32_t i);
+css_error css__selector_hash_find_by_attr(css_selector_hash *hash,
+		uint32_t i,
+		const struct css_hash_selection_requirments *req,
+		css_selector_hash_iterator *iterator,
+		const struct css_selector ***matched);
+
 css_error css__selector_hash_size(css_selector_hash *hash, size_t *size);
 
 #endif

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<title>table-layout: fixed ignores cell content</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+table.waffle { table-layout: fixed; width: 0; border-collapse: collapse; }
+table.waffle td, table.waffle th { border: 1px solid #ccc; padding: 2px 3px;
+	box-sizing: border-box; }
+.softmerge-inner { white-space: nowrap; overflow: hidden; width: 600px; }
+.hdr { background: #f0f0f0; text-align: center; font-weight: bold; }
+#r { font-weight: bold; }
+</style>
+<p>Both tables are identical except that the second one carries a long
+<code>white-space: nowrap</code> footnote in column B, the shape
+docs.google.com/spreadsheets uses for a "soft merge". Under
+<code>table-layout: fixed</code> that text spills over the empty cells to its
+right; it must not widen column B, so both tables must lay out the same.</p>
+
+<table class="waffle" id="t1">
+<tr class="hdr"><th style="width:46px"></th><th style="width:190px">A</th>
+ <th style="width:123px">B</th><th style="width:180px">C</th>
+ <th style="width:165px">D</th><th style="width:97px">E</th></tr>
+<tr><th>1</th><td>Radeon (7200)</td><td>155, 166, 183</td><td>2 PP; 6 TMU</td><td>R100</td><td>32-64</td></tr>
+<tr><th>2</th><td>Radeon LE</td><td>148</td><td>2 PP; 6 TMU</td><td>R100</td><td>32-64</td></tr>
+<tr><th>3</th><td></td><td></td><td></td><td></td><td></td></tr>
+</table>
+
+<table class="waffle" id="t2">
+<tr class="hdr"><th style="width:46px"></th><th style="width:190px">A</th>
+ <th style="width:123px">B</th><th style="width:180px">C</th>
+ <th style="width:165px">D</th><th style="width:97px">E</th></tr>
+<tr><th>1</th><td>Radeon (7200)</td><td>155, 166, 183</td><td>2 PP; 6 TMU</td><td>R100</td><td>32-64</td></tr>
+<tr><th>2</th><td>Radeon LE</td><td>148</td><td>2 PP; 6 TMU</td><td>R100</td><td>32-64</td></tr>
+<tr><th>3</th><td></td>
+ <td><div class="softmerge-inner">* Memory type is subject to inaccuracies due to varying configurations and limited available information.</div></td>
+ <td></td><td></td><td></td></tr>
+</table>
+
+<p id="r"></p>
+<script>
+function w(id) { return document.getElementById(id).rows[0].cells[2].offsetWidth; }
+function tw(id) { return document.getElementById(id).offsetWidth; }
+document.getElementById('r').textContent =
+	'col B: plain ' + w('t1') + 'px, with footnote ' + w('t2') + 'px; ' +
+	'table: plain ' + tw('t1') + 'px, with footnote ' + tw('t2') + 'px -- ' +
+	(w('t1') === w('t2') && tw('t1') === tw('t2') ? 'PASS' : 'FAIL');
+</script>

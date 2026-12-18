@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>DPU chain: PI-comment targets, template.setHTMLUnsafe, TreeWalker</title>
+<!--
+  chatgpt.com answers "Unable to connect" after the question is sent
+  (2026-08-28). The answer stream itself is fine: 15161 bytes of
+  text/vnd.openai.web-mobile-partial+html arrive, every
+  <template data-web-mobile-dpu-frame="N"> frame parses to the byte, and the
+  site's WritableStream closes without frame_truncated. What never happens is
+  the RENDER: the assistant bubble stays empty, no `complete` event fires, and
+  a 10s watchdog in client-shared paints the "Unable to connect - Retry" row.
+
+  declarative-partial-updates-*.js is the code that should have filled it, and
+  the whole runtime rests on four primitives this page exercises one at a
+  time. Any single one of them failing drops every frame SILENTLY -- qe()
+  counts presentationStaleTargetCount and returns [], with no exception
+  anywhere, which is exactly what the log showed.
+
+	1. The stream marks its targets with PROCESSING INSTRUCTIONS:
+	   `<?start name="x">` ... `<?end>`. HTML has no PIs, so the parser
+	   must produce a COMMENT whose data keeps the leading '?'
+	   (`?start name="x"`) -- that is what the runtime's
+	   /^\?(start|marker|end)\b/ matches on.
+
+	2. It finds them with
+	   document.createTreeWalker(root, SHOW_COMMENT|SHOW_PROCESSING_INSTRUCTION),
+	   reading node.nodeValue, and re-validates a cached target with
+	   start.isConnected && end.isConnected. A false there re-scans the
+	   whole document on every frame and then gives up.
+
+	3. Each frame's payload is parsed with
+	   `template.setHTMLUnsafe(html)` -- no native one here, so the site's
+	   html-setters polyfill falls back to `template.innerHTML = html`,
+	   which must land in template.content, not on the element.
+
+	4. The payload's own `<template for="...">` is then found with
+	   content.querySelectorAll('template[for],template[data-...]') and its
+	   .content spliced in between the two marker comments.
+
+  Open it in Chrome first: everything green.
+-->
+<style>
+:root { color-scheme: light dark; }
+html { font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0 auto; padding: 16px 20px 60px; max-width: 60em; }
+h1 { font-size: 1.4em; margin: 0 0 4px; }
+h2 {
+	font-size: 1.05em; margin: 26px 0 8px; padding-bottom: 4px;
+	border-bottom: 2px solid #8884;
+}
+p.lede { margin: 0 0 8px; color: #666; }
+#summary {
+	position: sticky; top: 0; z-index: 2;
+	background: Canvas; padding: 10px 0; margin: 0 0 4px;
+	border-bottom: 1px solid #8884; font-size: 1.1em; font-weight: 600;
+}
+#summary b { font-variant-numeric: tabular-nums; }
+.ok { color: #0a7d28; }
+.bad { color: #c62828; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td {
+	text-align: left; padding: 3px 8px 3px 0; vertical-align: top;
+	border-bottom: 1px solid #8882;
+}
+th { font-weight: 600; color: #666; }
+td.st { width: 3.5em; font-weight: 600; }
+td.n { width: 22em; }
+td.v { font-family: ui-monospace, monospace; word-break: break-all; }
+#stage { border: 1px solid #8884; padding: 6px 10px; margin: 8px 0; }
+code { background: #8882; padding: 0 3px; border-radius: 3px; }
+</style>
+
+<h1>DPU chain</h1>
+<p class="lede">The four primitives chatgpt.com's streamed answer is applied
+with. A red row here is a frame dropped without an error on the real site.</p>
+<div id="summary">running&hellip;</div>
+
+<!-- Stage 1: markers written by the DOCUMENT parser, the way the server
+     streams them.  The text between them is what a frame replaces. -->
+<div id="stage"><?start name="dpu-doc">placeholder-doc<?end></div>
+
+<table id="out">
+<thead><tr><th class="n">check</th><th class="st">st</th><th class="v">got / want</th></tr></thead>
+<tbody></tbody>
+</table>
+
+<script>
+(function () {
+	var rows = [], pass = 0, fail = 0;
+
+	function log(s) {
+		try { console.log('DPUCHAIN ' + s); } catch (e) {}
+	}
+
+	function check(name, got, want) {
+		var ok = String(got) === String(want);
+		if (ok) { pass++; } else { fail++; }
+		rows.push([name, ok, got, want]);
+		log((ok ? 'ok   ' : 'FAIL ') + name +
+		    ' got=[' + got + ']' + (ok ? '' : ' want=[' + want + ']'));
+		return ok;
+	}
+
+	function render() {
+		var tb = document.querySelector('#out tbody'), i;
+		for (i = 0; i < rows.length; i++) {
+			var r = rows[i], tr = document.createElement('tr');
+			tr.innerHTML = '<td class="n"></td>' +
+				'<td class="st"></td><td class="v"></td>';
+			tr.children[0].textContent = r[0];
+			tr.children[1].textContent = r[1] ? 'ok' : 'BAD';
+			tr.children[1].className = 'st ' + (r[1] ? 'ok' : 'bad');
+			tr.children[2].textContent = r[1] ? String(r[2]) :
+				String(r[2]) + '   want ' + String(r[3]);
+			tb.appendChild(tr);
+		}
+		var s = document.getElementById('summary');
+		s.textContent = pass + ' / ' + (pass + fail) + ' pass';
+		s.className = fail ? 'bad' : 'ok';
+		log('total ' + pass + '/' + (pass + fail) +
+		    ' fail=' + fail);
+	}
+
+	/* ---- 1. the constants and the parse ------------------------------ */
+
+	check('Node.COMMENT_NODE', (typeof Node !== 'undefined' &&
+		Node.COMMENT_NODE), 8);
+	check('Node.PROCESSING_INSTRUCTION_NODE',
+		(typeof Node !== 'undefined' &&
+		 Node.PROCESSING_INSTRUCTION_NODE), 7);
+	check('NodeFilter.SHOW_COMMENT', (typeof NodeFilter !== 'undefined' &&
+		NodeFilter.SHOW_COMMENT), 128);
+	check('NodeFilter.SHOW_PROCESSING_INSTRUCTION',
+		(typeof NodeFilter !== 'undefined' &&
+		 NodeFilter.SHOW_PROCESSING_INSTRUCTION), 64);
+
+	/* `<?start name="x">` is a bogus comment in HTML and the '?' stays in
+	 * the data -- drop it and the runtime's regex never matches. */
+	var stage = document.getElementById('stage');
+	var docKids = stage.childNodes, docComments = [];
+	for (var i = 0; i < docKids.length; i++) {
+		if (docKids[i].nodeType === 8) { docComments.push(docKids[i]); }
+	}
+	check('document parse: comments in #stage', docComments.length, 2);
+	check('document parse: leading ? kept',
+		docComments.length ? JSON.stringify(docComments[0].nodeValue) :
+			'(none)',
+		JSON.stringify('?start name="dpu-doc"'));
+	check('document parse: end marker',
+		docComments.length > 1 ?
+			JSON.stringify(docComments[1].nodeValue) : '(none)',
+		JSON.stringify('?end'));
+
+	/* ---- 2. TreeWalker over comments --------------------------------- */
+
+	var seen = [], walkerErr = '';
+	try {
+		var w = document.createTreeWalker(document,
+			NodeFilter.SHOW_COMMENT |
+			NodeFilter.SHOW_PROCESSING_INSTRUCTION);
+		for (var n = w.nextNode(); n; n = w.nextNode()) {
+			var v = (n.nodeValue || '').replace(/^\s+|\s+$/g, '');
+			if (v.charAt(0) === '?') { seen.push(v); }
+		}
+	} catch (e) {
+		walkerErr = String(e && e.message || e);
+	}
+	check('createTreeWalker threw', walkerErr || '(no)', '(no)');
+	check('TreeWalker finds the two markers', seen.length, 2);
+	check('TreeWalker gives the start marker',
+		seen.length ? seen[0] : '(none)', '?start name="dpu-doc"');
+
+	/* isConnected is what re-validates a cached target on every frame. */
+	check('comment.isConnected in document',
+		docComments.length ? docComments[0].isConnected : '(none)',
+		true);
+	var lone = document.createComment('?end');
+	check('comment.isConnected detached', lone.isConnected, false);
+
+	/* ---- 3. template.setHTMLUnsafe / innerHTML -> .content ----------- */
+
+	var payload = '<?start name="dpu-frag">frag-placeholder<?end>' +
+		'<template for="dpu-doc">FILLED</template>';
+	var tpl = document.createElement('template');
+	check('template.content exists', !!tpl.content, true);
+
+	var setErr = '';
+	try {
+		if (typeof tpl.setHTMLUnsafe === 'function') {
+			tpl.setHTMLUnsafe(payload);
+		} else {
+			tpl.innerHTML = payload;	/* the polyfill's path */
+		}
+	} catch (e2) {
+		setErr = String(e2 && e2.message || e2);
+	}
+	check('setHTMLUnsafe/innerHTML threw', setErr || '(no)', '(no)');
+	check('template element has no direct children',
+		tpl.childNodes.length, 0);
+	check('template.content got the payload',
+		tpl.content ? tpl.content.childNodes.length : '(no content)', 4);
+
+	/* The fragment must carry the markers as comments too -- these come
+	 * from the FRAGMENT parser, not the document one. */
+	var fragComments = [];
+	if (tpl.content) {
+		var fk = tpl.content.childNodes;
+		for (var j = 0; j < fk.length; j++) {
+			if (fk[j].nodeType === 8) { fragComments.push(fk[j]); }
+		}
+	}
+	check('fragment parse: comments kept', fragComments.length, 2);
+	check('fragment parse: leading ? kept',
+		fragComments.length ?
+			JSON.stringify(fragComments[0].nodeValue) : '(none)',
+		JSON.stringify('?start name="dpu-frag"'));
+
+	/* ---- 4. finding the payload template inside the fragment --------- */
+
+	var found = [], qsaErr = '';
+	try {
+		found = tpl.content ? tpl.content.querySelectorAll(
+			'template[for],template[data-assistant-presentation-flush]') : [];
+	} catch (e3) {
+		qsaErr = String(e3 && e3.message || e3);
+	}
+	check('fragment querySelectorAll threw', qsaErr || '(no)', '(no)');
+	check('fragment querySelectorAll finds template[for]',
+		found.length, 1);
+
+	var inner = found.length ? found[0] : null;
+	check('found node is an HTMLTemplateElement',
+		!!(inner && typeof HTMLTemplateElement !== 'undefined' &&
+		   inner instanceof HTMLTemplateElement), true);
+	check('inner.matches("template[for]")',
+		inner ? inner.matches('template[for]') : '(none)', true);
+	check('inner.getAttribute("for")',
+		inner ? inner.getAttribute('for') : '(none)', 'dpu-doc');
+	check('inner.closest("[data-canonical-dil-root]") is null',
+		inner ? String(inner.closest('[data-canonical-dil-root]')) :
+			'(none)', 'null');
+	check('inner.content holds the answer',
+		inner && inner.content ? inner.content.textContent : '(none)',
+		'FILLED');
+
+	/* ---- 5. the splice the runtime actually performs ----------------- */
+
+	/* Ue()/Ve(): everything between start and end is removed and the
+	 * template's content inserted in its place. */
+	var spliceErr = '';
+	try {
+		var start = docComments[0], end = docComments[1];
+		var cur = start.nextSibling;
+		while (cur && cur !== end) {
+			var nx = cur.nextSibling;
+			cur.parentNode.removeChild(cur);
+			cur = nx;
+		}
+		if (inner && inner.content) {
+			end.parentNode.insertBefore(inner.content, end);
+		}
+	} catch (e4) {
+		spliceErr = String(e4 && e4.message || e4);
+	}
+	check('splice threw', spliceErr || '(no)', '(no)');
+	check('stage text after splice',
+		stage.textContent.replace(/^\s+|\s+$/g, ''), 'FILLED');
+	check('markers survive the splice',
+		docComments[0].isConnected && docComments[1].isConnected, true);
+
+	/* ---- 6. ChildNode.before() with a DocumentFragment -------------- *
+	 *
+	 * Ve() -- the function that actually paints a streamed answer into
+	 * the page -- clears the range between the two markers and then does
+	 * `end.before(fragment)`. A `before()` that quietly drops a
+	 * DocumentFragment leaves the bubble empty with nothing thrown, which
+	 * is what "Unable to connect" looks like from the outside. */
+
+	function frag(text) {
+		var f = document.createDocumentFragment();
+		var p = document.createElement('p');
+		p.textContent = text;
+		f.appendChild(p);
+		return f;
+	}
+
+	function range(id) {
+		var host = document.createElement('div');
+		host.id = id;
+		host.appendChild(document.createComment('?start name="' + id + '"'));
+		host.appendChild(document.createTextNode('old'));
+		host.appendChild(document.createComment('?end'));
+		document.body.appendChild(host);
+		return host;
+	}
+
+	var h1 = range('pf-before'), f1 = frag('NEW');
+	h1.lastChild.before(f1);
+	check('comment.before(fragment)', h1.textContent, 'oldNEW');
+	check('before() empties the fragment', f1.childNodes.length, 0);
+
+	var h2 = range('pf-after'), f2 = frag('NEW');
+	h2.firstChild.after(f2);
+	check('comment.after(fragment)', h2.textContent, 'NEWold');
+
+	var h3 = range('pf-repl'), f3 = frag('NEW');
+	h3.childNodes[1].replaceWith(f3);
+	check('text.replaceWith(fragment)', h3.textContent, 'NEW');
+
+	/* The real one hands over a <template>'s content, which is a fragment
+	 * that libdom may treat differently from a hand-built one. */
+	var h4 = range('pf-tpl');
+	var t4 = document.createElement('template');
+	t4.innerHTML = '<p>NEW</p>';
+	h4.lastChild.before(t4.content);
+	check('comment.before(template.content)', h4.textContent, 'oldNEW');
+
+	var h5 = range('pf-elem'), e5 = document.createElement('p');
+	e5.textContent = 'NEW';
+	h5.lastChild.before(e5);
+	check('comment.before(element)', h5.textContent, 'oldNEW');
+
+	/* ---- 7. cloneNode() on a <template> ----------------------------- *
+	 *
+	 * A template's children are not children of the element -- they live
+	 * in its content fragment -- so a generic deep clone that walks
+	 * firstChild finds a template empty. chatgpt.com's runtime queues
+	 * every streamed frame as `templateEl.cloneNode(true)` before
+	 * applying it, so an empty clone means an empty answer, with nothing
+	 * thrown anywhere. */
+
+	var ct = document.createElement('template');
+	ct.innerHTML = '<p>CLONED</p><template for="nested">DEEP</template>';
+
+	var deep = ct.cloneNode(true);
+	check('template.cloneNode(true) keeps content',
+		deep.content ? deep.content.textContent : '(no content)',
+		'CLONED');
+	check('cloned content is a copy, not the original',
+		deep.content !== ct.content, true);
+	var nested = deep.content ?
+		deep.content.querySelector('template[for]') : null;
+	check('a template nested in the content clones too',
+		nested && nested.content ? nested.content.textContent :
+			'(none)', 'DEEP');
+
+	var shallow = ct.cloneNode(false);
+	check('template.cloneNode(false) is empty',
+		shallow.content ? shallow.content.childNodes.length :
+			'(no content)', 0);
+
+	/* Editing the copy must not reach back into the original. */
+	if (deep.content && deep.content.firstChild) {
+		deep.content.firstChild.textContent = 'EDITED';
+	}
+	check('original content untouched by the copy',
+		ct.content ? ct.content.textContent : '(no content)',
+		'CLONED');
+
+	/* Web Animations: the streamed-answer reveal calls these on every
+	 * pass without ever feature-testing them. */
+	check('Element.getAnimations',
+		typeof document.body.getAnimations === 'function', true);
+	check('Element.animate',
+		typeof document.body.animate === 'function', true);
+
+	render();
+})();
+</script>

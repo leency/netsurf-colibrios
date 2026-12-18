@@ -143,6 +143,21 @@ hubbub_error handle_in_row(hubbub_treebuilder *treebuilder,
 			(void) act_as_if_end_tag_tr(treebuilder);
 		} else if (type == TABLE) {
 			err = act_as_if_end_tag_tr(treebuilder);
+		} else if (type == TBODY || type == TFOOT || type == THEAD) {
+			/* "act as described in the '</tr>' entry, then
+			 * reprocess" -- which is what closes the row and hands
+			 * the token to "in table body", where it pops the
+			 * section and leaves the table current. Falling
+			 * through to "in table" instead (where the token is
+			 * simply a parse error) left the row open, so the
+			 * whitespace that follows `</tbody>` was appended to
+			 * the <tr> rather than to the <table>. Acid3's test 29
+			 * is exactly `<table><tr><td><p></tbody> </table>`. */
+			if (element_in_scope(treebuilder, type, true)) {
+				err = act_as_if_end_tag_tr(treebuilder);
+			} else {
+				/** \todo parse error */
+			}
 		} else if (type == BODY || type == CAPTION || type == COL ||
 				type == COLGROUP || type == HTML ||
 				type == TD || type == TH) {

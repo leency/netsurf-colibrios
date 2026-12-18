@@ -1,0 +1,224 @@
+/* The CSS namespace binding for browser using duktape and libcss
+ *
+ * `CSS.supports()` is how a page asks this engine what it understands before
+ * committing to a layout -- the script counterpart of `@supports`, and the
+ * only capability test that does not require assigning to an element and
+ * reading the result back. Both routes end in the same declaration test, so
+ * they cannot disagree.
+ *
+ * NOTE polyfill.js also carries a CSS.supports, and it never runs here: it is
+ * installed only when the interface has no `supports` operation, and this
+ * binding always provides one. It is the implementation the host harness
+ * (tools/polyfilltest.mjs) exercises, so the two are kept in step -- but a
+ * fix made there alone changes nothing on the device. That mistake cost a
+ * whole build-and-test round on 2026-09-04.
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue CSS()
+%{
+#include <libcss/query.h>
+
+#include "desktop/system_colour.h"
+#include "css/customprops.h"
+
+/**
+ * Is `name: value` a declaration this engine would apply?
+ *
+ * The same question kos_style_valid() answers for an `element.style`
+ * assignment (CSSStyleDeclaration.bnd), and it has to be answered the same
+ * way or a page that tests one and uses the other gets contradictory
+ * answers: ask libcss by wrapping the declaration in a condition, then let
+ * nscss_carrier_supports() speak for the declarations css.c rewrites into a
+ * carrier custom property, which libcss cannot parse but layout does act on.
+ *
+ * A property or value containing a bracket, a semicolon or a boolean keyword
+ * must not become part of the condition's structure. The parser reads
+ * `(name: value)` as a single declaration and stops at the first unbalanced
+ * bracket, so a value that closes ours is rejected as malformed rather than
+ * escaping into the grammar -- which is why the two-argument form is built
+ * here rather than handed to the condition parser as text.
+ */
+static bool kos_css_decl_supported(const char *name, size_t namelen,
+				   const char *value, size_t valuelen)
+{
+	char *cond, *n, *v;
+	bool result = false;
+
+	/* An empty value is indistinguishable from a missing one, and an
+	 * empty name is not a property. Both are false outright. */
+	if (namelen == 0 || valuelen == 0)
+		return false;
+
+	cond = malloc(namelen + valuelen + 5);
+	n = malloc(namelen + 1);
+	v = malloc(valuelen + 1);
+	if (cond == NULL || n == NULL || v == NULL) {
+		free(cond); free(n); free(v);
+		return false;
+	}
+
+	memcpy(n, name, namelen);
+	n[namelen] = '\0';
+	memcpy(v, value, valuelen);
+	v[valuelen] = '\0';
+	sprintf(cond, "(%s: %s)", n, v);
+
+	if (css_supports(cond, strlen(cond), ns_system_colour, NULL,
+			 &result) != CSS_OK)
+		result = false;
+
+	if (result == false)
+		result = nscss_carrier_supports(n, v);
+
+	/* And the SVG presentation properties, which reach the renderer
+	 * through the serialised `style` attribute rather than the cascade.
+	 * kos_style_valid() takes the same answer, as it must. */
+	if (result == false)
+		result = nscss_svg_presentation_supports(n, v);
+
+	free(cond);
+	free(n);
+	free(v);
+
+	return result;
+}
+
+%}
+
+/*
+ * CSS.supports(conditionText)
+ * CSS.supports(property, value)
+ *
+ * The two forms differ in more than shape: the two-argument form takes a bare
+ * property and value which must NOT be parsed as a condition. CSSOM keeps
+ * them apart so that `CSS.supports('display', 'block) or (x: y')` cannot
+ * smuggle an operator in through the value.
+ *
+ * The one-argument form is TWO questions in order (CSSOM 4.1): a
+ * <supports-condition>, and -- if that does not parse -- a bare
+ * <declaration>. The second half was missing, and it is the half pages
+ * actually use: `CSS.supports("aspect-ratio: 1")`, with no parentheses at
+ * all, threw out of the condition parser and answered false for EVERY
+ * property. Discourse's browser-detect.js asks exactly that and serves its
+ * crawler HTML to anything that fails, so discuss.codemirror.net never
+ * hydrated -- see tests/csssupports.html.
+ *
+ * A condition that parses and comes out FALSE is not retried as a
+ * declaration: it already had its answer, and re-reading `not (display:
+ * grid)` as a property called "not (display" would be nonsense anyway.
+ */
+method CSS::supports()
+%{
+	const char *first;
+	bool result = false;
+	size_t ns, ne, vs, ve;
+	JSValue ret;
+
+	if (argc < 1) {
+		return JS_FALSE;
+	}
+	first = JS_ToCString(ctx, argv[0]);
+	if (first == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+		const char *value = JS_ToCString(ctx, argv[1]);
+
+		if (value == NULL) {
+			JS_FreeCString(ctx, first);
+			return JS_EXCEPTION;
+		}
+		ret = JS_NewBool(ctx, kos_css_decl_supported(first,
+				strlen(first), value, strlen(value)));
+		JS_FreeCString(ctx, value);
+	} else if (css_supports(first, strlen(first), ns_system_colour, NULL,
+				&result) == CSS_OK) {
+		if (result == false &&
+		    nscss_paren_decl_split(first, &ns, &ne, &vs, &ve)) {
+			result = kos_css_decl_supported(first + ns, ne - ns,
+					first + vs, ve - vs);
+		}
+		ret = JS_NewBool(ctx, result);
+	} else if (nscss_decl_split(first, &ns, &ne, &vs, &ve) == false) {
+		ret = JS_FALSE;
+	} else if (ne - ns > 2 && first[ns] == '-' && first[ns + 1] == '-') {
+		ret = JS_TRUE;
+	} else {
+		ret = JS_NewBool(ctx, kos_css_decl_supported(first + ns,
+				ne - ns, first + vs, ve - vs));
+	}
+	JS_FreeCString(ctx, first);
+	return ret;
+%}
+
+/*
+ * CSS.escape(ident) -- CSSOM §2, serialize an identifier.
+ *
+ * Used to build a selector around a value that was not written by hand: an
+ * id from a database, a class from user input. Getting it wrong means
+ * querySelector throws on the result, so the rules are followed literally:
+ * NUL becomes U+FFFD, a leading digit (or a digit after a leading hyphen) is
+ * escaped as a code point, C0 controls likewise, and everything outside
+ * [A-Za-z0-9_-] and non-ASCII is backslash-escaped.
+ */
+method CSS::escape()
+%{
+	size_t len = 0;
+	const char *s;
+	char *out;
+	size_t i, used = 0;
+	JSValue ret;
+
+	if (argc < 1) {
+		return JS_ThrowTypeError(ctx, "CSS.escape requires an argument");
+	}
+	s = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	out = malloc(len * 8 + 1);
+	if (out == NULL) {
+		JS_FreeCString(ctx, s);
+		return JS_ThrowOutOfMemory(ctx);
+	}
+
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char) s[i];
+
+		if (c == 0) {
+			out[used++] = (char) 0xEF;
+			out[used++] = (char) 0xBF;
+			out[used++] = (char) 0xBD;
+			continue;
+		}
+		if (c < 0x20 || c == 0x7F ||
+		    (i == 0 && c >= '0' && c <= '9') ||
+		    (i == 1 && c >= '0' && c <= '9' && s[0] == '-')) {
+			used += sprintf(out + used, "\\%x ", (unsigned) c);
+			continue;
+		}
+		if (i == 0 && c == '-' && len == 1) {
+			out[used++] = '\\';
+			out[used++] = '-';
+			continue;
+		}
+		if (c >= 0x80 || c == '-' || c == '_' ||
+		    (c >= '0' && c <= '9') ||
+		    (c >= 'A' && c <= 'Z') ||
+		    (c >= 'a' && c <= 'z')) {
+			out[used++] = (char) c;
+			continue;
+		}
+		out[used++] = '\\';
+		out[used++] = (char) c;
+	}
+
+	ret = JS_NewStringLen(ctx, out, used);
+	free(out);
+	JS_FreeCString(ctx, s);
+	return ret;
+%}

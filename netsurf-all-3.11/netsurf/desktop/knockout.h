@@ -42,6 +42,13 @@ bool knockout_plot_start(const struct redraw_context *ctx,
  */
 bool knockout_plot_end(const struct redraw_context *ctx);
 
+/**
+ * Plot everything queued so far, so the target surface holds what has been
+ * painted up to here -- for an effect that reads the pixels back
+ * (backdrop-filter). A no-op for a context that is not knockout's.
+ */
+bool knockout_plot_sync(const struct redraw_context *ctx);
+
 extern const struct plotter_table knockout_plotters;
 
 #endif

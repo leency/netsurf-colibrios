@@ -8,6 +8,11 @@
 interface Event {
   readonly attribute DOMString type;
   readonly attribute EventTarget? target;
+  // Legacy alias for target. Still in the DOM standard, and oracle.com's
+  // sequoia-core.js reads `event.srcElement.closest(...)` from a document
+  // click listener -- without it every click on the page threw before any
+  // other handler ran.
+  readonly attribute EventTarget? srcElement;
   readonly attribute EventTarget? currentTarget;
 
   const unsigned short NONE = 0;
@@ -15,6 +20,8 @@ interface Event {
   const unsigned short AT_TARGET = 2;
   const unsigned short BUBBLING_PHASE = 3;
   readonly attribute unsigned short eventPhase;
+
+  sequence<EventTarget> composedPath();
 
   void stopPropagation();
   void stopImmediatePropagation();
@@ -49,8 +56,14 @@ dictionary CustomEventInit : EventInit {
 
 [Exposed=(Window,Worker)]
 interface EventTarget {
-  void addEventListener(DOMString type, EventListener? callback, optional boolean capture = false);
-  void removeEventListener(DOMString type, EventListener? callback, optional boolean capture = false);
+  /* The third argument is (AddEventListenerOptions or boolean) in the spec.
+   * Declaring it "boolean" made nsgenbind emit a hard type check that threw a
+   * TypeError on the modern spelling -- addEventListener(t, f, {once: true})
+   * never registered anything and took the surrounding script down with it.
+   * "any" turns the check off; EventTarget.bnd has always accepted either
+   * form and reads capture/passive/once off an object. */
+  void addEventListener(DOMString type, EventListener? callback, optional any options);
+  void removeEventListener(DOMString type, EventListener? callback, optional any options);
   boolean dispatchEvent(Event event);
 };
 
@@ -77,8 +90,6 @@ interface ParentNode {
   [Unscopeable] void prepend((Node or DOMString)... nodes);
   [Unscopeable] void append((Node or DOMString)... nodes);
 
-  [Unscopeable] Element? query(DOMString relativeSelectors);
-  [NewObject, Unscopeable] Elements queryAll(DOMString relativeSelectors);
   Element? querySelector(DOMString selectors);
   [NewObject] NodeList querySelectorAll(DOMString selectors);
 };
@@ -177,6 +188,8 @@ interface Node : EventTarget {
 
   readonly attribute DOMString? baseURI;
 
+  readonly attribute boolean isConnected;
+
   readonly attribute Document? ownerDocument;
   readonly attribute Node? parentNode;
   readonly attribute Element? parentElement;
@@ -193,6 +206,7 @@ interface Node : EventTarget {
 
   [NewObject] Node cloneNode(optional boolean deep = false);
   boolean isEqualNode(Node? otherNode);
+  boolean isSameNode(Node? otherNode);
 
   const unsigned short DOCUMENT_POSITION_DISCONNECTED = 0x01;
   const unsigned short DOCUMENT_POSITION_PRECEDING = 0x02;
@@ -224,6 +238,10 @@ interface Document : Node {
   readonly attribute DOMString characterSet;
   readonly attribute DOMString inputEncoding; // legacy alias of .characterSet
   readonly attribute DOMString contentType;
+  // DOM Level 3 leftover. Gone from the DOM Standard, still on
+  // Document.prototype in every engine, and still read by the wrapper idiom
+  // Object.getOwnPropertyDescriptor(Document.prototype, 'xmlVersion').
+  readonly attribute DOMString? xmlVersion;
 
   readonly attribute DocumentType? doctype;
   readonly attribute Element? documentElement;
@@ -231,8 +249,8 @@ interface Document : Node {
   HTMLCollection getElementsByTagNameNS(DOMString? namespace, DOMString localName);
   HTMLCollection getElementsByClassName(DOMString classNames);
 
-  [NewObject] Element createElement(DOMString localName);
-  [NewObject] Element createElementNS(DOMString? namespace, DOMString qualifiedName);
+  [NewObject] Element createElement(DOMString localName, optional any options);
+  [NewObject] Element createElementNS(DOMString? namespace, DOMString qualifiedName, optional any options);
   [NewObject] DocumentFragment createDocumentFragment();
   [NewObject] Text createTextNode(DOMString data);
   [NewObject] Comment createComment(DOMString data);
@@ -259,7 +277,7 @@ interface XMLDocument : Document {};
 [Exposed=Window]
 interface DOMImplementation {
   [NewObject] DocumentType createDocumentType(DOMString qualifiedName, DOMString publicId, DOMString systemId);
-  [NewObject] XMLDocument createDocument(DOMString? namespace, [TreatNullAs=EmptyString] DOMString qualifiedName, optional DocumentType? doctype = null);
+  [NewObject] XMLDocument createDocument(DOMString? namespace, DOMString? qualifiedName, optional DocumentType? doctype = null);
   [NewObject] Document createHTMLDocument(optional DOMString title);
 
   boolean hasFeature(); // useless; always returns true
@@ -286,10 +304,18 @@ interface Element : Node {
 
            attribute DOMString id;
            attribute DOMString className;
-  [SameObject] readonly attribute DOMTokenList classList;
+  // PutForwards: `el.classList = "a b"` is legal -- the assignment forwards
+  // to classList.value, which rewrites the class attribute. Without it the
+  // accessor has no setter and the assignment throws, and oracle.com's
+  // sequoia chunk 681 does exactly `t.classList = "acs-arrow show"` on a
+  // fresh <span>: the throw killed the timer that builds the country
+  // selector, and the follow-up removal then died on the element that was
+  // never created.
+  [SameObject, PutForwards=value] readonly attribute DOMTokenList classList;
 
   boolean hasAttributes();
   [SameObject] readonly attribute NamedNodeMap attributes;
+  sequence<DOMString> getAttributeNames();
   DOMString? getAttribute(DOMString name);
   DOMString? getAttributeNS(DOMString? namespace, DOMString localName);
   void setAttribute(DOMString name, DOMString value);
@@ -298,6 +324,7 @@ interface Element : Node {
   void removeAttributeNS(DOMString? namespace, DOMString localName);
   boolean hasAttribute(DOMString name);
   boolean hasAttributeNS(DOMString? namespace, DOMString localName);
+  boolean toggleAttribute(DOMString name, optional boolean force);
 
   Attr? getAttributeNode(DOMString name);
   Attr? getAttributeNodeNS(DOMString? namespace, DOMString localName);
@@ -308,9 +335,63 @@ interface Element : Node {
   Element? closest(DOMString selectors);
   boolean matches(DOMString selectors);
 
+  // ColibriOS: the HTMLOrSVGElement mixin. The HTML standard puts tabIndex,
+  // focus() and blur() on a mixin that BOTH HTMLElement and SVGElement
+  // include, and an SVG node comes out of libdom as a plain Element here --
+  // so on HTMLElement alone an <svg> had none of them. tabIndex is the one
+  // that costs pages: a focus trap filtering candidates on `tabIndex != -1`
+  // kept every SVG in the widget, because `undefined != -1`. See Element.bnd.
+  attribute long tabIndex;
+  void focus();
+  void blur();
+  // nonce is the same mixin. reddit's <suspense-execute-deferred-scripts>
+  // compares each head module's script.nonce with its OWN this.nonce, and
+  // undefined matched nothing -- it threw, and the page stayed half-built.
+  attribute DOMString nonce;
+
   HTMLCollection getElementsByTagName(DOMString localName);
   HTMLCollection getElementsByTagNameNS(DOMString? namespace, DOMString localName);
   HTMLCollection getElementsByClassName(DOMString classNames);
+
+  // ColibriOS: CSSOM-view. These are Element members, not HTMLElement ones,
+  // and the difference bites on any non-HTML subtree: a <math> or <svg> child
+  // comes out of libdom as a plain Element, and html5test's MathML probe threw
+  // "Element.getBoundingClientRect is not a function" -- which aborted its
+  // whole run, since one throw escapes the loop that drives every test.
+
+  // Client metrics, i.e. the padding box. On the root element these are
+  // defined to be the viewport, which is how document.documentElement.
+  // clientWidth -- the most common way a script asks how wide the window is --
+  // gets its answer.
+  readonly attribute long clientTop;
+  readonly attribute long clientLeft;
+  readonly attribute long clientWidth;
+  readonly attribute long clientHeight;
+
+  // The border box in viewport coordinates. Returns a plain object rather than
+  // a DOMRect: there is no DOMRect interface in this tree and every real use
+  // is property reads.
+  object getBoundingClientRect();
+
+  // The border box as a one-element list, empty when the element is not
+  // rendered. jQuery's offset() gates on `getClientRects().length` before it
+  // will measure anything, and Fomantic's dropdown positions its menu through
+  // that offset -- without this, Gitea's "Add File" button threw and the menu
+  // never opened. A plain array stands in for DOMRectList; every real use is
+  // .length and [0].
+  object getClientRects();
+
+  // Scrolling. On the root element scrollTop/scrollLeft are the page scroll --
+  // documentElement.scrollTop is how a script reads and sets it -- and on any
+  // other element its own scrollbox's offset.
+  attribute long scrollTop;
+  attribute long scrollLeft;
+  readonly attribute long scrollWidth;
+  readonly attribute long scrollHeight;
+
+  // The argument is the legacy boolean or an options object; both are read off
+  // the stack, so one `any` covers them.
+  void scrollIntoView(optional any arg);
 };
 [Exposed=Window]
 interface NamedNodeMap {
@@ -325,7 +406,12 @@ interface NamedNodeMap {
 };
 
 [Exposed=Window]
-interface Attr {
+/* Attr derives from Node.  Without that the generated private carries no
+ * node_private_t, so Attr could never be the prototype for a real attribute
+ * node -- which is why dukky_push_node() handed every Attr the plain Node
+ * prototype, and every accessor in Attr.bnd was dead code from the day it
+ * was written. */
+interface Attr : Node {
   readonly attribute DOMString? namespaceURI;
   readonly attribute DOMString? prefix;
   readonly attribute DOMString localName;
@@ -362,6 +448,16 @@ interface ProcessingInstruction : CharacterData {
 [Constructor(optional DOMString data = ""),
  Exposed=Window]
 interface Comment : CharacterData {
+};
+/* No HTML document ever contains one -- the tokeniser turns "<![CDATA[" into a
+ * comment outside foreign content -- but the interface object still has to be
+ * on the Window. webcomponents-sd.js patches the four CharacterData subtypes
+ * in one loop, `["Text","Comment","CDATASection","ProcessingInstruction"]
+ * .forEach(a => Object.create(window[a].prototype))`, so a missing name threw
+ * mid-loop and took ShadyDOM and custom elements down with it -- which is
+ * every <ytd-*> on youtube.com, i.e. the whole page. */
+[Exposed=Window]
+interface CDATASection : Text {
 };
 
 [Constructor,
@@ -403,6 +499,16 @@ interface Range {
   short comparePoint(Node node, unsigned long offset);
 
   boolean intersectsNode(Node node);
+
+  // ColibriOS: CSSOM-view puts these on Range as well as on Element, and the
+  // Range pair is the only way to measure INSIDE a text node -- which is how
+  // an editor finds out how wide a character is. CodeMirror builds a range
+  // over one character of a scratch node and asks for its rect; without this
+  // beautifier.io threw "Object.getBoundingClientRect is not a function" out
+  // of a timer before the editor drew its first line. Plain objects rather
+  // than DOMRect/DOMRectList, as on Element -- see the note there.
+  object getBoundingClientRect();
+  object getClientRects();
 
   stringifier;
 };
@@ -468,6 +574,7 @@ interface DOMTokenList {
   void add(DOMString... tokens);
   void remove(DOMString... tokens);
   boolean toggle(DOMString token, optional boolean force);
+  boolean supports(DOMString token);
   stringifier;
   iterable<DOMString>;
 };

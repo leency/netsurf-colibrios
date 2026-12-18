@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Web fonts (@font-face)</title>
+<meta name="ns-sweep" content="visual">
+<style>
+/* The bundled faces, reached by URL rather than by being the fallback: if
+ * @font-face works at all, "Local Serif" text below is drawn from the file
+ * res/fonts/serif.ttf that this rule names, not from the sans-serif the
+ * cascade would otherwise give it. The res directory sits beside the test
+ * directory in the image, so the relative path holds. */
+@font-face {
+	font-family: "Local Serif";
+	src: url(../res/fonts/serif.ttf) format("truetype");
+	font-weight: 400;
+}
+@font-face {
+	font-family: "Local Serif";
+	src: url(../res/fonts/serif_bold.ttf) format("truetype");
+	font-weight: 700;
+}
+@font-face {
+	font-family: "Local Serif";
+	src: url(../res/fonts/sans_serif_italic.ttf) format("truetype");
+	font-style: italic;
+	font-weight: 400;
+}
+
+/* A src list whose first two candidates cannot be used and whose third can:
+ * the eot and svg entries must be stepped over without being fetched. */
+@font-face {
+	font-family: "Fallthrough";
+	src: url(nothing.eot) format("embedded-opentype"),
+	     url(nothing.svg#x) format("svg"),
+	     url(../res/fonts/monospace.ttf) format("truetype");
+}
+
+/* A family that is declared but whose file is not there: the text must stay
+ * readable in the fallback rather than disappearing. */
+@font-face {
+	font-family: "Missing";
+	src: url(no-such-font.woff2) format("woff2");
+}
+
+/* Declared and never used. Nothing should be fetched for it -- check the log
+ * for a WEBFONT line naming it, there should not be one. */
+@font-face {
+	font-family: "Unused";
+	src: url(../res/fonts/emoji.ttf) format("truetype");
+}
+
+body { font: 16px sans-serif; margin: 1.5em; max-width: 46em; }
+h1 { font-size: 1.4em; }
+section { border-top: 1px solid #ccc; padding: .6em 0; }
+.label { color: #666; font-size: .8em; text-transform: uppercase;
+	 letter-spacing: .05em; }
+.serif { font-family: "Local Serif", sans-serif; font-size: 1.6em; }
+.fall { font-family: "Fallthrough", sans-serif; font-size: 1.6em; }
+.missing { font-family: "Missing", sans-serif; font-size: 1.6em; }
+.ref { font-family: sans-serif; font-size: 1.6em; }
+</style>
+</head>
+<body>
+<h1>Web fonts</h1>
+
+<section>
+<div class="label">1. downloaded face, regular / bold / italic</div>
+<div class="serif">Handgloves 0123 &mdash; &#x41F;&#x440;&#x438;&#x432;&#x435;&#x442;</div>
+<div class="serif" style="font-weight:700">Handgloves bold</div>
+<div class="serif" style="font-style:italic">Handgloves italic</div>
+<div class="label">for comparison, the same text in the default sans</div>
+<div class="ref">Handgloves 0123 &mdash; &#x41F;&#x440;&#x438;&#x432;&#x435;&#x442;</div>
+</section>
+
+<section>
+<div class="label">2. src fall-through past eot and svg (should be monospace)</div>
+<div class="fall">Handgloves 0123</div>
+</section>
+
+<section>
+<div class="label">3. declared but missing file (should stay readable)</div>
+<div class="missing">Handgloves 0123</div>
+</section>
+
+<section>
+<div class="label">4. text after the fonts land must reflow, not overlap</div>
+<p>The paragraph is measured in the fallback face while the fonts are still
+in flight and again once they arrive, so a face that is wider or narrower
+than the fallback moves every line after it. If the lines below run into
+each other, or a line sticks out past the box, the reflow did not happen.</p>
+</section>
+
+</body>
+</html>

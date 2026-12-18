@@ -1,0 +1,185 @@
+# Semgrep rules for the NetSurf ColibriOS port.
+#
+# Each rule is a bug class this port has already shipped at least once.
+# Findings are candidates, not verdicts: read the site and decide.
+#
+#   export PATH=$APPDATA/Python/Python314/Scripts:$PATH
+#   cd netsurf-all-3.11/netsurf
+#   semgrep --config ../../tools/semgrep-nsk.yml --scan-unknown-extensions \
+#       content frontends/kolibrios desktop
+
+rules:
+
+# 2026-09-06 dailymotion, 2026-09-10 reddit: htmlc->bw is set in html_open(),
+# i.e. on READY. Everything a script does while its own document is still
+# loading sees NULL and silently does nothing. Code reachable from JS wants
+# html_kos_owner_window().
+- id: nsk-htmlc-bw-null-bail
+  languages: [c]
+  severity: WARNING
+  message: >-
+    '$H->bw == NULL' bails out while the document is still parsing (bw is set
+    only on READY). If this can run from a script, use html_kos_owner_window().
+  patterns:
+  - pattern-either:
+    - pattern: |
+        if ($H->bw == NULL) { ... return ...; }
+    - pattern: |
+        if ($H->bw == NULL) return ...;
+    - pattern: |
+        if (!$H->bw) { ... return ...; }
+    - pattern: |
+        if (!$H->bw) return ...;
+    - pattern: |
+        if ($H == NULL || $H->bw == NULL) return ...;
+    - pattern: |
+        if ($H == NULL || $H->bw == NULL) { ... return ...; }
+  - metavariable-regex:
+      metavariable: $H
+      regex: ^(htmlc|html|c|content|doc_html)$
+
+# 2026-09-07 nike: content structures kept a raw browser_window pointer that
+# outlived the window. Store browser_window_get_id() and resolve with
+# browser_window_from_id(), which answers NULL once the window is gone.
+- id: nsk-raw-bw-pointer-in-content
+  severity: WARNING
+  message: >-
+    Raw 'struct browser_window *' kept in a structure outside desktop/. It
+    dangles when the window is destroyed; keep an id (browser_window_get_id)
+    instead.
+  languages: [generic]
+  paths:
+    include: ["*.h"]
+    exclude: ["desktop/*", "*/desktop/*"]
+  pattern-regex: '(?m)^[ 	]+struct browser_window\s*\*\s*\w+\s*;'
+
+# 2026-09-20 telegram-kos: _exit ends only the calling thread on ColibriOS;
+# the window stays up with nothing behind it.
+- id: nsk-exit-kills-only-caller
+  languages: [c]
+  severity: ERROR
+  message: >-
+    _exit/_Exit/quick_exit end only the calling thread on ColibriOS; other threads keep the
+    process alive. Use exit().
+  pattern-either:
+    - pattern: _exit(...)
+    - pattern: _Exit(...)
+    - pattern: quick_exit(...)
+
+# 2026-09-21: a thread started through the raw fn51 wrapper has zero TLS
+# (fs:8 = 0, _REENT = NULL): two such threads enter malloc together and libc
+# writes to address 0. The entry must call nsk_thread_init() first.
+- id: nsk-raw-thread-entry
+  languages: [c]
+  severity: INFO
+  message: >-
+    Thread started with $CREATE(). Its entry function must call
+    nsk_thread_init() before touching libc (malloc, errno, stdio, strtod).
+  patterns:
+    - pattern: $CREATE($ENTRY, ...)
+    - metavariable-regex:
+        metavariable: $CREATE
+        regex: ^(_ksys_create_thread|create_thread|kos_create_thread|nsk_create_thread)$
+
+# 2026-09-21 wrapfit: font position() answers "nearest boundary", which is
+# right for a caret and wrong for a line break (the piece overhangs by up to
+# half a glyph). Breaking by character goes through lh__fit_chars().
+- id: nsk-font-position-for-wrap
+  languages: [c]
+  severity: WARNING
+  message: >-
+    font position() returns the NEAREST glyph boundary, not the last one that
+    fits. For a line break use lh__fit_chars().
+  paths:
+    include: ["*layout*.c"]
+  patterns:
+    - pattern: $F->position(...)
+    - pattern-not-inside: |
+        $T lh__fit_chars(...) { ... }
+
+# 2026-09-16 lexical: box->byte_offset is written only by
+# selection_label_subtree() and is stale after any re-box. A position that
+# has to survive a frame is a DOM node + offset.
+- id: nsk-byte-offset-after-rebox
+  languages: [c]
+  severity: INFO
+  message: >-
+    box->byte_offset is valid only between selection_label_subtree() and the
+    next re-box. Keep a DOM node + offset if this outlives the pass.
+  paths:
+    exclude: ["*textselection.c", "*box_inspect.c", "*box_construct.c"]
+  pattern: $B->byte_offset
+
+# 2026-09-10 airbnb, 2026-09-06 nytimes: an inline's run can continue in the
+# NEXT inline container; walking ->next until inline_end stops at the end of
+# the first one and never sees the tail. Use hover_run_next().
+- id: nsk-inline-run-walk-by-next
+  languages: [c]
+  severity: WARNING
+  message: >-
+    Walking an inline run by ->next stops at the end of its inline container;
+    the run (and its BOX_INLINE_END) can continue in the next one. See
+    hover_run_next().
+  pattern-either:
+    - pattern: |
+        for ($B = $S->next; $C; $B = $B->next) { ... if (<... $B == $X->inline_end ...>) break; ... }
+    - pattern: |
+        for ($B = $S; $C; $B = $B->next) { ... if (<... $B == $X->inline_end ...>) break; ... }
+    - pattern: |
+        for ($B = $S->next; <... $X->inline_end ...>; $B = $B->next) $BODY;
+    - pattern: |
+        while (<... $B != $X->inline_end ...>) { ... $B = $B->next; ... }
+
+# 2026-09-21 music.youtube: libdom's dom_node_get_base() is the document URI;
+# <base href> does not exist there.
+- id: nsk-dom-node-get-base
+  languages: [c]
+  severity: WARNING
+  message: >-
+    dom_node_get_base() ignores <base href>: it is the document URI. Resolve
+    against htmlc->base_url (nsk_doc_base_url()).
+  pattern: dom_node_get_base(...)
+
+# 2026-09-21 music.youtube: a relative href handed to nsurl_create() does not
+# parse, and the old value silently stays. Relative input wants nsurl_join().
+- id: nsk-nsurl-create-from-attribute
+  languages: [c]
+  severity: INFO
+  message: >-
+    nsurl_create() on a value read from the DOM fails for a relative URL.
+    Use nsurl_join() against the document base.
+  patterns:
+    - pattern: nsurl_create($V, ...)
+    - pattern-inside: |
+        dom_element_get_attribute($E, $A, &$D);
+        ...
+    - metavariable-pattern:
+        metavariable: $V
+        patterns:
+          - pattern-not: |
+              "..."
+
+# 2026-09-09 speedtest: schedule_run() held a node pointer across a network
+# poll that ran page JS, which freed the node. Anything that can run script
+# invalidates held list pointers.
+- id: nsk-pointer-held-across-js
+  languages: [c]
+  severity: WARNING
+  message: >-
+    '$P' was taken from a list before $POLL(), which can run page JS and free
+    list nodes. Re-read it after the call.
+  patterns:
+    - pattern-inside: |
+        $P = $LIST;
+        ...
+        $POLL(...);
+        ...
+    - pattern: $P->$FIELD
+    - pattern-not-inside: |
+        $POLL(...);
+        ...
+        $P = $AGAIN;
+        ...
+    - metavariable-regex:
+        metavariable: $POLL
+        regex: ^(nsk_fetch_poll_now|nsk_net_drain_maybe|fetch_poll|js_exec|js_fire_event|js_handle_new_element|nsk_js_run_pending|dom_event_target_dispatch_event)$

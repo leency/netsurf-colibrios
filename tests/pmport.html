@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<title>MessagePort across a frame boundary</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 14em; }
+iframe { border: 1px solid #ccd; }
+</style>
+<body>
+<h3>postMessage transfer list: MessagePort</h3>
+<div id="out">running...</div>
+
+<iframe id="f" src="pmportchild.html" width="360" height="70"></iframe>
+
+<script>
+/* The shape reCAPTCHA (and a lot of other frame RPC) is built on.
+ *
+ * The parent opens a MessageChannel, hands the frame port2 in the transfer
+ * list of ONE window message, and then never uses the window again: every
+ * request afterwards goes through port1. With the transfer list dropped the
+ * frame receives `event.ports == []`, cannot answer, and both sides wait for
+ * ever -- which is what Google's checkbox was doing before this worked.
+ *
+ * The four legs checked here:
+ *   1. the port arrives as event.ports[0] in the other document
+ *   2. a request sent on the parent's port1 reaches the frame
+ *   3. the frame's answer on its port comes back to port1
+ *   4. the shipped port2 is dead in THIS document afterwards
+ */
+var out = document.getElementById('out');
+var lines = [];
+var done = {};
+
+function log(t) {
+  lines.push(t);
+  out.textContent = lines.join('\n');
+}
+
+function check(name, cond) {
+  if (done[name]) { return; }
+  done[name] = true;
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+var chan = new MessageChannel();
+var replies = 0;
+
+chan.port1.onmessage = function (e) {
+  replies++;
+  if (e.data && e.data.pong === 1) {
+    check('frame answered on the transferred port', true);
+    check('answer carried its payload', e.data.echo === 'hello');
+    /* Second round trip: proves the link stays open rather than working
+     * exactly once. */
+    chan.port1.postMessage({ ping: 2 });
+    return;
+  }
+  if (e.data && e.data.pong === 2) {
+    check('the port keeps working for later messages', true);
+    log('--- done; expect 6 PASS and no failures ---');
+  }
+};
+
+document.getElementById('f').addEventListener('load', function () {
+  var frame = document.getElementById('f').contentWindow;
+
+  frame.postMessage({ hello: 'port coming' }, '*', [chan.port2]);
+  log('sent the setup message with port2 in the transfer list');
+
+  /* The frame reports back over the WINDOW that it saw a port, so a total
+   * failure still says something rather than just timing out. */
+  window.addEventListener('message', function (e) {
+    if (!e.data || e.data.leg !== 'sawport') { return; }
+    check('frame received event.ports[0]', e.data.gotPort === true);
+    check('what arrived is a MessagePort', e.data.isPort === true);
+  });
+
+  /* Shipping neuters the port here: posting on it must not come back to
+   * our own port1, which is what an unshipped local pair would do. */
+  var localEcho = false;
+  chan.port1.addEventListener('message', function () { localEcho = true; });
+  try { chan.port2.postMessage({ stray: 1 }); } catch (e) { }
+
+  window.setTimeout(function () {
+    check('the transferred port is dead in the sending document', !localEcho);
+    /* Round trip 1, after the frame has had a task to install its handler. */
+    chan.port1.postMessage({ ping: 1, echo: 'hello' });
+  }, 200);
+
+  window.setTimeout(function () {
+    check('frame received event.ports[0]', false);
+    check('what arrived is a MessagePort', false);
+    check('frame answered on the transferred port', false);
+    check('answer carried its payload', false);
+    check('the port keeps working for later messages', false);
+  }, 4000);
+});
+</script>
+</body>

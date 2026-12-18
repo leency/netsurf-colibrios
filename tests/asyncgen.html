@@ -1,0 +1,152 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>asyncgen</title>
+<style>body{font:13px monospace;margin:0}pre{margin:0}</style>
+<pre id="out">running...</pre>
+
+<!-- reddit's <faceplate-partial> never finishes its request: the F4 probe
+     finds the feed partial with isRequestInProgress = true long after our XHR
+     layer logged the whole 390 KB response. Between fetch() and the insertion
+     faceplate runs the request through THREE nested async generators, built
+     out of TypeScript's downlevel helpers (__await / __asyncGenerator /
+     __asyncValues) because the bundle targets ES2017:
+
+       request()  ->  Ri(retry wrapper)  ->  Ci(one attempt: online check,
+                                              fetch, yield the response event)
+
+     and consumes them by hand with `p = await f.next()`. This runs the same
+     three helpers, verbatim from the bundle, over the same shape, with each
+     step reported -- so a hang shows up as the step it stopped on rather than
+     as a blank page. -->
+
+<script>
+var lines = [], fails = 0, done = false;
+function say(s) {
+  lines.push(s);
+  try { console.log('AG ' + s); } catch (e) {}
+  var o = document.getElementById('out');
+  if (o) { o.textContent = lines.join('\n'); }
+}
+function chk(what, got, want) {
+  var ok = String(got) === String(want);
+  say((ok ? 'PASS ' : 'FAIL ') + what + ' = ' + got + (ok ? '' : ' (want ' + want + ')'));
+  if (!ok) { fails++; }
+}
+
+/* --- the environment the helpers need ---------------------------------- */
+say('Symbol.asyncIterator = ' + (typeof Symbol !== 'undefined' &&
+    typeof Symbol.asyncIterator));
+say('AsyncIterator global = ' + (typeof AsyncIterator));
+say('navigator.onLine = ' + (typeof navigator.onLine) + ' ' + navigator.onLine);
+say('AbortSignal = ' + typeof AbortSignal + ', AbortSignal.timeout = ' +
+    (typeof AbortSignal !== 'undefined' ? typeof AbortSignal.timeout : 'n/a'));
+say('async generator syntax = ' + (function () {
+  try { eval('(async function*(){})'); return 'supported'; }
+  catch (e) { return 'no (' + e + ')'; }
+}()));
+
+/* --- the helpers, verbatim from reddit's bundle ------------------------- */
+function N(e) { return this instanceof N ? (this.v = e, this) : new N(e); }
+
+function Wn(e, t, n) {
+  if (!Symbol.asyncIterator) throw TypeError('Symbol.asyncIterator is not defined.');
+  var r = n.apply(e, t || []), i, a = [];
+  return i = Object.create((typeof AsyncIterator === 'function' ? AsyncIterator : Object).prototype),
+    s('next'), s('throw'), s('return', o), i[Symbol.asyncIterator] = function () { return this; }, i;
+  function o(e) { return function (t) { return Promise.resolve(t).then(e, d); }; }
+  function s(e, t) {
+    r[e] && (i[e] = function (t) {
+      return new Promise(function (n, r) { a.push([e, t, n, r]) > 1 || c(e, t); });
+    }, t && (i[e] = t(i[e])));
+  }
+  function c(e, t) { try { l(r[e](t)); } catch (e) { f(a[0][3], e); } }
+  function l(e) { e.value instanceof N ? Promise.resolve(e.value.v).then(u, d) : f(a[0][2], e); }
+  function u(e) { c('next', e); }
+  function d(e) { c('throw', e); }
+  function f(e, t) { e(t), a.shift(), a.length && c(a[0][0], a[0][1]); }
+}
+
+function Gn(e) {
+  if (!Symbol.asyncIterator) throw TypeError('Symbol.asyncIterator is not defined.');
+  var t = e[Symbol.asyncIterator], n;
+  return t ? t.call(e) : (e = e[Symbol.iterator](), n = {},
+    r('next'), r('throw'), r('return'), n[Symbol.asyncIterator] = function () { return this; }, n);
+  function r(t) {
+    n[t] = e[t] && function (n) {
+      return new Promise(function (r, a) { n = e[t](n), i(r, a, n.done, n.value); });
+    };
+  }
+  function i(e, t, n, r) { Promise.resolve(r).then(function (t) { e({ value: t, done: n }); }, t); }
+}
+
+/* --- step 1: the simplest possible async generator --------------------- */
+function simple() {
+  return Wn(this, arguments, function* () {
+    yield yield N('a');
+    yield N(Promise.resolve(0));
+    yield yield N('b');
+  });
+}
+
+/* --- step 2: Ci's shape -- await a fetch, then yield an event ---------- */
+function fetchGen(url) {
+  return Wn(this, arguments, function* () {
+    yield yield N({ type: 'faceplate-request' });
+    var res = yield N(fetch(url));
+    yield yield N({ type: 'faceplate-response', response: res });
+  });
+}
+
+/* --- step 3: Ri's shape -- an async generator iterating another one ---- */
+function retryGen(url) {
+  return Wn(this, arguments, function* () {
+    var inner = Gn(fetchGen(url)), h;
+    for (;;) {
+      h = yield N(inner.next());
+      if (h.done) break;
+      yield yield N(h.value);
+    }
+  });
+}
+
+function drain(gen, label, cb) {
+  var f = Gn(gen), seen = [];
+  var t0 = Date.now();
+  (function step() {
+    if (Date.now() - t0 > 20000) { say('FAIL ' + label + ' stuck after ' +
+        seen.length + ' values: ' + seen.join(',')); fails++; cb(); return; }
+    f.next().then(function (p) {
+      if (p.done) {
+        say('PASS ' + label + ' finished with ' + seen.length + ' values: ' +
+            seen.join(','));
+        cb();
+        return;
+      }
+      seen.push(p.value && p.value.type ? p.value.type : String(p.value));
+      step();
+    }, function (e) {
+      say('FAIL ' + label + ' rejected: ' + e); fails++; cb();
+    });
+  }());
+}
+
+/* A hang has to be visible, so every stage gets a watchdog. */
+var stage = 'none';
+setTimeout(function () {
+  if (!done) { say('WATCHDOG: still in stage ' + stage); }
+}, 25000);
+
+stage = 'simple';
+drain(simple(), 'step 1 plain async generator', function () {
+  stage = 'fetch';
+  drain(fetchGen('phshown.html'), 'step 2 generator around fetch()', function () {
+    stage = 'retry';
+    drain(retryGen('phshown.html'), 'step 3 generator around a generator',
+      function () {
+        stage = 'done';
+        done = true;
+        say(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+      });
+  });
+});
+</script>

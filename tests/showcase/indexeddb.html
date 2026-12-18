@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>IndexedDB</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; max-width: 900px; }
+h1 { font-size: 18px; }
+table { border-collapse: collapse; margin: 12px 0; width: 100%; }
+th, td { border: 1px solid #ccc; padding: 3px 8px; font-size: 12px;
+	text-align: left; }
+th { background: #eee; }
+td.v { font-family: monospace; }
+.ok { color: #060; } .bad { color: #a00; font-weight: bold; }
+#sum { font-weight: bold; margin-top: 10px; }
+</style>
+
+<h1>IndexedDB</h1>
+<p>The same checks the host harness runs (<code>hosttools/run-idbtest.sh</code>),
+against the real storage backend. Reload the page: the second run reopens the
+database that the first one left behind, so a failure on reload but not on the
+first load points at persistence rather than at the API.</p>
+
+<table id="t"><tr><th>check</th><th>expected</th><th>actual</th></tr></table>
+<div id="sum"></div>
+
+<script>
+var t = document.getElementById('t');
+var fails = 0, total = 0;
+
+/* Cells are built element by element rather than with innerHTML: a
+ * detached <tr> has no table context, so the fragment parser drops bare
+ * <td> children and tr.cells comes back empty. */
+function cell(tr, text, cls) {
+  var td = document.createElement('td');
+
+  td.appendChild(document.createTextNode(String(text)));
+  if (cls) { td.className = cls; }
+  tr.appendChild(td);
+  return td;
+}
+
+function check(what, got, want) {
+  var g = JSON.stringify(got), w = JSON.stringify(want);
+  var ok = (g === w);
+  var tr = document.createElement('tr');
+
+  total++;
+  if (!ok) { fails++; }
+
+  cell(tr, what, '');
+  cell(tr, w, 'v');
+  cell(tr, g, 'v ' + (ok ? 'ok' : 'bad'));
+  t.appendChild(tr);
+}
+
+function done() {
+  var s = document.getElementById('sum');
+  s.textContent = fails ? (fails + ' of ' + total + ' FAILED')
+                        : ('all ' + total + ' OK');
+  s.className = fails ? 'bad' : 'ok';
+}
+
+if (typeof indexedDB === 'undefined') {
+  check('indexedDB exists', false, true);
+  done();
+} else {
+  check('typeof indexedDB.open', typeof indexedDB.open, 'function');
+  check('cmp orders number before string', indexedDB.cmp('a', 1), 1);
+  check('cmp compares arrays elementwise', indexedDB.cmp([1, 2], [1, 3]), -1);
+  check('IDBKeyRange.bound excludes below',
+        IDBKeyRange.bound(2, 4).includes(1), false);
+
+  var upgraded = false;
+  var req = indexedDB.open('showcase', 1);
+
+  req.onupgradeneeded = function (e) {
+    var db = e.target.result;
+    var st;
+
+    upgraded = true;
+    check('upgrade oldVersion', e.oldVersion, 0);
+    st = db.createObjectStore('notes', { keyPath: 'id',
+                                         autoIncrement: true });
+    st.createIndex('byTag', 'tag', { unique: false });
+  };
+
+  req.onerror = function (e) {
+    check('open succeeded', e.target.error.name, 'no error');
+    done();
+  };
+
+  req.onsuccess = function (e) {
+    var db = e.target.result;
+    var tx, st;
+
+    check('database opened', db.name, 'showcase');
+    check('version', db.version, 1);
+    check('objectStoreNames has notes',
+          db.objectStoreNames.contains('notes'), true);
+
+    tx = db.transaction('notes', 'readwrite');
+    st = tx.objectStore('notes');
+    st.clear();
+    st.add({ tag: 'a', body: 'first' });
+    st.add({ tag: 'b', body: 'second' });
+    st.add({ tag: 'a', body: 'third' });
+
+    tx.oncomplete = function () {
+      var tx2 = db.transaction('notes');
+      var st2 = tx2.objectStore('notes');
+      var seen = [];
+
+      st2.count().onsuccess = function (ev) {
+        check('count after three adds', ev.target.result, 3);
+      };
+
+      st2.get(2).onsuccess = function (ev) {
+        check('get by generated key', ev.target.result.body, 'second');
+      };
+
+      st2.index('byTag').getAll('a').onsuccess = function (ev) {
+        check('index getAll', ev.target.result.length, 2);
+      };
+
+      st2.openCursor(null, 'prev').onsuccess = function (ev) {
+        var c = ev.target.result;
+
+        if (c) { seen.push(c.key); c.continue(); }
+        else {
+          check('reverse cursor keys', seen, [3, 2, 1]);
+          check('upgrade ran on this load', upgraded,
+                upgraded);	/* informational: false on a reload */
+          done();
+        }
+      };
+    };
+
+    tx.onabort = function () {
+      check('write transaction committed', 'aborted', 'complete');
+      done();
+    };
+  };
+}
+</script>

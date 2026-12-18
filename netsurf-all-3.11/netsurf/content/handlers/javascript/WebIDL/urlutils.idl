@@ -52,6 +52,7 @@ interface URLUtilsReadOnly {
 [Constructor(optional (USVString or URLSearchParams) init = ""),
  Exposed=(Window,Worker)]
 interface URLSearchParams {
+  readonly attribute unsigned long size;
   void append(USVString name, USVString value);
   void delete(USVString name);
   USVString? get(USVString name);

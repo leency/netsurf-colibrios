@@ -413,6 +413,19 @@ hubbub_error handle_in_foreign_content(hubbub_treebuilder *treebuilder,
 		element_type type = element_type_from_name(treebuilder,
 				&token->data.tag.name);
 
+		/* The "adjusted current node": at the bottom of a fragment
+		 * stack it is the context element, not the made-up <html>.
+		 * There is nothing to break out to either, so an HTML-ish
+		 * name is just another element in the context's namespace. */
+		bool at_ctx = treebuilder->context.fragment &&
+				treebuilder->context.current_node == 0 &&
+				treebuilder->context.context_ns != HUBBUB_NS_HTML;
+
+		if (at_ctx) {
+			cur_node_ns = treebuilder->context.context_ns;
+			cur_node = treebuilder->context.context_type;
+		}
+
 		if (cur_node_ns == HUBBUB_NS_HTML ||
 			(cur_node_ns == HUBBUB_NS_MATHML &&
 				(type != MGLYPH && type != MALIGNMARK) &&
@@ -426,7 +439,7 @@ hubbub_error handle_in_foreign_content(hubbub_treebuilder *treebuilder,
 				cur_node == DESC ||
 				cur_node == TITLE))) {
 			err = process_as_in_secondary(treebuilder, token);
-		} else if (type == B || type ==  BIG || type == BLOCKQUOTE ||
+		} else if (!at_ctx && (type == B || type ==  BIG || type == BLOCKQUOTE ||
 				type == BODY || type == BR || type == CENTER ||
 				type == CODE || type == DD || type == DIV ||
 				type == DL || type == DT || type == EM ||
@@ -441,10 +454,10 @@ hubbub_error handle_in_foreign_content(hubbub_treebuilder *treebuilder,
 				type == STRONG || type == STRIKE || 
 				type == SUB || type == SUP || type == TABLE || 
 				type == TT || type == U || type == UL || 
-				type == VAR) {
+				type == VAR)) {
 			foreign_break_out(treebuilder);
 			err = HUBBUB_REPROCESS;
-		} else if (type == FONT) {
+		} else if (!at_ctx && type == FONT) {
 			const hubbub_tag *tag = &token->data.tag;
 			size_t i;
 

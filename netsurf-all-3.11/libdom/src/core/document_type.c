@@ -150,11 +150,20 @@ dom_exception _dom_document_type_initialise(dom_document_type *doctype,
 /* The destructor function of dom_document_type */
 void _dom_document_type_finalise(dom_document_type *doctype)
 {
-	if (doctype->public_id != NULL)
+	/* NULL as they go: a dangling pointer here is the difference between
+	 * a second finalise being harmless and it unreffing freed strings.
+	 * _dom_node_finalise() nulls everything it releases for the same
+	 * reason. */
+	if (doctype->public_id != NULL) {
 		dom_string_unref(doctype->public_id);
-	if (doctype->system_id != NULL)
+		doctype->public_id = NULL;
+	}
+	if (doctype->system_id != NULL) {
 		dom_string_unref(doctype->system_id);
-	
+		doctype->system_id = NULL;
+	}
+
+
 	assert(doctype->base.owner != NULL || doctype->base.user_data == NULL);
 	
 	_dom_node_finalise(&doctype->base);
@@ -332,12 +341,38 @@ void _dom_dt_destroy(dom_node_internal *node)
 	_dom_document_type_destroy(node);
 }
 
-/* The copy constructor of this class */
+/* The copy constructor of this class.
+ *
+ * Used to refuse outright, which made cloneNode() and importNode() of a
+ * DocumentType impossible -- DOM 3 Core said as much. The DOM standard has
+ * since defined both for every node type, and a document assembled by
+ * script (document.open()/write()/close(), or a DOMParser result being
+ * imported) needs its doctype carried across like anything else. */
 dom_exception _dom_dt_copy(dom_node_internal *old, dom_node_internal **copy)
 {
-	UNUSED(old);
-	UNUSED(copy);
+	dom_document_type *new_dt;
+	dom_exception err;
 
-	return DOM_NOT_SUPPORTED_ERR;
+	new_dt = malloc(sizeof(dom_document_type));
+	if (new_dt == NULL)
+		return DOM_NO_MEM_ERR;
+
+	err = dom_node_copy_internal(old, new_dt);
+	if (err != DOM_NO_ERR) {
+		free(new_dt);
+		return err;
+	}
+
+	new_dt->public_id = ((dom_document_type *) old)->public_id;
+	if (new_dt->public_id != NULL)
+		dom_string_ref(new_dt->public_id);
+
+	new_dt->system_id = ((dom_document_type *) old)->system_id;
+	if (new_dt->system_id != NULL)
+		dom_string_ref(new_dt->system_id);
+
+	*copy = (dom_node_internal *) new_dt;
+
+	return DOM_NO_ERR;
 }
 

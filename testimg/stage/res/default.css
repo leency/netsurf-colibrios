@@ -1,0 +1,228 @@
+/*
+ * This file is part of NetSurf, http://netsurf-browser.org/
+ */
+
+/* Elements ordered as in the HTML 4.01 specification. */
+
+html { display: block; }
+
+head { display: none; }
+
+body { display: block; margin: 8px; line-height: 1.33; }
+
+div { display: block; }
+
+h1 { display: block; font-size: 2em; font-weight: bold; margin: .67em 0; }
+h2 { display: block; font-size: 1.5em; font-weight: bold; margin: .69em 0; }
+h3 { display: block; font-size: 1.17em; font-weight: bold; margin: .83em 0; }
+h4 { display: block; font-weight: bold; margin: 1.12em 0; }
+h5 { display: block; font-size: .83em; font-weight: bold; margin: 1.5em 0; }
+h6 { display: block; font-size: .75em; font-weight: bold; margin: 1.67em 0; }
+
+/* ColibriOS <kosicon n=X> extension: the icon is an inline element.
+ * System icons are always 18x18, so state that here: layout then knows the
+ * size before the fetch completes and surrounding text doesn't reflow.
+ *
+ * Centre it on the text. Neither keyword does that on its own: baseline stands
+ * the icon's bottom edge on the baseline, which pushes an 18px icon half its
+ * height above a label whose capitals are only ~13px, while middle -- per CSS,
+ * the box's midpoint half an x-height above the baseline -- leaves that midpoint
+ * ~4px up where the capitals' midpoint is ~6.5px up, so the icon hangs below the
+ * baseline instead. The icon is always 18px, so make up the difference with a
+ * fixed nudge, as board.kolibrios.org does for its own navbar icons.
+ *
+ * This is only safe because KOSICON is a void element in the treebuilder. While
+ * it was an unknown element it stayed on the stack of open elements and
+ * swallowed everything after it, so this rule landed on that text too and
+ * raised ": 3413" 3px off "CPU" in the same BirdBench heading. */
+kosicon { display: inline; vertical-align: middle;
+	  position: relative; top: -2px;
+	  width: 18px; height: 18px; }
+
+/* Links show the pointing hand. Browsers put this in their UA stylesheet;
+ * NetSurf otherwise only infers POINT for cursor:auto links, so a site that
+ * inherits a non-auto cursor onto its links (e.g. phpBB) loses the hand. */
+a:link, a:visited { cursor: pointer; }
+
+/* Same for the clickable form controls. get_pointer_shape() only infers the
+ * hand from cursor:auto for GADGET_SUBMIT and GADGET_IMAGE, so <button>,
+ * type=button/reset and <select> were left with the plain arrow -- which is
+ * what "hovering a button gives no hand" looks like. Stating it here also
+ * covers the case where a page inherits a non-auto cursor onto the control. */
+button,
+input[type="submit"], input[type="button"], input[type="reset"],
+input[type="checkbox"], input[type="radio"],
+select { cursor: pointer; }
+
+address { display: block; font-style: italic; }
+
+em { font-style: italic; }
+strong { font-weight: bold; }
+dfn { font-style: italic; text-decoration: underline; }
+code { font-family: monospace; }
+samp { font-family: monospace; }
+kbd { font-family: monospace; font-weight: bold; }
+var { font-style: italic; }
+cite { font-style: italic; }
+abbr { font-variant: small-caps; }
+acronym { font-variant: small-caps; }
+
+blockquote { display: block; margin: 1.12em 40px;}
+
+q { font-style: italic; }
+
+sub { vertical-align: sub; font-size: .83em; }
+sup { vertical-align: super; font-size: .83em; }
+
+p { display: block; margin: 1.12em 0; }
+
+br[clear=left] { clear: left; }
+br[clear=right] { clear: right; }
+br[clear=all] { clear: both; }
+
+pre { display: block; font-family: monospace; white-space: pre; margin-bottom: 1em; }
+
+ins { color: green; text-decoration: underline; }
+del { color: red; text-decoration: line-through; }
+
+ul { display: block; padding-left: 40px; margin: 1.12em 0;
+	list-style-type: disc; }
+ol { display: block; padding-left: 40px; margin: 1.12em 0;
+	list-style-type: decimal; }
+li { display: list-item; }
+
+ul ul { list-style-type: circle; }
+ul ul ul { list-style-type: square; }
+
+ol ul, ul ol, ul ul, ol ol { margin-top: 0; margin-bottom: 0; }
+
+dl { display: block; padding-left: 1.5em; margin: 1em; }
+dt { display: block; font-weight: bold; }
+dd { display: block; padding-left: 1em; margin-bottom: 0.3em; }
+
+dir { display: block; padding-left: 1.5em; margin: 1.12em 0; }
+menu { display: block; padding-left: 1.5em; margin: 1.12em 0; }
+
+table { display: table; border-spacing: 2px; }
+
+table[border], table[border] td, table[border] tr { border-color: grey; }
+
+caption { display: table-caption; }
+
+thead { display: table-header-group; vertical-align: middle; }
+tfoot { display: table-footer-group; vertical-align: middle; }
+tbody { display: table-row-group; vertical-align: middle; }
+
+colgroup { display: table-column-group; }
+col { display: table-column; }
+
+table > tr { vertical-align: middle; }
+
+tr { display: table-row; vertical-align: inherit; }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+th { font-weight: bold; text-align: center; }
+
+a:link { color: #00f; text-decoration: underline; }
+a:visited { color: #609; }
+
+img { color: #888; }
+
+center { display: block; }
+
+tt { font-family: monospace; }
+i { font-style: italic; }
+b { font-weight: bold; }
+big { font-size: 1.17em; }
+small { font-size: .83em; }
+strike, s { text-decoration: line-through; }
+u { text-decoration: underline; }
+
+hr { display: block; margin: 0.5em auto; border: 1px inset #888; }
+hr[noshade] { border-style: solid; }
+
+noframes { display: none; }
+
+iframe { width: 19em; height: 10em; }
+
+form { display: block; }
+
+input, button { background-color: #fff; color: #000; text-align: left;
+	font-family: sans-serif; width: auto; height: auto; overflow: hidden;
+	border: 1px solid #444; padding: 2px 3px; line-height: 1.33;
+	margin: 1px; box-sizing: border-box; }
+input[disabled] { background-color: #ddd; color: #333; }
+input[type=button], input[type=reset], input[type=submit], button {
+	background-color: #d9d9d9; color: #000; text-align: center;
+	border: 2px outset #d9d9d9; padding: 1px 0.5em; }
+input[type=image] { background-color: transparent; color: #000;
+	border: none; padding: 0 2px; box-sizing: content-box; }
+input[type=checkbox], input[type=radio] { background-color: transparent;
+	border: none; padding: 0 0.1em; }
+input[type=file] { background-color: #d9d9d9; color: #000; font-style: italic;
+	border: 2px inset #d9d9d9; padding: 1px 2px; }
+input[align=left] { float: left; }
+input[align=right] { float: right; }
+
+select { background-color: #d9d9d9; color: #000; text-align: left;
+	font-family: sans-serif; width: auto; height: auto; overflow: hidden;
+	border: medium inset #d9d9d9; padding: 1px 3px 1px 2px;
+	white-space: nowrap; margin: 1px; }
+select:after { content: "\25bc"; border-left: 2px ridge #d9d9d9; }
+
+textarea { background-color: #fff; color: #000; text-align: left;
+	font-family: monospace; width: auto; height: auto; overflow: scroll;
+	margin: 1px; border: 1px solid #333; padding: 1px 3px; }
+textarea[disabled] { background-color: #ddd; color: #333; }
+
+fieldset { display: block; border: thin solid #888; margin: 1.12em 0; }
+
+noembed, script, style, title { display: none; }
+
+/* HTML5 elements */
+article, aside, figcaption, figure, footer, header, main, nav, section {
+	display: block;
+}
+
+mark {
+	background: yellow;
+	color: black;
+}
+
+/* ColibriOS port: <details>/<summary> disclosure widgets. NetSurf has no
+ * interactive toggling for them, so render the spec DEFAULT state: a
+ * details element without the open attribute shows only its summary
+ * (e.g. bbc.com's no-JS burger menu is a closed <details>; without this
+ * rule it rendered permanently expanded over the page). */
+details:not([open]) > *:not(summary) { display: none; }
+details { display: block; }
+summary { display: block; }
+
+/* ColibriOS port: <template> content is inert per spec and must never
+ * render; also hide <dialog> without the open attribute. A declarative
+ * shadow root's template is handled separately (html/shadow.c) -- it is
+ * never visited, so this rule does not reach it. */
+template, dialog:not([open]) { display: none; }
+
+/* A slot is a placeholder: it contributes no box of its own, only the
+ * children assigned to it. */
+slot { display: contents; }
+
+/* The global `hidden` content attribute (HTML5 rendering section). This is a
+ * different thing from `<input type=hidden>`, which box_input() already drops
+ * without a box -- and it was missing, so bbc.co.uk/search rendered its
+ * `<input hidden readonly name=d value=search_ps>` as a real, editable text
+ * field sitting next to the Search button. `hidden=until-found` is excluded
+ * on purpose: per spec that state is content-visibility, not display:none. */
+[hidden]:not([hidden="until-found"]) { display: none; }
+
+/* ColibriOS port: JS-collapsing overflow menus (Gitea's repository tab bar,
+ * `<overflow-menu>`). The author styles the strip as a NOWRAP flex row
+ * (`.overflow-menu-items{display:flex;flex:1}`) and relies on javascript to
+ * measure it and move whatever does not fit into a "..." popup. With no
+ * javascript nothing is moved, and since a flex item never shrinks below its
+ * min-content width the strip simply overhangs its container: on
+ * git.kolibrios.org the last tab ended 1px past a 997px viewport, which was
+ * enough to raise a horizontal scrollbar over the whole page (the same one
+ * pixel on /pulls, /issues -- every repository page). Let the strip wrap
+ * instead; every tab stays reachable and the page keeps its width. */
+.overflow-menu-items { flex-wrap: wrap; }

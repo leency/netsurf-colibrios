@@ -203,85 +203,89 @@ SIMPLE_GET_SET(v_align);
 dom_exception dom_html_table_row_element_get_row_index(
 		dom_html_table_row_element *table_row, int32_t *row_index)
 {
-	dom_exception exp;
-	dom_node_internal *n =
-		((dom_node_internal *)table_row)->parent;
-	dom_node_internal *parent = n; 
-	dom_html_document *doc =
-		(dom_html_document *) ((dom_node_internal *) table_row)->owner;
-
+	dom_node_internal *self = (dom_node_internal *)table_row;
+	dom_node_internal *parent = self->parent;
+	dom_node_internal *table;
+	dom_node_internal *n, *r;
+	dom_html_document *doc = (dom_html_document *)self->owner;
 	uint32_t count = 0;
 
-	for (n = n->first_child; n != (dom_node_internal *)table_row;
-			n = n->next) {
-		if(n->type == DOM_ELEMENT_NODE &&
-				dom_string_caseless_isequal(n->name,
-				doc->elements[DOM_HTML_ELEMENT_TYPE_TR])) {
-			count += 1;
-		}
-	}
-
-	if (dom_string_caseless_isequal((parent->parent)->name,
-			doc->elements[DOM_HTML_ELEMENT_TYPE_TABLE]) &&
-			dom_string_caseless_isequal(parent->name,
-			doc->elements[DOM_HTML_ELEMENT_TYPE_THEAD])) {
-		*row_index = count;
-	} else if (dom_string_caseless_isequal((parent->parent)->name,
-				doc->elements[DOM_HTML_ELEMENT_TYPE_TABLE]) &&
-				(dom_string_caseless_isequal(parent->name,
-				doc->elements[DOM_HTML_ELEMENT_TYPE_TBODY]) ||
-				dom_string_caseless_isequal(parent->name,
-				doc->elements[DOM_HTML_ELEMENT_TYPE_TFOOT]))) {
-		uint32_t len;
-		dom_html_table_section_element *t_head;
-		dom_html_collection *rows;
-
-		n = parent->parent;
-		exp = dom_html_table_element_get_t_head(
-				(dom_html_table_element *)(parent->parent),
-				&t_head);
-		if (exp != DOM_NO_ERR) {
-			return exp;
-		}
-
-		if (t_head != NULL) {
-			exp = dom_html_table_section_element_get_rows(t_head, &rows);
-			dom_node_unref(t_head);
-			if (exp != DOM_NO_ERR) {
-				return exp;
-			}
-
-			dom_html_collection_get_length(rows, &len);
-			dom_html_collection_unref(rows);
-			count += len;
-		}
-
-		for (n = n->first_child;n != parent && n != NULL;
-			n = n->next) {
-			if (dom_string_caseless_isequal(n->name,
-					doc->elements[DOM_HTML_ELEMENT_TYPE_TBODY])) {
-				exp = dom_html_table_section_element_get_rows(
-						(dom_html_table_section_element *)n,
-						&rows);
-				if (exp != DOM_NO_ERR) {
-					return exp;
-				}
-
-				exp = dom_html_collection_get_length(rows, &len);
-				dom_html_collection_unref(rows);
-				if (exp != DOM_NO_ERR) {
-					return exp;
-				}
-
-				count += len;
-			}
-		}
-		*row_index = (int32_t)count;
-
-	} else {
+	if (parent == NULL || doc == NULL)
 		return DOM_HIERARCHY_REQUEST_ERR;
+
+	/* The row's table is its parent, or its section's parent. */
+	if (dom_string_caseless_isequal(parent->name,
+			doc->elements[DOM_HTML_ELEMENT_TYPE_TABLE])) {
+		table = parent;
+	} else {
+		table = parent->parent;
+		if (table == NULL || !dom_string_caseless_isequal(table->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_TABLE]))
+			return DOM_HIERARCHY_REQUEST_ERR;
 	}
-	return DOM_NO_ERR;
+
+	/* table.rows order: thead rows first, then rows that are children
+	 * of the table or of its tbodies in tree order, then tfoot rows. */
+	for (n = table->first_child; n != NULL; n = n->next) {
+		if (n->type != DOM_ELEMENT_NODE ||
+		    !dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_THEAD]))
+			continue;
+		for (r = n->first_child; r != NULL; r = r->next) {
+			if (r == self) {
+				*row_index = (int32_t)count;
+				return DOM_NO_ERR;
+			}
+			if (r->type == DOM_ELEMENT_NODE &&
+			    dom_string_caseless_isequal(r->name,
+					doc->elements[DOM_HTML_ELEMENT_TYPE_TR]))
+				count++;
+		}
+	}
+
+	for (n = table->first_child; n != NULL; n = n->next) {
+		if (n == self) {
+			*row_index = (int32_t)count;
+			return DOM_NO_ERR;
+		}
+		if (n->type != DOM_ELEMENT_NODE)
+			continue;
+		if (dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_TR])) {
+			count++;
+		} else if (dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_TBODY])) {
+			for (r = n->first_child; r != NULL; r = r->next) {
+				if (r == self) {
+					*row_index = (int32_t)count;
+					return DOM_NO_ERR;
+				}
+				if (r->type == DOM_ELEMENT_NODE &&
+				    dom_string_caseless_isequal(r->name,
+						doc->elements[DOM_HTML_ELEMENT_TYPE_TR]))
+					count++;
+			}
+		}
+	}
+
+	for (n = table->first_child; n != NULL; n = n->next) {
+		if (n->type != DOM_ELEMENT_NODE ||
+		    !dom_string_caseless_isequal(n->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_TFOOT]))
+			continue;
+		for (r = n->first_child; r != NULL; r = r->next) {
+			if (r == self) {
+				*row_index = (int32_t)count;
+				return DOM_NO_ERR;
+			}
+			if (r->type == DOM_ELEMENT_NODE &&
+			    dom_string_caseless_isequal(r->name,
+					doc->elements[DOM_HTML_ELEMENT_TYPE_TR]))
+				count++;
+		}
+	}
+
+	return DOM_HIERARCHY_REQUEST_ERR;
 }
 
 /**
@@ -319,9 +323,12 @@ dom_exception dom_html_table_row_element_get_section_row_index(
 static bool table_cells_callback(struct dom_node_internal *node, void *ctx)
 {
 	dom_html_document *doc = ctx;
+	/* A row's cells are its td AND th children, per spec. */
 	if (node->type == DOM_ELEMENT_NODE &&
-			dom_string_caseless_isequal(node->name,
-				doc->elements[DOM_HTML_ELEMENT_TYPE_TD])) {
+			(dom_string_caseless_isequal(node->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_TD]) ||
+			 dom_string_caseless_isequal(node->name,
+				doc->elements[DOM_HTML_ELEMENT_TYPE_TH]))) {
 		return true;
 	}
 	return false;

@@ -1,0 +1,1306 @@
+/* HTML input element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+class HTMLInputElement {
+	private JSValue files;		/* the FileList last handed out */
+	private JSValue files_path;	/* the path it was built for */
+};
+
+prologue HTMLInputElement()
+%{
+#include "utils/corestrings.h"
+#include "html/private.h"
+#include "html/dom_event.h"
+#include "html/form_internal.h"
+#include "javascript/quickjs/nsk_forms.h"
+#include "javascript/quickjs/nsk_textsel.h"
+#include "utils/utils.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <stdio.h>
+
+/* FileList.item(n): the same object indexing gives, per the spec, and null
+ * for anything out of range. */
+static JSValue nsk_filelist_item(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	uint32_t idx, len = 0;
+	JSValue l;
+
+	if (argc < 1 || JS_ToUint32(ctx, &idx, argv[0]) < 0) {
+		return argc < 1 ? JS_NULL : JS_EXCEPTION;
+	}
+	l = JS_GetPropertyStr(ctx, this_val, "length");
+	JS_ToUint32(ctx, &len, l);
+	JS_FreeValue(ctx, l);
+	if (idx >= len) {
+		return JS_NULL;
+	}
+	return JS_GetPropertyUint32(ctx, this_val, idx);
+}
+
+/* new <global name>(args), or JS_UNDEFINED when the page has no such
+ * constructor (a context that failed to run polyfill.js). */
+static JSValue nsk_new_global(JSContext *ctx, const char *name, int argc,
+			      JSValueConst *argv)
+{
+	JSValue global = JS_GetGlobalObject(ctx);
+	JSValue ctor = JS_GetPropertyStr(ctx, global, name);
+	JSValue r = JS_UNDEFINED;
+
+	JS_FreeValue(ctx, global);
+	if (JS_IsConstructor(ctx, ctor)) {
+		r = JS_CallConstructor(ctx, ctor, argc, argv);
+	}
+	JS_FreeValue(ctx, ctor);
+	return r;
+}
+
+/* An empty FileList, built from the page's own constructor (polyfill.js) so
+ * that `input.files instanceof FileList` -- which is how a script asks what
+ * it has been handed -- answers yes. Leaves it on the stack. */
+static JSValue nsk_new_filelist(JSContext *ctx)
+{
+	JSValue l = nsk_new_global(ctx, "FileList", 0, NULL);
+
+	if (!JS_IsUndefined(l)) {
+		return l;
+	}
+	/* No shim: a plain array-like is still everything an upload widget
+	 * reads. */
+	l = JS_NewObject(ctx);
+	if (!JS_IsException(l)) {
+		JS_SetPropertyStr(ctx, l, "item",
+			JS_NewCFunction(ctx, nsk_filelist_item, "item", 1));
+	}
+	return l;
+}
+
+/* Size of a file, or 0 if it cannot be read. */
+static unsigned long nsk_file_length(const char *path)
+{
+	FILE *fp;
+	long n;
+
+	if (path == NULL || path[0] == '\0') {
+		return 0;
+	}
+	fp = fopen(path, "rb");
+	if (fp == NULL) {
+		return 0;
+	}
+	if (fseek(fp, 0, SEEK_END) != 0) {
+		fclose(fp);
+		return 0;
+	}
+	n = ftell(fp);
+	fclose(fp);
+
+	return (n > 0) ? (unsigned long)n : 0;
+}
+
+/* The picked file's path on disk, or NULL.
+ *
+ * The picker stores the platform path as node user data (the utf-8 copy in
+ * the gadget's value is what the DOM shows), which is what has to be opened
+ * and what the multipart encoder is handed. */
+static const char *nsk_input_file_path(dom_node *node)
+{
+	const char *path = NULL;
+	dom_string *value = NULL;
+	bool cleared;
+
+	if (node == NULL) {
+		return NULL;
+	}
+	if (dom_node_get_user_data(node,
+			corestring_dom___ns_key_file_name_node_data,
+			&path) != DOM_NO_ERR) {
+		return NULL;
+	}
+	if (path == NULL || path[0] == '\0') {
+		return NULL;
+	}
+
+	/* The user data outlives the value, and `input.value = ""` is how a
+	 * widget resets a control it has finished with -- plupload does it
+	 * for every file it has taken into its own queue.  An emptied value
+	 * means no file, whatever the last picked path was. */
+	if (dom_html_input_element_get_value((dom_html_input_element *)node,
+					     &value) != DOM_NO_ERR) {
+		return path;
+	}
+	cleared = (value == NULL || dom_string_byte_length(value) == 0);
+	if (value != NULL) {
+		dom_string_unref(value);
+	}
+
+	return cleared ? NULL : path;
+}
+
+/* The lazy half of a File: its bytes.
+ *
+ * Reading the file when `files` is touched would mean a megabyte copied into
+ * the JS heap every time an upload widget glances at `files.length` -- and
+ * the ordinary upload path never wants the bytes at all, because the
+ * multipart encoder reads them straight off disk (see _nsPath in
+ * polyfill.js).  So `_blobText` is an accessor that reads on first use and
+ * then replaces itself with the string it produced.
+ *
+ * The bytes are stored one per code unit, which is what the Blob shim in
+ * polyfill.js means by its text: charCodeAt(i) is byte i.  That is a
+ * two-byte UTF-8 sequence for every byte above 0x7f, so the string costs up
+ * to twice the file -- hence the cap, above which script sees an empty body
+ * (an upload still goes out in full; only FileReader is short-changed).
+ */
+#define NSK_FILE_MAX_JS_BYTES (4u * 1024u * 1024u)
+
+static JSValue nsk_file_blobtext(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv, int magic,
+				 JSValue *data)
+{
+	const char *path;
+	unsigned long len;
+	FILE *fp;
+	unsigned char *raw = NULL;
+	char *enc = NULL;
+	size_t got = 0, o = 0, i;
+	JSValue text;
+
+	(void) argc;
+	(void) argv;
+	(void) magic;
+	/* the path is the getter's own data: nothing on the File carries it
+	 * where script could change it */
+	path = JS_ToCString(ctx, data[0]);
+
+	len = (path != NULL) ? nsk_file_length(path) : 0;
+
+	if (len > 0 && len <= NSK_FILE_MAX_JS_BYTES &&
+	    (fp = fopen(path, "rb")) != NULL) {
+		raw = malloc(len);
+		if (raw != NULL) {
+			got = fread(raw, 1, len, fp);
+		}
+		fclose(fp);
+	}
+
+	if (raw != NULL) {
+		enc = malloc(got * 2 + 1);
+	}
+	if (enc != NULL) {
+		for (i = 0; i < got; i++) {
+			if (raw[i] < 0x80) {
+				enc[o++] = (char)raw[i];
+			} else {
+				enc[o++] = (char)(0xc0 | (raw[i] >> 6));
+				enc[o++] = (char)(0x80 | (raw[i] & 0x3f));
+			}
+		}
+		text = JS_NewStringLen(ctx, enc, o);
+	} else {
+		text = JS_NewStringLen(ctx, "", 0);
+	}
+	free(raw);
+	free(enc);
+	if (path != NULL) {
+		JS_FreeCString(ctx, path);
+	}
+	if (JS_IsException(text)) {
+		return text;
+	}
+
+	/* Replace the accessor with the value, so a FileReader that reads the
+	 * same File twice pays for it once. */
+	JS_DefinePropertyValueStr(ctx, this_val, "_blobText",
+				  JS_DupValue(ctx, text),
+				  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+	return text;
+}
+
+/* Build the File for a picked path, using the page's own File constructor
+ * (polyfill.js) so `instanceof File`, slice(), text() and the FormData
+ * encoder all recognise it.  Leaves the object on the stack. */
+static JSValue nsk_new_file_object(JSContext *ctx, const char *path)
+{
+	const char *leaf = filename_leafname(path);
+	JSValue args[3], obj, pathv, getter;
+
+	args[0] = JS_NewArray(ctx);			/* no parts: lazy */
+	args[1] = JS_NewString(ctx, leaf);
+	args[2] = JS_NewObject(ctx);
+	JS_SetPropertyStr(ctx, args[2], "type",
+			  JS_NewString(ctx, mime_type_from_filename(leaf)));
+	obj = nsk_new_global(ctx, "File", 3, (JSValueConst *)args);
+	if (JS_IsUndefined(obj)) {
+		/* No shim: a plain object still carries everything the
+		 * encoder needs. */
+		obj = JS_NewObject(ctx);
+		if (!JS_IsException(obj)) {
+			JS_SetPropertyStr(ctx, obj, "name",
+					  JS_DupValue(ctx, args[1]));
+			JS_SetPropertyStr(ctx, obj, "type",
+				JS_NewString(ctx,
+					     mime_type_from_filename(leaf)));
+		}
+	}
+	JS_FreeValue(ctx, args[0]);
+	JS_FreeValue(ctx, args[1]);
+	JS_FreeValue(ctx, args[2]);
+	if (JS_IsException(obj)) {
+		return obj;
+	}
+
+	/* The real size, which the empty parts list above got wrong. */
+	JS_SetPropertyStr(ctx, obj, "size",
+			  JS_NewFloat64(ctx, (double)nsk_file_length(path)));
+
+	/* Where the bytes are. The upload path sends the file from here
+	 * rather than through the JS heap; see xhr send() in polyfill.js.
+	 *
+	 * Not enumerable: a browser's File has no own enumerable properties
+	 * at all, and a page that JSON.stringify()s one -- a request layer
+	 * that failed to recognise it as a File does exactly that -- would
+	 * otherwise put the user's local path on the wire. */
+	pathv = JS_NewString(ctx, path);
+	JS_DefinePropertyValueStr(ctx, obj, "_nsPath", JS_DupValue(ctx, pathv),
+				  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+
+	getter = JS_NewCFunctionData(ctx, nsk_file_blobtext, 0, 0, 1, &pathv);
+	JS_FreeValue(ctx, pathv);
+	{
+		JSAtom a = JS_NewAtom(ctx, "_blobText");
+
+		JS_DefinePropertyGetSet(ctx, obj, a, getter, JS_UNDEFINED,
+					JS_PROP_CONFIGURABLE);
+		JS_FreeAtom(ctx, a);
+	}
+	return obj;
+}
+
+/* Read a numeric content attribute, or a default when it is absent or not a
+ * number. `step` in particular is a keyword ("any") as often as a number. */
+static double nsk_input_attr_num(dom_node *node, const char *name,
+				 double dflt)
+{
+	dom_string *key = NULL, *val = NULL;
+	double out = dflt;
+
+	if (dom_string_create((const uint8_t *)name, strlen(name), &key) !=
+			DOM_NO_ERR)
+		return dflt;
+
+	if (dom_element_get_attribute((dom_element *)node, key, &val) ==
+			DOM_NO_ERR && val != NULL) {
+		char buf[64];
+		size_t len = dom_string_byte_length(val);
+
+		if (len < sizeof(buf)) {
+			char *end = NULL;
+			double v;
+
+			memcpy(buf, dom_string_data(val), len);
+			buf[len] = '\0';
+			v = strtod(buf, &end);
+			if (end != buf)
+				out = v;
+		}
+		dom_string_unref(val);
+	}
+
+	dom_string_unref(key);
+	return out;
+}
+
+/* stepUp() and stepDown() are one routine with a sign: take the value as a
+ * number, move it by n steps, clamp to min/max, write it back. */
+static JSValue nsk_input_step(JSContext *ctx, dom_node *node,
+			      JSValueConst nv_arg, int sign)
+{
+	struct dom_html_input_element *el =
+			(struct dom_html_input_element *)node;
+	dom_string *val = NULL, *nv = NULL;
+	double v = 0.0, step, lo, hi;
+	int n = 1;
+	char buf[64];
+	int len;
+
+	if (!JS_IsUndefined(nv_arg) && JS_ToInt32(ctx, &n, nv_arg) < 0)
+		return JS_EXCEPTION;
+	if (n == 0)
+		return JS_UNDEFINED;
+
+	if (dom_html_input_element_get_value(el, &val) == DOM_NO_ERR &&
+	    val != NULL) {
+		char vb[64];
+		size_t vlen = dom_string_byte_length(val);
+
+		if (vlen < sizeof(vb)) {
+			memcpy(vb, dom_string_data(val), vlen);
+			vb[vlen] = '\0';
+			v = strtod(vb, NULL);
+		}
+		dom_string_unref(val);
+	}
+
+	step = nsk_input_attr_num(node, "step", 1.0);
+	if (!(step > 0.0))
+		step = 1.0;
+	lo = nsk_input_attr_num(node, "min", -HUGE_VAL);
+	hi = nsk_input_attr_num(node, "max", HUGE_VAL);
+
+	v += (double)(sign * n) * step;
+
+	/* The spec throws InvalidStateError when the step would leave the
+	 * range; clamping is what users of the spin buttons see and what a
+	 * caller stepping in a loop wants, and it cannot break a page the way
+	 * an exception can. */
+	if (v < lo)
+		v = lo;
+	if (v > hi)
+		v = hi;
+
+	len = snprintf(buf, sizeof(buf), "%g", v);
+	if (len < 0 || (size_t)len >= sizeof(buf))
+		return JS_UNDEFINED;
+
+	if (dom_string_create((const uint8_t *)buf, (size_t)len, &nv) ==
+			DOM_NO_ERR) {
+		dom_html_input_element_set_value(el, nv);
+		dom_string_unref(nv);
+	}
+
+	return JS_UNDEFINED;
+}
+
+/* Checkedness is element STATE, not an attribute: no mutation event fires
+ * when it changes, so anything selector-sensitive (:checked) must have its
+ * cached styles retired by hand. */
+static void nsk_input_style_dirty(dom_node *node)
+{
+	dom_document *doc = NULL;
+	html_content *htmlc = NULL;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL)
+		return;
+	if (dom_node_get_user_data((dom_node *)doc,
+			corestring_dom___ns_key_html_content_data,
+			&htmlc) == DOM_NO_ERR && htmlc != NULL) {
+		/* Scoped: `:checked` reaches this element and, through a
+		 * sibling combinator, what follows it. The flush-everything
+		 * answer that stood here made every `input.checked = ...`
+		 * -- one per click on any custom checkbox or radio group --
+		 * veto the incremental re-box and rebuild the whole
+		 * document. */
+		html_note_element_state_change(htmlc, node);
+	}
+	dom_node_unref(doc);
+}
+
+/* Checking a radio unchecks the rest of its group, and THOSE elements changed
+ * state too -- libdom does it inside
+ * _dom_html_input_element_uncheck_radio_group(), where there is no way to
+ * reach the style cache. Marking only the element that was assigned to left
+ * every other member still matching `:checked` with its old cached selection:
+ * Acid3 test 43 "failure 9" is exactly that -- `input1.checked = true`
+ * followed by `expect(input2, 0)`.
+ *
+ * Scoped by name, not by form owner: the extra members a nameless form
+ * boundary might add cost one re-selection each and cannot be wrong, while
+ * missing one is a stale style. `click()` goes through form.c and already
+ * marks the group. */
+static void nsk_input_radio_group_dirty(dom_node *node)
+{
+	dom_document *doc = NULL;
+	dom_nodelist *inputs = NULL;
+	dom_string *name = NULL, *type = NULL;
+	uint32_t n = 0, i;
+
+	if (dom_element_get_attribute(node, corestring_dom_type, &type) !=
+			DOM_NO_ERR || type == NULL) {
+		return;
+	}
+	if (dom_string_caseless_isequal(type, corestring_dom_radio) == false) {
+		dom_string_unref(type);
+		return;
+	}
+	dom_string_unref(type);
+
+	if (dom_element_get_attribute(node, corestring_dom_name, &name) !=
+			DOM_NO_ERR || name == NULL) {
+		return;		/* a nameless radio is a group of one */
+	}
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		dom_string_unref(name);
+		return;
+	}
+
+	if (dom_document_get_elements_by_tag_name(doc, corestring_dom_INPUT,
+			&inputs) == DOM_NO_ERR && inputs != NULL) {
+		dom_nodelist_get_length(inputs, &n);
+
+		for (i = 0; i < n; i++) {
+			dom_node *other = NULL;
+			dom_string *oname = NULL;
+
+			if (dom_nodelist_item(inputs, i, &other) !=
+					DOM_NO_ERR || other == NULL) {
+				continue;
+			}
+			if (other != node &&
+			    dom_element_get_attribute(other,
+					corestring_dom_name, &oname) ==
+					DOM_NO_ERR && oname != NULL) {
+				if (dom_string_isequal(name, oname)) {
+					nsk_input_style_dirty(other);
+				}
+				dom_string_unref(oname);
+			}
+			dom_node_unref(other);
+		}
+		dom_nodelist_unref(inputs);
+	}
+
+	dom_node_unref(doc);
+	dom_string_unref(name);
+}
+%}
+
+init HTMLInputElement(struct dom_html_element *html_input_element::html_element);
+
+getter HTMLInputElement::accept();
+setter HTMLInputElement::accept();
+
+getter HTMLInputElement::align();
+setter HTMLInputElement::align();
+
+getter HTMLInputElement::alt();
+setter HTMLInputElement::alt();
+
+getter HTMLInputElement::checked();
+setter HTMLInputElement::checked()
+%{
+	bool checked = (JS_ToBool(ctx, val) == 1);
+
+	dom_html_input_element_set_checked(
+		(dom_html_input_element *)((node_private_t *)priv)->node,
+		checked);
+	nsk_input_style_dirty(((node_private_t *)priv)->node);
+	if (checked) {
+		/* ...and everyone libdom just unchecked alongside it. */
+		nsk_input_radio_group_dirty(((node_private_t *)priv)->node);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* The third state. Script-only -- there is no content attribute for it -- so
+ * it is kept as a flag on the node; form.c owns both that and the repaint. */
+getter HTMLInputElement::indeterminate()
+%{
+	return JS_NewBool(ctx, form_node_get_indeterminate(((node_private_t *)priv)->node));
+%}
+setter HTMLInputElement::indeterminate()
+%{
+	form_node_set_indeterminate(((node_private_t *)priv)->node,
+				    (JS_ToBool(ctx, val) == 1));
+	return JS_UNDEFINED;
+%}
+
+getter HTMLInputElement::defaultChecked();
+setter HTMLInputElement::defaultChecked();
+
+getter HTMLInputElement::defaultValue();
+setter HTMLInputElement::defaultValue();
+
+getter HTMLInputElement::disabled();
+setter HTMLInputElement::disabled();
+
+getter HTMLInputElement::name();
+setter HTMLInputElement::name();
+
+getter HTMLInputElement::readOnly();
+setter HTMLInputElement::readOnly();
+
+getter HTMLInputElement::src();
+setter HTMLInputElement::src();
+
+getter HTMLInputElement::useMap();
+setter HTMLInputElement::useMap();
+
+getter HTMLInputElement::valueAsNumber();
+setter HTMLInputElement::valueAsNumber();
+
+getter HTMLInputElement::valueHigh();
+setter HTMLInputElement::valueHigh();
+
+getter HTMLInputElement::valueLow();
+setter HTMLInputElement::valueLow();
+
+getter HTMLInputElement::value();
+
+/* The value sanitisation algorithm runs on the way in, which is the whole
+ * reason `input.value = "foobar"` reads back as "" on a number field. Apart
+ * from that this is exactly what the empty binding generated. */
+setter HTMLInputElement::value()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_exception exc;
+	dom_string *str;
+	NSQ_CSTR(sv) = nsq_cstr(ctx, JS_IsNull(val) ? JS_UNDEFINED : val);
+	size_t slen = JS_IsNull(val) ? 0 : sv.len;
+	size_t keep;
+	const char *s = JS_IsNull(val) ? "" : sv.s;
+
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	s = nsk_input_sanitise(node, s, slen, &keep);
+	slen = keep;
+
+	exc = dom_string_create((const uint8_t *)s, slen, &str);
+	if (exc != DOM_NO_ERR) {
+		return JS_UNDEFINED;
+	}
+
+	exc = dom_html_input_element_set_value(
+		(struct dom_html_input_element *)node, str);
+	dom_string_unref(str);
+	if (exc == DOM_NO_ERR) {
+		/* The widget learns of the write now, not at the next
+		 * re-box -- see nsk_textsel_sync_widget(). */
+		nsk_textsel_sync_widget(node);
+	}
+	return JS_UNDEFINED;
+%}
+
+getter HTMLInputElement::maxLength();
+setter HTMLInputElement::maxLength();
+
+getter HTMLInputElement::size();
+setter HTMLInputElement::size();
+
+/* Spec: type reflects limited to known values, defaulting to "text".
+ * libdom's getter is a raw attribute read (NULL when absent, case
+ * preserved), and React's ChangeEventPlugin gates ALL value tracking on
+ * input.type matching its lowercase whitelist — an undefined/empty type
+ * means onChange never fires and controlled inputs wipe on blur. */
+getter HTMLInputElement::type()
+%{
+	dom_string *type_str = NULL;
+	char buf[32];
+	const char *s;
+	size_t n, i;
+
+	if (dom_html_input_element_get_type(
+		    (struct dom_html_input_element *)((node_private_t *)priv)->node,
+		    &type_str) != DOM_NO_ERR || type_str == NULL ||
+	    dom_string_byte_length(type_str) == 0) {
+		if (type_str != NULL)
+			dom_string_unref(type_str);
+		return JS_NewString(ctx, "text");
+	}
+
+	s = dom_string_data(type_str);
+	n = dom_string_byte_length(type_str);
+	if (n >= sizeof(buf))
+		n = sizeof(buf) - 1;
+	for (i = 0; i < n; i++)
+		buf[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (s[i] + 32) : s[i];
+	buf[n] = '\0';
+	dom_string_unref(type_str);
+
+	return JS_NewString(ctx, buf);
+%}
+
+/* The setter stores the assigned string verbatim in the content attribute --
+ * only the getter canonicalises case (i.type='hIdDeN' leaves the attribute
+ * as written).  libdom has no set_type (DOM2 called it readonly), so this
+ * writes the attribute directly. */
+setter HTMLInputElement::type()
+%{
+	dom_string *value = NULL;
+	dom_exception exc;
+
+	if (nsq_to_dom_string(ctx, val, &value) < 0) {
+		return JS_EXCEPTION;
+	}
+	exc = dom_element_set_attribute((dom_element *)((node_private_t *)priv)->node,
+					corestring_dom_type, value);
+	dom_string_unref(value);
+	if (exc != DOM_NO_ERR) {
+		return nsq_throw_dom(ctx, exc, "type");
+	}
+	return JS_UNDEFINED;
+%}
+
+/* Owning <form> element. Without this the WebIDL-declared property is an
+ * empty stub returning undefined, so classic handlers like
+ * onclick="Calc(this.form, ...)" die with a TypeError. */
+/* The owner is a POSITION, not a stored pointer: the `form` content
+ * attribute names one by id, and failing that it is the nearest ancestor
+ * form. libdom's own `form` field is filled in only by the HTML parser, so a
+ * control that script created -- or CLONED, which is how every Lit component
+ * is stamped -- has none of its own; asking libdom returned the form of
+ * whatever the clone was made FROM. nsk_form_owner() is the spec's rule and
+ * is what the other form-associated elements already use. */
+getter HTMLInputElement::form()
+%{
+	return nsk_form_owner(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* input.select() -- there is no core text selection to drive from script, but
+ * the one thing pages do with it is select a control and then have
+ * document.execCommand('copy') take its contents, so stash the value where
+ * execCommand will find it. setSelectionRange() narrows the stash the same
+ * way. See Document::execCommand. */
+method HTMLInputElement::select()
+%{
+	dom_string *value = NULL;
+
+	if (dom_html_input_element_get_value(
+		    (struct dom_html_input_element *)((node_private_t *)priv)->node,
+		    &value) != DOM_NO_ERR || value == NULL) {
+		return JS_UNDEFINED;
+	}
+	/* what execCommand('copy') takes while this selection stands */
+	nsq_set_clip_selection(ctx, dom_string_data(value),
+			       dom_string_byte_length(value));
+	dom_string_unref(value);
+
+	/* ...and select it in the widget for real, so the
+	 * selectionStart/selectionEnd a caller reads next agree
+	 * with what the user can see is highlighted. */
+	nsk_textsel_select_all(((node_private_t *)priv)->node);
+	return JS_UNDEFINED;
+%}
+/* ---- text selection -----------------------------------------------------
+ *
+ * The whole family lives in nsk_textsel.h, shared with HTMLTextAreaElement,
+ * because the two interfaces define it identically and nsgenbind emits one
+ * translation unit per interface. */
+getter HTMLInputElement::selectionStart()
+%{
+	return nsk_textsel_get(ctx, ((node_private_t *)priv)->node, false);
+%}
+
+setter HTMLInputElement::selectionStart()
+%{
+	return nsk_textsel_set(ctx, ((node_private_t *)priv)->node, false, val);
+%}
+
+getter HTMLInputElement::selectionEnd()
+%{
+	return nsk_textsel_get(ctx, ((node_private_t *)priv)->node, true);
+%}
+
+setter HTMLInputElement::selectionEnd()
+%{
+	return nsk_textsel_set(ctx, ((node_private_t *)priv)->node, true, val);
+%}
+
+/* The widget has a selection anchor for shift-arrow editing but no
+ * script-visible direction, and "none" is the value the DOM gives a control
+ * whose direction was never set. */
+getter HTMLInputElement::selectionDirection()
+%{
+	return JS_NewString(ctx, "none");
+%}
+
+setter HTMLInputElement::selectionDirection()
+%{
+	return JS_UNDEFINED;
+%}
+
+method HTMLInputElement::setSelectionRange()
+%{
+	return nsk_textsel_set_range(ctx, ((node_private_t *)priv)->node, argv);
+%}
+
+
+/* ---- reflected constraint attributes ------------------------------------
+ *
+ * These were IDL declarations with nothing behind them, so `element.min = 40`
+ * silently did nothing -- and then rangeUnderflow had nothing to compare
+ * against. Reflection has to exist before validation can mean anything. */
+
+getter HTMLInputElement::min()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node, "min");
+%}
+
+setter HTMLInputElement::min()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node, "min", val);
+%}
+
+getter HTMLInputElement::max()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node, "max");
+%}
+
+setter HTMLInputElement::max()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node, "max", val);
+%}
+
+getter HTMLInputElement::step()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node, "step");
+%}
+
+setter HTMLInputElement::step()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node, "step", val);
+%}
+
+getter HTMLInputElement::pattern()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node, "pattern");
+%}
+
+setter HTMLInputElement::pattern()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node, "pattern", val);
+%}
+
+getter HTMLInputElement::placeholder()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "placeholder");
+%}
+
+setter HTMLInputElement::placeholder()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "placeholder", val);
+%}
+
+getter HTMLInputElement::inputMode()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "inputmode");
+%}
+
+setter HTMLInputElement::inputMode()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "inputmode", val);
+%}
+
+getter HTMLInputElement::autocomplete()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete");
+%}
+
+setter HTMLInputElement::autocomplete()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete", val);
+%}
+
+getter HTMLInputElement::required()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "required");
+%}
+
+setter HTMLInputElement::required()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "required", val);
+%}
+
+getter HTMLInputElement::multiple()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "multiple");
+%}
+
+setter HTMLInputElement::multiple()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "multiple", val);
+%}
+
+getter HTMLInputElement::autofocus()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "autofocus");
+%}
+
+setter HTMLInputElement::autofocus()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "autofocus", val);
+%}
+
+getter HTMLInputElement::minLength()
+%{
+	return nsk_reflect_long_get(ctx, ((node_private_t *)priv)->node,
+				    "minlength", -1);
+%}
+
+setter HTMLInputElement::minLength()
+%{
+	return nsk_reflect_long_set(ctx, ((node_private_t *)priv)->node,
+				    "minlength", val);
+%}
+
+getter HTMLInputElement::formNoValidate()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "formnovalidate");
+%}
+
+setter HTMLInputElement::formNoValidate()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "formnovalidate", val);
+%}
+
+/* ---- constraint validation ---------------------------------------------- */
+
+getter HTMLInputElement::willValidate()
+%{
+	return JS_NewBool(ctx, nsk_will_validate(((node_private_t *)priv)->node));
+%}
+
+getter HTMLInputElement::validity()
+%{
+	return nsk_push_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+getter HTMLInputElement::validationMessage()
+%{
+	return nsk_push_validation_message(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLInputElement::checkValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* reportValidity() differs from checkValidity() only by showing the user the
+ * message; this front end has no validation bubble, so the two coincide. */
+method HTMLInputElement::reportValidity()
+%{
+	return nsk_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLInputElement::setCustomValidity()
+%{
+	return nsk_set_custom_validity(ctx, ((node_private_t *)priv)->node, argv[0]);
+%}
+
+/* labels: see nsk_element_labels() in netsurf.bnd. */
+getter HTMLInputElement::labels()
+%{
+	return nsk_element_labels(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* ---- reflected form-submission overrides --------------------------------
+ *
+ * formaction and friends are how a second submit button posts somewhere else,
+ * and how a framework reads back where a control will submit to.  All four
+ * were declared and dropped. */
+getter HTMLInputElement::formAction()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formaction);
+%}
+
+setter HTMLInputElement::formAction()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formaction, val);
+%}
+
+getter HTMLInputElement::formEnctype()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formenctype);
+%}
+
+setter HTMLInputElement::formEnctype()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formenctype, val);
+%}
+
+getter HTMLInputElement::formMethod()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formmethod);
+%}
+
+setter HTMLInputElement::formMethod()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formmethod, val);
+%}
+
+getter HTMLInputElement::formTarget()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formtarget);
+%}
+
+setter HTMLInputElement::formTarget()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_formtarget, val);
+%}
+
+getter HTMLInputElement::dirName()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_dirname);
+%}
+
+setter HTMLInputElement::dirName()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_dirname, val);
+%}
+
+getter HTMLInputElement::width()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_width);
+%}
+
+setter HTMLInputElement::width()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_width, val);
+%}
+
+getter HTMLInputElement::height()
+%{
+	return nsk_reflect_get(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_height);
+%}
+
+setter HTMLInputElement::height()
+%{
+	return nsk_reflect_set(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_height, val);
+%}
+
+
+/* ---- the last of the stubs ----------------------------------------------
+ *
+ * All five were IDL declarations with nothing behind them, so each returned
+ * undefined from a property that a script had every reason to believe in.
+ */
+
+
+/* input.files
+ *
+ * A FileList holding what the picker last put in this control: one File,
+ * carrying the leafname, the real size, a type guessed from the extension,
+ * and (lazily) the bytes.  Empty before anything is picked, and empty for
+ * every control that is not type=file, which is what a browser reports too.
+ *
+ * This used to be a hard-coded empty list, on the grounds that nothing could
+ * produce a File.  That is no longer true -- the picker is reachable from
+ * script now (HTMLElement::click) -- and the empty list was the second wall
+ * behind the first: plupload, and every other upload widget, reads
+ * `input.files` from its change handler and finds nothing to queue, so the
+ * file the user just chose vanished silently.
+ *
+ * The list is cached on the element and rebuilt when the path changes, so
+ * repeated reads (and `files[0] === files[0]`, which widgets do rely on)
+ * are cheap and stable.
+ */
+getter HTMLInputElement::files()
+%{
+	const char *path = nsk_input_file_path(((node_private_t *)priv)->node);
+	JSValue list;
+
+	/* The list built for this same path, if there is one. */
+	if (JS_IsObject(priv->files) && JS_IsString(priv->files_path)) {
+		const char *cached = JS_ToCString(ctx, priv->files_path);
+		bool same = cached != NULL &&
+			    strcmp(cached, path != NULL ? path : "") == 0;
+
+		if (cached != NULL) {
+			JS_FreeCString(ctx, cached);
+		}
+		if (same) {
+			return JS_DupValue(ctx, priv->files);
+		}
+	}
+
+	list = nsk_new_filelist(ctx);
+	if (JS_IsException(list)) {
+		return list;
+	}
+	JS_SetPropertyStr(ctx, list, "length",
+			  JS_NewInt32(ctx, path != NULL ? 1 : 0));
+	if (path != NULL) {
+		JSValue f = nsk_new_file_object(ctx, path);
+
+		if (JS_IsException(f)) {
+			JS_FreeValue(ctx, list);
+			return f;
+		}
+		JS_SetPropertyUint32(ctx, list, 0, f);
+	}
+
+	/* Remember it against the path it was built for. */
+	JS_FreeValue(ctx, priv->files);
+	JS_FreeValue(ctx, priv->files_path);
+	priv->files = JS_DupValue(ctx, list);
+	priv->files_path = JS_NewString(ctx, path != NULL ? path : "");
+	return list;
+%}
+
+/* input.list -- the <datalist> named by the list="" attribute, or null.
+ * This is how an autocomplete widget finds the suggestions the author wrote
+ * in markup before deciding whether to build its own dropdown. */
+getter HTMLInputElement::list()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_document *doc = NULL;
+	dom_string *id = NULL;
+	dom_element *target = NULL;
+
+	if (dom_element_get_attribute((dom_element *)node,
+				      corestring_dom_list, &id) != DOM_NO_ERR ||
+	    id == NULL) {
+		return JS_NULL;
+	}
+
+	if (dom_node_get_owner_document(node, &doc) == DOM_NO_ERR &&
+	    doc != NULL) {
+		if (dom_document_get_element_by_id(doc, id, &target) !=
+				DOM_NO_ERR)
+			target = NULL;
+		dom_node_unref((dom_node *)doc);
+	}
+	dom_string_unref(id);
+
+	if (target == NULL) {
+		return JS_NULL;
+	}
+
+	/* The attribute may name any element; only a <datalist> counts. */
+	{
+		dom_string *name = NULL;
+		bool ok = false;
+
+		if (dom_node_get_node_name((dom_node *)target, &name) ==
+				DOM_NO_ERR && name != NULL) {
+			ok = dom_string_caseless_lwc_isequal(name,
+					corestring_lwc_datalist);
+			dom_string_unref(name);
+		}
+
+		if (!ok) {
+			dom_node_unref((dom_node *)target);
+			return JS_NULL;
+		}
+	}
+
+	return nsq_node_take(ctx, (dom_node *)target);
+%}
+
+method HTMLInputElement::stepUp()
+%{
+	return nsk_input_step(ctx, ((node_private_t *)priv)->node, argv[0], 1);
+%}
+
+method HTMLInputElement::stepDown()
+%{
+	return nsk_input_step(ctx, ((node_private_t *)priv)->node, argv[0], -1);
+%}
+
+/* setRangeText(replacement [, start, end, mode])
+ *
+ * Splices text into the value.  With no range given it replaces the current
+ * selection, which is what an editor toolbar button ("wrap in bold", "insert
+ * emoji") calls it for.
+ */
+method HTMLInputElement::setRangeText()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	struct dom_html_input_element *el =
+			(struct dom_html_input_element *)node;
+	dom_string *val = NULL, *nv = NULL;
+	NSQ_CSTR(repv) = nsq_cstr(ctx, argv[0]);
+	const char *rep = repv.s;
+	size_t rlen = repv.len;
+	const char *old;
+	size_t olen;
+	unsigned start, end;
+	char *buf;
+
+	if (rep == NULL)
+		return JS_EXCEPTION;
+
+	if (dom_html_input_element_get_value(el, &val) != DOM_NO_ERR ||
+	    val == NULL)
+		return JS_UNDEFINED;
+
+	old = dom_string_data(val);
+	olen = dom_string_byte_length(val);
+
+	if (argc > 2) {
+		uint32_t a, b;
+
+		if (JS_ToUint32(ctx, &a, argv[1]) < 0 ||
+		    JS_ToUint32(ctx, &b, argv[2]) < 0) {
+			dom_string_unref(val);
+			return JS_EXCEPTION;
+		}
+		start = a;
+		end = b;
+	} else {
+		nsk_textsel_range(node, &start, &end);
+	}
+
+	if (start > olen)
+		start = (unsigned)olen;
+	if (end > olen)
+		end = (unsigned)olen;
+	if (end < start) {
+		unsigned t = start;
+
+		start = end;
+		end = t;
+	}
+
+	buf = malloc(olen - (end - start) + rlen + 1);
+	if (buf != NULL) {
+		size_t used = start;
+
+		memcpy(buf, old, start);
+		memcpy(buf + used, rep, rlen);
+		used += rlen;
+		memcpy(buf + used, old + end, olen - end);
+		used += olen - end;
+
+		if (dom_string_create((const uint8_t *)buf, used, &nv) ==
+				DOM_NO_ERR) {
+			dom_html_input_element_set_value(el, nv);
+			dom_string_unref(nv);
+		}
+		free(buf);
+	}
+
+	dom_string_unref(val);
+	return JS_UNDEFINED;
+%}
+
+/* valueAsDate is a Date for the date-ish types and null for everything else,
+ * which is what the type check every caller writes -- `if (input.valueAsDate)`
+ * -- is asking.  It used to answer undefined for both, so the check passed
+ * for a text field and failed for a date one. */
+getter HTMLInputElement::valueAsDate()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_string *type = NULL, *val = NULL;
+	bool datey = false;
+
+	if (dom_element_get_attribute((dom_element *)node,
+				      corestring_dom_type, &type) ==
+			DOM_NO_ERR && type != NULL) {
+		datey = dom_string_caseless_lwc_isequal(type,
+					corestring_lwc_date) ||
+			dom_string_caseless_lwc_isequal(type,
+					corestring_lwc_month) ||
+			dom_string_caseless_lwc_isequal(type,
+					corestring_lwc_week) ||
+			dom_string_caseless_lwc_isequal(type,
+					corestring_lwc_time);
+		dom_string_unref(type);
+	}
+
+	if (!datey) {
+		return JS_NULL;
+	}
+
+	if (dom_html_input_element_get_value(
+			(struct dom_html_input_element *)node, &val) !=
+				DOM_NO_ERR || val == NULL ||
+	    dom_string_byte_length(val) == 0) {
+		if (val != NULL)
+			dom_string_unref(val);
+		return JS_NULL;
+	}
+
+	/* new Date(value) -- the engine already parses the ISO forms these
+	 * controls hold, and going through it keeps one date parser. */
+	{
+		JSValue s = nsq_dom_string_take(ctx, val, false);
+		JSValue d = nsk_new_global(ctx, "Date", 1, (JSValueConst *)&s);
+
+		JS_FreeValue(ctx, s);
+		if (JS_IsException(d)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			return JS_NULL;
+		}
+		return JS_IsUndefined(d) ? JS_NULL : d;
+	}
+%}
+
+setter HTMLInputElement::valueAsDate()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	dom_string *nv = NULL;
+	JSValue iso_v;
+	const char *iso;
+	size_t n;
+
+	if (nsq_is_nullish(val)) {
+		nv = dom_string_ref(corestring_dom_empty);
+		dom_html_input_element_set_value(
+			(struct dom_html_input_element *)node, nv);
+		dom_string_unref(nv);
+		return JS_UNDEFINED;
+	}
+	if (!JS_IsDate(val)) {
+		return JS_ThrowTypeError(ctx, "valueAsDate: not a Date");
+	}
+
+	/* A Date knows how to render itself; the date controls all want the
+	 * leading date part of the ISO form. An invalid date throws here,
+	 * which is the spec's answer too. */
+	{
+		JSAtom a = JS_NewAtom(ctx, "toISOString");
+
+		iso_v = JS_Invoke(ctx, val, a, 0, NULL);
+		JS_FreeAtom(ctx, a);
+	}
+	if (JS_IsException(iso_v)) {
+		return iso_v;
+	}
+	iso = JS_ToCString(ctx, iso_v);
+	JS_FreeValue(ctx, iso_v);
+	if (iso == NULL) {
+		return JS_EXCEPTION;
+	}
+	n = strlen(iso);
+	if (n > 10)
+		n = 10;	/* YYYY-MM-DD */
+	if (dom_string_create((const uint8_t *)iso, n, &nv) == DOM_NO_ERR) {
+		dom_html_input_element_set_value(
+			(struct dom_html_input_element *)node, nv);
+		dom_string_unref(nv);
+	}
+	JS_FreeCString(ctx, iso);
+	return JS_UNDEFINED;
+%}

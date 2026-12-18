@@ -1,0 +1,4 @@
+#!/bin/sh
+# gperf wrapper -> gperf_gen.py (see that file). Lets NetSurf Makefiles call
+# `gperf --output-file=X in.gperf` unchanged on a machine without real gperf.
+exec python "$(dirname "$0")/gperf_gen.py" "$@"

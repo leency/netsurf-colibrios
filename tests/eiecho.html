@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<!-- grades location.search, so it only means anything when eiform.html
+     submits INTO it; opened directly every check fails by construction -->
+<meta name="ns-sweep" content="manual">
+<title>form-associated submission, graded</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; }
+</style>
+<pre id="out">no query</pre>
+<script>
+/* eiform.html submitted here. Everything in the query below `plain` came
+ * from ElementInternals.setFormValue(), which the DOM walk in
+ * form_dom_to_data() cannot see -- libdom's form.elements holds the listed
+ * elements only, so form.c asks the custom element registry for these. */
+var q = location.search;
+var lines = ['query: ' + q];
+var fails = 0;
+
+function check(name, cond) {
+  if (!cond) { fails++; }
+  lines.push((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+check('the built-in control is there', q.indexOf('plain=p') !== -1);
+check('setFormValue() reached the query (cell=42)',
+      q.indexOf('cell=42') !== -1);
+check('a FormData value brought its own names',
+      q.indexOf('a=1') !== -1 && q.indexOf('b=2') !== -1);
+check('an element that never set a value is absent',
+      q.indexOf('ignored') === -1);
+check('a disabled element is not successful', q.indexOf('nope') === -1);
+
+lines.push('fails: ' + fails);
+document.getElementById('out').textContent = lines.join('\n');
+</script>

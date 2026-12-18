@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>noscript is not rendered when scripting is enabled</title>
+<!-- web.telegram.org styles its please-enable-JS panel exactly like this, and
+     a rendered <noscript> box pushed the whole application below the fold. -->
+<style>
+  body { margin: 0 }
+  noscript { display: grid; width: 100%; height: 400px; background: red }
+  #app { height: 50px; background: #cfc }
+</style>
+<noscript>
+  <h1>Please enable JavaScript</h1>
+</noscript>
+<div id="app">app</div>
+<pre id="out">running...</pre>
+<script>
+window.onload = function () {
+  var app = document.getElementById('app');
+  var n = document.querySelector('noscript');
+  var lines = [];
+  var ok = true;
+
+  function check(name, cond, got) {
+    lines.push((cond ? 'PASS ' : 'FAIL ') + name + '  ' + got);
+    if (!cond) { ok = false; }
+  }
+
+  /* The element is still in the DOM, and its contents are a text node. */
+  check('noscript is in the DOM', n !== null, n ? 'yes' : 'no');
+  check('its content is not parsed as elements',
+        n.children.length === 0, n.children.length + ' element children');
+
+  /* ...but it occupies no space, so #app starts at the top of the page. */
+  check('noscript contributes no height',
+        app.offsetTop === 0, 'app.offsetTop = ' + app.offsetTop);
+  check('app is where it should be',
+        app.offsetHeight === 50, 'app.offsetHeight = ' + app.offsetHeight);
+
+  document.getElementById('out').textContent =
+    lines.join('\n') + '\n' + (ok ? 'ALL PASS' : 'FAILED');
+};
+</script>

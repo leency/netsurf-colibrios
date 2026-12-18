@@ -243,7 +243,7 @@ static nserror nsbmp_clone(const struct content *old, struct content **newc)
 
 	if (old->status == CONTENT_STATUS_READY || 
 			old->status == CONTENT_STATUS_DONE) {
-		if (nsbmp_convert(&new_bmp->base) == false) {
+		if (content__clone_convert(&new_bmp->base) == false) {
 			content_destroy(&new_bmp->base);
 			return NSERROR_CLONE_FAILED;
 		}

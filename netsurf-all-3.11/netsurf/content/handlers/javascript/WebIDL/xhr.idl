@@ -1,0 +1,117 @@
+/* XMLHttpRequest
+ *
+ * Trimmed from https://xhr.spec.whatwg.org/ to what the implementation
+ * actually backs.
+ *
+ * Deliberately absent, and why:
+ *
+ *  - the ProgressEvent interface: polyfill.js defines it, and the binding
+ *    gives its events that prototype.
+ *  - nothing for synchronous requests: open()'s third argument is read
+ *    by the binding, and send() cranks the fetchers until the answer
+ *    is in (XMLHttpRequest.bnd).
+ */
+
+interface XMLHttpRequestEventTarget : EventTarget {
+  attribute EventHandler onloadstart;
+  attribute EventHandler onprogress;
+  attribute EventHandler onabort;
+  attribute EventHandler onerror;
+  attribute EventHandler onload;
+  attribute EventHandler ontimeout;
+  attribute EventHandler onloadend;
+};
+
+interface XMLHttpRequestUpload : XMLHttpRequestEventTarget {
+};
+
+[Constructor]
+interface XMLHttpRequest : XMLHttpRequestEventTarget {
+  attribute EventHandler onreadystatechange;
+
+  /* The ready-state constants. They must be DECLARED, not merely described
+   * in a comment: nsgenbind puts them on the prototype and on the
+   * interface object, so both `xhr.DONE` and `XMLHttpRequest.DONE` answer 4. Without them the
+   * commonest completion test on the web,
+   *
+   *     xhr.onreadystatechange = () => {
+   *         if (xhr.readyState === XMLHttpRequest.DONE) { ... }
+   *     }
+   *
+   * compares against undefined and never fires -- silently, since the
+   * request itself succeeds and only the callback's body is skipped.
+   * Optimizely's SDK (bbc.com) is written exactly that way: its datafile
+   * arrived, its promise never settled, and thirty seconds later the page
+   * gave up with "onReady timeout expired". */
+  const unsigned short UNSENT = 0;
+  const unsigned short OPENED = 1;
+  const unsigned short HEADERS_RECEIVED = 2;
+  const unsigned short LOADING = 3;
+  const unsigned short DONE = 4;
+
+  readonly attribute unsigned short readyState;
+
+  /* The trailing three MUST be declared, for the reason spelled out on
+   * send() below: nsgenbind pads argv from the arity of this line, so an
+   * undeclared argument is gone before the binding runs.
+   * thepiratebay.org calls open(m, url, false) and its list stayed empty
+   * because the `false` was thrown away here and the request ran async.
+   * `optional any`, since all three are read off the stack by hand and a
+   * missing one must pad to undefined rather than raise a TypeError. */
+  void open(DOMString method, DOMString url, optional any async,
+            optional any user, optional any password);
+  void setRequestHeader(DOMString name, DOMString value);
+  /* The body MUST be declared, even though the binding reads it out of the
+   * arguments itself. nsgenbind sizes argv from this line and nothing else:
+   * with `send()` every caller's body was thrown away before the binding ran.
+   * Every POST this browser made went out empty -- the FormData and
+   * URLSearchParams conversions in polyfill.js were serialising bodies that
+   * were then discarded -- and the failure is invisible from the JS side,
+   * because send() neither throws nor reports what it sent. techpowerup.com's
+   * bot wall was the case that surfaced it: its error beacon came back 400.
+   *
+   * `optional any` rather than the spec's union: the binding takes whatever
+   * it is given and stringifies it, and a missing argument must pad to
+   * undefined rather than raise a TypeError, since send() with no body is the
+   * ordinary GET case. */
+  void send(optional any body);
+  void abort();
+
+  /* The upload-side event target: loadstart when the send starts, progress
+   * from the fetcher while the body goes out, and load/loadend once response
+   * headers prove it has gone. */
+  [SameObject] readonly attribute XMLHttpRequestUpload upload;
+
+  attribute unsigned long timeout;
+  attribute boolean withCredentials;
+
+  readonly attribute unsigned short status;
+  readonly attribute DOMString statusText;
+  readonly attribute DOMString responseURL;
+
+  DOMString getResponseHeader(DOMString name);
+  DOMString getAllResponseHeaders();
+
+  attribute DOMString responseType;
+  /* Only the charset parameter is honoured: it picks how the body bytes
+   * become responseText (x-user-defined for binary-over-text, or an iconv
+   * name). There is no responseXML for the type itself to steer. */
+  void overrideMimeType(DOMString mime);
+  readonly attribute DOMString responseText;
+  readonly attribute Object response;
+
+  /* Not in the spec: the response body as an ArrayBuffer regardless of
+   * what responseType was set to before send().  The fetch() polyfill
+   * needs it -- Response is built after the request has completed, so it
+   * cannot go back and ask for `arraybuffer` up front, and reading binary
+   * bytes back out of responseText is lossy.  This is what makes
+   * response.arrayBuffer() (hence WebAssembly.instantiateStreaming) work. */
+  readonly attribute Object nsRawResponseBuffer;
+
+  /* Not in the spec: how many body bytes have arrived, without building
+   * anything.  The responseText getter decodes the WHOLE buffer into a
+   * fresh JS string on every read, so a poller that only wants to know
+   * "anything new?" -- the EventSource polyfill ticks every 250ms for the
+   * life of the stream -- was paying O(stream) per tick for a number. */
+  readonly attribute unsigned long nsResponseLength;
+};

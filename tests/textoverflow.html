@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>text-overflow: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+.cell { width: 160px; border: 1px solid #888; padding: 4px; margin: 6px 0;
+        white-space: nowrap; overflow: hidden; }
+#e { text-overflow: ellipsis; }
+#c { text-overflow: clip; }
+#s { text-overflow: " [more]"; }
+#v { overflow: visible; text-overflow: ellipsis; }
+#r { direction: rtl; text-overflow: ellipsis; }
+#w { text-overflow: ellipsis; white-space: normal; }
+#i { text-overflow: ellipsis; }
+#i b { color: #c00; }
+</style>
+</head>
+<body>
+
+<h1>CSS UI 3: text-overflow</h1>
+<div id="verdict">script did not run</div>
+<div id="report"></div>
+
+<p>What the eye should see, in each 160px cell:</p>
+<div class="cell" id="e">ellipsis: this sentence is far too long for the cell and ends in three dots</div>
+<div class="cell" id="c">clip: this sentence is far too long for the cell and is cut off dead</div>
+<div class="cell" id="s">string marker: this one ends in the word more in brackets instead</div>
+<div class="cell" id="v">overflow visible: no ellipsis, the text just runs out of the box</div>
+<div class="cell" id="r">rtl: يبدأ الحذف من اليسار في هذا السطر الطويل جدا جدا جدا</div>
+<div class="cell" id="w">wrapping text is not affected: it wraps onto more lines as it always did, no dots</div>
+<div class="cell" id="i">inline <b>bold red words</b> keep their style up to the dots and then stop</div>
+<div class="cell" id="short" style="text-overflow: ellipsis">fits: no dots</div>
+
+<script>
+var total = 0, failed = 0, report = document.getElementById("report");
+
+function check(label, got, want) {
+	var ok = (got === want);
+	var row = document.createElement("div");
+	total++;
+	if (!ok) failed++;
+	row.className = "row " + (ok ? "pass" : "fail");
+	row.textContent = (ok ? "PASS " : "FAIL ") + label + ": " + got +
+		(ok ? "" : " (want " + want + ")");
+	report.appendChild(row);
+}
+
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+
+window.onload = function () {
+	check("computed text-overflow ellipsis", cs("e").textOverflow, "ellipsis");
+	check("computed text-overflow clip", cs("c").textOverflow, "clip");
+	check("computed text-overflow string", cs("s").textOverflow, '" [more]"');
+	/* rendering only: layout is untouched, so the text still overflows */
+	var e = document.getElementById("e");
+	check("layout is untouched (the cell's content box is still 168; content box + padding)",
+		e.clientWidth, 168);
+	check("the cell keeps its width", e.getBoundingClientRect().width, 170);
+	check("a wrapping cell keeps wrapping",
+		document.getElementById("w").getBoundingClientRect().height > 40, true);
+
+	document.getElementById("verdict").textContent =
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total +
+		" (the cells below are the visual check)";
+	document.getElementById("verdict").className = failed ? "fail" : "pass";
+	document.title = "text-overflow: " +
+		(failed ? "FAIL " : "PASS ") + (total - failed) + "/" + total;
+	console.log("VERDICT " + document.title);
+};
+</script>
+</body>
+</html>

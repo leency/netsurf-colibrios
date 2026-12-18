@@ -495,6 +495,56 @@ static const char *opcode_names[] = {
 	"stroke-opacity",
 };
 
+/**
+ * Name an opcode past the end of opcode_names[].
+ *
+ * The table above is indexed by opcode and covers the CSS 2.1 set this
+ * harness was written for. This port's engine has 333 properties, so rather
+ * than pad the table out with filler, the ones these testcases actually
+ * reach are named here. Add a line when a data file starts exercising a new
+ * property -- and a case in dump_bytecode() to step over its operands, or the
+ * decode will run off into the next value.
+ */
+static const char *extra_opcode_name(opcode_t op)
+{
+	switch ((int) op) {
+	case CSS_PROP_BACKGROUND_LAYERS:
+		return "background-layers";
+	case CSS_PROP_BACKGROUND_SIZE:
+		return "background-size";
+	case CSS_PROP_BACKGROUND_CLIP:
+		return "background-clip";
+	case CSS_PROP_BACKGROUND_ORIGIN:
+		return "background-origin";
+	case CSS_PROP_FONT_VARIANT_CAPS:
+		return "font-variant-caps";
+	case CSS_PROP_FONT_VARIANT_LIGATURES:
+		return "font-variant-ligatures";
+	case CSS_PROP_FONT_VARIANT_NUMERIC:
+		return "font-variant-numeric";
+	case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+		return "font-variant-east-asian";
+	case CSS_PROP_FONT_VARIANT_ALTERNATES:
+		return "font-variant-alternates";
+	case CSS_PROP_FONT_FEATURE_SETTINGS:
+		return "font-feature-settings";
+	case CSS_PROP_FONT_VARIANT_POSITION:
+		return "font-variant-position";
+	case CSS_PROP_FONT_VARIANT_EMOJI:
+		return "font-variant-emoji";
+	case CSS_PROP_TRANSITION_DURATION:
+		return "transition-duration";
+	case CSS_PROP_TRANSITION_PROPERTY:
+		return "transition-property";
+	case CSS_PROP_TRANSITION_TIMING_FUNCTION:
+		return "transition-timing-function";
+	case CSS_PROP_TRANSITION_DELAY:
+		return "transition-delay";
+	default:
+		return NULL;
+	}
+}
+
 static void dump_css_fixed(css_fixed f, char **ptr)
 {
 #define ABS(x) (uint32_t)((x) < 0 ? -(x) : (x))
@@ -557,6 +607,56 @@ static void dump_number(css_fixed val, char **ptr)
 		*ptr += sprintf(*ptr, "%d", FIXTOINT(val));
 	else
 		dump_css_fixed(val, ptr);
+}
+
+/* One <easing-function>, its type word already consumed: prints the keyword
+ * and swallows the operands the two function forms carry. */
+static void dump_timing_function(uint32_t type, void **bytecode,
+		uint32_t *offset, char **ptr)
+{
+	static const char *const kw[] = { "ease", "linear", "ease-in",
+		"ease-out", "ease-in-out", "step-start", "step-end" };
+	static const char *const pos[] = { "jump-end", "jump-start",
+		"jump-none", "jump-both" };
+
+	if (type < sizeof(kw) / sizeof(kw[0])) {
+		*ptr += sprintf(*ptr, "%s", kw[type]);
+		return;
+	}
+
+	if (type == CSS_TIMING_CUBIC_BEZIER) {
+		int i;
+
+		*ptr += sprintf(*ptr, "cubic-bezier(");
+		for (i = 0; i < 4; i++) {
+			css_fixed v = *((css_fixed *) *bytecode);
+
+			*offset += sizeof(v);
+			*bytecode = ((uint8_t *) *bytecode) + sizeof(v);
+			if (i != 0)
+				*ptr += sprintf(*ptr, ", ");
+			dump_number(v, ptr);
+		}
+		*ptr += sprintf(*ptr, ")");
+		return;
+	}
+
+	if (type == CSS_TIMING_STEPS) {
+		uint32_t n = *((uint32_t *) *bytecode);
+		uint32_t position;
+
+		*offset += sizeof(n);
+		*bytecode = ((uint8_t *) *bytecode) + sizeof(n);
+		position = *((uint32_t *) *bytecode);
+		*offset += sizeof(position);
+		*bytecode = ((uint8_t *) *bytecode) + sizeof(position);
+		*ptr += sprintf(*ptr, "steps(%u, %s)", (unsigned) n,
+				pos[position & 3]);
+		return;
+	}
+
+	*ptr += sprintf(*ptr, "<timing %u unknown to dump.h>",
+			(unsigned) type);
 }
 
 static void dump_unit(css_fixed val, uint32_t unit, char **ptr)
@@ -788,7 +888,35 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 		*((*ptr)++) = '|';
 		for (i = 0; i < depth; i++)
 			*((*ptr)++) = ' ';
-		*ptr += sprintf(*ptr, "%s: ", opcode_names[op]);
+		/* opcode_names[] is indexed by opcode and stops at 127; this
+		 * port's engine has 333 property opcodes. Reading past the end
+		 * is what made three of the parse2 data files SEGFAULT rather
+		 * than merely disagree.
+		 *
+		 * Rather than pad the table with 200 filler entries, the few
+		 * opcodes these testcases actually reach are named beside it
+		 * (extra_opcode_name). Anything else stops the style: without
+		 * a case below there is no way to know how long its operands
+		 * are, and carrying on would decode the next "opcode" out of
+		 * the middle of a value. */
+		{
+			const char *opname = NULL;
+
+			if (op < (opcode_t) (sizeof(opcode_names) /
+					sizeof(opcode_names[0])))
+				opname = opcode_names[op];
+			else
+				opname = extra_opcode_name(op);
+
+			if (opname == NULL) {
+				*ptr += sprintf(*ptr,
+					" <opcode %u unknown to dump.h>",
+					(unsigned) op);
+				return;
+			}
+
+			*ptr += sprintf(*ptr, "%s: ", opname);
+		}
 
 		if (getFlagValue(opv) == FLAG_VALUE_INHERIT) {
 			*ptr += sprintf(*ptr, "inherit");
@@ -925,6 +1053,165 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 				case BACKGROUND_ATTACHMENT_SCROLL:
 					*ptr += sprintf(*ptr, "scroll");
 					break;
+				}
+				break;
+			case CSS_PROP_FONT_VARIANT_LIGATURES:
+			case CSS_PROP_FONT_VARIANT_NUMERIC:
+			case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+			case CSS_PROP_FONT_VARIANT_POSITION:
+			case CSS_PROP_FONT_VARIANT_EMOJI:
+				/* A bitmask, and the whole of it lives in the
+				 * value -- no operands to step over (see
+				 * css__make_style_important()). Printed raw:
+				 * spelling out the bits would be a second
+				 * table to keep in step for no gain, and a
+				 * mask that changes still shows up as a diff. */
+				*ptr += sprintf(*ptr, "0x%x", (unsigned) value);
+				break;
+			case CSS_PROP_FONT_VARIANT_ALTERNATES:
+				/* A flags word, a count, then that many
+				 * records of a kind plus a counted list of
+				 * string numbers. */
+				if (value == FONT_VARIANT_ALTERNATES_SET) {
+					uint32_t n, i;
+
+					ADVANCE(sizeof(uint32_t)); /* flags */
+					n = *((uint32_t *) bytecode);
+					ADVANCE(sizeof(n));
+					*ptr += sprintf(*ptr, "%u", n);
+
+					for (i = 0; i < n; i++) {
+						uint32_t count;
+
+						ADVANCE(sizeof(uint32_t));
+						count = *((uint32_t *) bytecode);
+						ADVANCE(sizeof(count));
+						ADVANCE(count * sizeof(uint32_t));
+					}
+				} else {
+					*ptr += sprintf(*ptr, "normal");
+				}
+				break;
+			case CSS_PROP_FONT_FEATURE_SETTINGS:
+				/* A count, then two words per feature. */
+				if (value == FONT_SETTINGS_SET) {
+					uint32_t n = *((uint32_t *) bytecode);
+
+					ADVANCE(sizeof(n));
+					ADVANCE(2 * n * sizeof(uint32_t));
+					*ptr += sprintf(*ptr, "%u", n);
+				} else {
+					*ptr += sprintf(*ptr, "normal");
+				}
+				break;
+			case CSS_PROP_FONT_VARIANT_CAPS:
+				switch (value) {
+				case FONT_VARIANT_CAPS_NORMAL:
+					*ptr += sprintf(*ptr, "normal");
+					break;
+				case FONT_VARIANT_CAPS_SMALL_CAPS:
+					*ptr += sprintf(*ptr, "small-caps");
+					break;
+				case FONT_VARIANT_CAPS_ALL_SMALL_CAPS:
+					*ptr += sprintf(*ptr, "all-small-caps");
+					break;
+				case FONT_VARIANT_CAPS_PETITE_CAPS:
+					*ptr += sprintf(*ptr, "petite-caps");
+					break;
+				case FONT_VARIANT_CAPS_ALL_PETITE_CAPS:
+					*ptr += sprintf(*ptr,
+							"all-petite-caps");
+					break;
+				case FONT_VARIANT_CAPS_TITLING_CAPS:
+					*ptr += sprintf(*ptr, "titling-caps");
+					break;
+				case FONT_VARIANT_CAPS_UNICASE:
+					*ptr += sprintf(*ptr, "unicase");
+					break;
+				}
+				break;
+			case CSS_PROP_BACKGROUND_LAYERS:
+				/* A layer count followed by one record per
+				 * layer: a word of css_bg_layer_field_e bits
+				 * and then only the words those bits name.
+				 * The walk mirrors css__make_style_important()
+				 * in src/parse/important.c and the comment on
+				 * enum op_background_layers -- all three have
+				 * to stay in step.
+				 *
+				 * The per-layer values are not printed: for a
+				 * single layer they repeat the longhands
+				 * dumped beside this, and what a regression
+				 * would move is the SHAPE -- a layer lost, or
+				 * a layer that stopped carrying its position.
+				 * So the fields each layer holds are named
+				 * instead. */
+				if (value == BACKGROUND_LAYERS_SET) {
+					uint32_t n = *((uint32_t *) bytecode);
+					uint32_t i;
+
+					ADVANCE(sizeof(n));
+					*ptr += sprintf(*ptr, "%u", n);
+
+					for (i = 0; i < n; i++) {
+						uint32_t set =
+							*((uint32_t *) bytecode);
+						uint32_t v;
+
+						ADVANCE(sizeof(set));
+						*ptr += sprintf(*ptr,
+								" [%u:", i);
+
+						if (set & CSS_BG_LAYER_IMAGE) {
+							v = *((uint32_t *)
+								bytecode);
+							ADVANCE(sizeof(v));
+							if (v == BACKGROUND_IMAGE_URI)
+								ADVANCE(sizeof(uint32_t));
+							*ptr += sprintf(*ptr,
+									" image");
+						}
+						if (set & CSS_BG_LAYER_POSITION) {
+							v = *((uint32_t *)
+								bytecode);
+							ADVANCE(sizeof(v));
+							if ((v & 0xf0) ==
+								BACKGROUND_POSITION_HORZ_SET)
+								ADVANCE(2 * sizeof(uint32_t));
+							if ((v & 0x0f) ==
+								BACKGROUND_POSITION_VERT_SET)
+								ADVANCE(2 * sizeof(uint32_t));
+							*ptr += sprintf(*ptr,
+									" position");
+						}
+						if (set & CSS_BG_LAYER_SIZE) {
+							v = *((uint32_t *)
+								bytecode);
+							ADVANCE(sizeof(v));
+							if (v == BACKGROUND_SIZE_DIMS)
+								ADVANCE(4 * sizeof(uint32_t));
+							*ptr += sprintf(*ptr,
+									" size");
+						}
+						if (set & CSS_BG_LAYER_REPEAT) {
+							ADVANCE(sizeof(uint32_t));
+							*ptr += sprintf(*ptr,
+									" repeat");
+						}
+						if (set & CSS_BG_LAYER_ATTACHMENT) {
+							ADVANCE(sizeof(uint32_t));
+							*ptr += sprintf(*ptr,
+									" attachment");
+						}
+						if (set & CSS_BG_LAYER_CLIP) {
+							ADVANCE(sizeof(uint32_t));
+							*ptr += sprintf(*ptr,
+									" clip");
+						}
+						*ptr += sprintf(*ptr, "]");
+					}
+				} else {
+					*ptr += sprintf(*ptr, "none");
 				}
 				break;
 			case CSS_PROP_BORDER_TOP_COLOR:
@@ -2018,6 +2305,25 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 				case FONT_STYLE_OBLIQUE:
 					*ptr += sprintf(*ptr, "oblique");
 					break;
+				case FONT_STYLE_OBLIQUE_ANGLE:
+				{
+					/* CSS Fonts 4: `oblique <angle>`,
+					 * which carries an angle and a unit.
+					 * Without this the two operand words
+					 * were read back as the next opcode
+					 * and the rest of the style decoded
+					 * into nonsense. */
+					uint32_t unit;
+					css_fixed val =
+						*((css_fixed *) bytecode);
+
+					ADVANCE(sizeof(val));
+					unit = *((uint32_t *) bytecode);
+					ADVANCE(sizeof(unit));
+					*ptr += sprintf(*ptr, "oblique ");
+					dump_unit(val, unit, ptr);
+				}
+					break;
 				}
 				break;
 			case CSS_PROP_FONT_VARIANT:
@@ -2092,6 +2398,15 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 					break;
 				case JUSTIFY_CONTENT_SPACE_EVENLY:
 					*ptr += sprintf(*ptr, "space-evenly");
+					break;
+				case CSS_JUSTIFY_CONTENT_STRETCH:
+					/* css-align-3 added it; flexbox-1,
+					 * which op_justify_content still
+					 * spells, did not -- so the value
+					 * comes straight from the computed
+					 * enum and there is no bytecode
+					 * constant to name it by. */
+					*ptr += sprintf(*ptr, "stretch");
 					break;
 				}
 				break;
@@ -2274,6 +2589,88 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 					dump_number(val, ptr);
 				}
 					break;
+				}
+				break;
+			/* The transition longhands, as the shorthand and the
+			 * longhand parsers emit them: duration is one scalar,
+			 * the other three are counted lists.  See
+			 * op_transition_property / op_timing_function /
+			 * op_time_list in bytecode/opcodes.h for the layout --
+			 * getting it wrong here does not merely misprint, it
+			 * decodes the next opcode out of the middle of a
+			 * value. */
+			case CSS_PROP_TRANSITION_DURATION:
+				if (value == TRANSITION_DURATION_SET) {
+					css_fixed ms = *((css_fixed *) bytecode);
+					ADVANCE(sizeof(ms));
+					dump_number(ms, ptr);
+					*ptr += sprintf(*ptr, "ms");
+				}
+				break;
+			case CSS_PROP_TRANSITION_PROPERTY:
+				switch (value) {
+				case TRANSITION_PROPERTY_NONE:
+					*ptr += sprintf(*ptr, "none");
+					break;
+				case TRANSITION_PROPERTY_ALL:
+					*ptr += sprintf(*ptr, "all");
+					break;
+				case TRANSITION_PROPERTY_SET:
+				{
+					uint32_t n = *((uint32_t *) bytecode);
+					uint32_t k;
+
+					ADVANCE(sizeof(n));
+					for (k = 0; k < n; k++) {
+						uint32_t snum = *((uint32_t *) bytecode);
+						lwc_string *he = NULL;
+
+						css__stylesheet_string_get(
+							style->sheet, snum, &he);
+						ADVANCE(sizeof(snum));
+						*ptr += sprintf(*ptr, "%s%.*s",
+							k == 0 ? "" : ", ",
+							(int) lwc_string_length(he),
+							lwc_string_data(he));
+					}
+				}
+					break;
+				}
+				break;
+			case CSS_PROP_TRANSITION_TIMING_FUNCTION:
+				if (value == TIMING_FUNCTION_SET) {
+					uint32_t n = *((uint32_t *) bytecode);
+					uint32_t k;
+
+					ADVANCE(sizeof(n));
+					for (k = 0; k < n; k++) {
+						uint32_t type =
+							*((uint32_t *) bytecode);
+
+						ADVANCE(sizeof(type));
+						if (k != 0)
+							*ptr += sprintf(*ptr, ", ");
+						dump_timing_function(type,
+							&bytecode, &offset, ptr);
+					}
+				}
+				break;
+			case CSS_PROP_TRANSITION_DELAY:
+				if (value == TIME_LIST_SET) {
+					uint32_t n = *((uint32_t *) bytecode);
+					uint32_t k;
+
+					ADVANCE(sizeof(n));
+					for (k = 0; k < n; k++) {
+						css_fixed ms =
+							*((css_fixed *) bytecode);
+
+						ADVANCE(sizeof(ms));
+						if (k != 0)
+							*ptr += sprintf(*ptr, ", ");
+						dump_number(ms, ptr);
+						*ptr += sprintf(*ptr, "ms");
+					}
 				}
 				break;
 			case CSS_PROP_PADDING_TOP:

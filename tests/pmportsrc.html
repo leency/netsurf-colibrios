@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<title>MessagePort handshake, reCAPTCHA's shape</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#out { white-space: pre; border: 1px solid #999; padding: 6px; min-height: 12em; }
+</style>
+<body>
+<h3>Port handshake with an identity-checked source</h3>
+<div id="out">running...</div>
+<iframe id="f" src="pmportsrcchild.html" width="360" height="60"></iframe>
+
+<script>
+/* tests/pmport.html proves a port can cross. This one copies the two things
+ * Google's widget actually does on top of that, both of which it does in the
+ * OPPOSITE direction to the simple case:
+ *
+ *   1. the CHILD opens the channel and ships a port UP to the parent, then
+ *      posts on it in the same task -- before the message carrying the port
+ *      has been delivered, so the far end does not exist yet;
+ *   2. the parent accepts the handshake only if
+ *        e.source && e.source === iframe.contentWindow && e.data === <token>
+ *      -- an IDENTITY test on the window object. A stand-in for the sender
+ *      fails it silently: no error, no port picked up, and both sides then
+ *      wait for ever. That is exactly what the captcha does before it says
+ *      "Timed out.", so it has to be a check here rather than a guess.
+ *
+ * Verdicts go to console.log as well as the page, so the log carries them
+ * without anyone reading a screenshot.
+ */
+var out = document.getElementById('out');
+var lines = [];
+var done = {};
+
+function log(t) {
+  lines.push(t);
+  out.textContent = lines.join('\n');
+  try { console.log('PMPORTSRC ' + t); } catch (e) { }
+}
+
+function check(name, cond) {
+  if (done[name]) { return; }
+  done[name] = true;
+  log((cond ? 'PASS ' : 'FAIL ') + name);
+}
+
+var frame = document.getElementById('f');
+var answered = 0;
+
+window.addEventListener('message', function (e) {
+  if (!e.data || e.data.token !== 'ns-port-setup') {
+    return;
+  }
+
+  /* Report what the guard actually saw before applying it, so a failure
+   * says WHICH half was wrong. */
+  log('setup seen: source=' + (e.source ? 'object' : String(e.source)) +
+      ' identical=' + (e.source === frame.contentWindow) +
+      ' origin=' + e.origin +
+      ' ports=' + ((e.ports && e.ports.length) || 0));
+
+  check('event.source is present', !!e.source);
+  check('event.source === iframe.contentWindow',
+        e.source === frame.contentWindow);
+  check('the handshake carried a port', !!(e.ports && e.ports[0]));
+
+  if (!e.ports || !e.ports[0]) {
+    return;
+  }
+
+  var port = e.ports[0];
+  port.onmessage = function (ev) {
+    answered++;
+    log('parent got on port: ' + JSON.stringify(ev.data));
+    check('a message sent before the port landed still arrives',
+          ev.data && ev.data.n === 1);
+    port.postMessage({ reply: ev.data && ev.data.n });
+  };
+});
+
+window.setTimeout(function () {
+  check('event.source is present', false);
+  check('event.source === iframe.contentWindow', false);
+  check('the handshake carried a port', false);
+  check('a message sent before the port landed still arrives', false);
+  log('--- parent done; answered ' + answered + ' port message(s) ---');
+}, 25000);
+</script>
+</body>

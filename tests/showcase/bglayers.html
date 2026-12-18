@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Multi-layer backgrounds</title>
+<style>
+body { font: 14px/1.5 sans-serif; background: #151515; color: #fff;
+       margin: 0; padding: 24px; }
+h1 { font-size: 18px; font-weight: 500; }
+h2 { font-size: 13px; font-weight: 400; color: #a3a3a3;
+     margin: 28px 0 8px; text-transform: uppercase; letter-spacing: .08em; }
+.note { color: #707070; font-size: 12px; margin: 4px 0 0; }
+
+/* 1. redhat.com's footer language switcher: two url() layers, the first
+      placed with an edge offset and sized, the second on the far edge. */
+select.lang {
+  appearance: none; -webkit-appearance: none;
+  font: inherit; color: #fff; cursor: pointer;
+  border: 1px solid #707070; border-radius: 3px;
+  background: url(globe.svg) no-repeat center left 12px/21px 21px,
+              url(caret.svg) no-repeat center right 16px;
+  background-color: #151515;
+  padding: 6px 38px;
+}
+
+/* 2. facebook.com's gradient border: a flat fill clipped to the padding box
+      over a gradient clipped to the border box. */
+.gradborder {
+  width: 260px; padding: 14px 18px; border: 2px solid transparent;
+  border-radius: 10px;
+  background: linear-gradient(0deg, #151515 0%, #151515 100%) padding-box,
+              linear-gradient(90deg, #ff7b00, #ff006a, #d100c3) border-box;
+}
+
+/* 3. Three positioned layers that overlap, so paint order is visible: the
+      leftmost is layer 0 and must end up on top of the one to its right. */
+.four {
+  width: 260px; height: 90px; border-radius: 8px;
+  background:
+    url(globe.svg) no-repeat center left 12px/44px 44px,
+    url(globe.svg) no-repeat center left 40px/44px 44px,
+    url(globe.svg) no-repeat center left 68px/44px 44px;
+  background-color: #202020;
+}
+
+/* 4. A list on background-image alone: the single-valued longhands below it
+      apply to every layer, so both icons sit in the middle with the caret
+      (layer 0) on top of the globe. */
+.repeated {
+  width: 260px; height: 60px; background-color: #202020;
+  background-image: url(caret.svg), url(globe.svg);
+  background-repeat: no-repeat;
+  background-position: center;
+}
+</style>
+
+<h1>Multi-layer backgrounds</h1>
+
+<h2>1 &mdash; two url() layers (redhat.com language switcher)</h2>
+<label>Change page language<br>
+  <select class="lang"><option>English</option><option>Deutsch</option></select>
+</label>
+<p class="note">Globe on the left, caret on the right. Before layers landed
+  only the globe appeared; before the CSS3 shorthand fix, neither did.</p>
+
+<h2>2 &mdash; gradient border</h2>
+<div class="gradborder">padding-box fill over a border-box gradient</div>
+
+<h2>3 &mdash; three overlapping layers, paint order</h2>
+<div class="four"></div>
+<p class="note">Three globes 28px apart, each 44px wide, so they overlap: the
+  leftmost is layer 0 and must be drawn <em>over</em> the two to its right.</p>
+<p class="note">Gradient layers stack but do not composite &mdash; each is
+  pre-blended against the box's background colour, not against the layer
+  underneath &mdash; so translucent gradient stacks still read wrong.
+  <code>radial-gradient()</code> remains one flattened wash whatever the layer
+  count.</p>
+
+<h2>4 &mdash; background-image list, shared repeat/position</h2>
+<div class="repeated"></div>
+<p class="note">Caret over globe, both centred: the single-valued
+  <code>background-repeat</code> and <code>background-position</code> apply to
+  both layers. A comma list on those longhands is <em>not</em> carried per
+  layer &mdash; only <code>background</code> and <code>background-image</code>
+  split into layers.</p>

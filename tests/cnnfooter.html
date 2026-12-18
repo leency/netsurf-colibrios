@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>cnn footer: app badge intrinsic width</title>
+<!--
+  cnn.com's footer, reduced.  Both app-store badges are an <a> of a fixed
+  height holding an <svg> sized `width:auto; height:100%`, so the anchor's
+  max-content width is the badge's height x its viewBox ratio -- 71 and 81,
+  not the 119 and 201 of the viewBox itself.
+
+  Getting that wrong put 168px of air into .footer__right's min-content
+  width; it then could not shrink into the row, the flex container
+  overflowed, and the vertical divider after "Live TV" ended up outside the
+  footer, hard against the window border.
+
+  PASS: the divider sits ~17px INSIDE the rules above and below the row
+  (that is the empty account slot's margin), and every reported width below
+  matches the "want" figure.
+-->
+<style>
+body { margin: 0; background: #0c0c0c; color: #e6e6e6;
+       font: 14px/20px Helvetica, Arial, sans-serif; }
+.page { width: 933px; margin: 32px; }
+hr.rule { border: none; border-top: 1px solid #666; margin: 24px 0; }
+
+.footer__row { display: flex; flex-direction: row;
+               justify-content: space-between; margin-top: 32px; }
+.footer__brand-logo { width: 40px; height: 40px; background: #333; }
+
+.footer__right { display: flex; align-items: center; align-self: flex-end;
+                 padding-inline-start: 80px; position: relative;
+                 margin-bottom: 7px; flex-wrap: wrap; justify-content: end; }
+.footer__right > a { display: block; }
+.link-gap { margin-right: 24px; }
+
+.vdiv { border: none; border-left: 1px solid #f33; height: 24px;
+        margin: 0 0 0 24px; display: block; }
+.acct { margin: 0 0 0 16px; }
+
+.footer__social-and-app { display: flex; width: 100%; margin-top: 24px;
+                          justify-content: flex-end; align-items: center; }
+.social-links { display: flex; flex-shrink: 0; width: 358px; height: 24px;
+                background: #223; }
+.app-divider { border: none; border-left: 1px solid #888; height: 24px;
+               margin: 0 16px; display: block; }
+.app-download { display: flex; flex-shrink: 0; align-items: center; gap: 16px; }
+.app-copy { white-space: nowrap; width: 181px; }
+.app-buttons { display: flex; align-items: center; gap: 8px; }
+.app-link { height: 24px; display: block; }
+.app-link svg { width: auto; height: 100%; }
+#out { margin: 24px 32px; font: 12px/18px monospace; white-space: pre; }
+</style>
+<div class="page">
+  <hr class="rule">
+  <div class="footer__row">
+    <div class="footer__brand-logo"></div>
+    <div class="footer__right">
+      <a class="link-gap" href="#">Watch</a>
+      <a class="link-gap" href="#">Listen</a>
+      <a href="#">Live TV</a>
+      <hr class="vdiv">
+      <div class="acct"></div>
+      <div class="footer__social-and-app">
+        <div class="social-links"></div>
+        <hr class="app-divider">
+        <div class="app-download">
+          <span class="app-copy">DOWNLOAD THE APP</span>
+          <div class="app-buttons">
+            <a class="app-link" href="#"><svg viewBox="0 0 119 40" xmlns="http://www.w3.org/2000/svg"><rect width="119" height="40" rx="6" fill="#fff"/></svg></a>
+            <a class="app-link" href="#"><svg viewBox="0 0 201 60" xmlns="http://www.w3.org/2000/svg"><rect width="201" height="60" rx="6" fill="#fff"/></svg></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <hr class="rule">
+</div>
+<div id="out"></div>
+<script>
+/* In window.onload, not inline: this port defers layout, so a trailing
+ * script reads zeros for every box and the four widths below come out 0
+ * whatever the badges are actually sized at -- a green fixture would say
+ * as little as a red one. tests/fixedrect.html says the same in its own
+ * comment. */
+window.addEventListener("load", function () {
+
+/* Widths that must come from the badge height x its viewBox ratio, not from
+ * the viewBox width.  +-2px of slack: the second badge is 24 x 201/60 =
+ * 80.4, which Chrome keeps as a fraction and an integer layout floors. */
+var want = [
+  ['.app-link', 71],
+  ['.app-link + .app-link', 80],
+  ['.app-buttons', 159],
+  ['.app-download', 356]
+];
+var lines = [];
+for (var i = 0; i < want.length; i++) {
+  var b = document.querySelector(want[i][0]).getBoundingClientRect();
+  var w = Math.round(b.width);
+  lines.push((Math.abs(w - want[i][1]) <= 2 ? 'PASS ' : 'FAIL ') + want[i][0] +
+             ': w=' + w + ' want=' + want[i][1]);
+}
+/* The regression itself: the divider must stay inside the footer. */
+var d = document.querySelector('.footer__right > .vdiv').getBoundingClientRect();
+var r = document.querySelector('.page').getBoundingClientRect();
+var inset = Math.round(r.right - d.right);
+lines.push((inset >= 0 ? 'PASS ' : 'FAIL ') +
+           'divider inset from container right: ' + inset + ' (want >= 0)');
+document.getElementById('out').textContent = lines.join(String.fromCharCode(10));
+
+});
+</script>

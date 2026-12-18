@@ -1,0 +1,960 @@
+/* CSS Stylesheet binding for NetSurf using duktape and libcss/libdom
+ *
+ * Copyright 2022 Daniel Silverstone <dsilvers@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+/* ColibriOS: a real CSSOM sheet for an inline <style> element.
+ *
+ * This exists for one reason: the CSS-in-JS runtimes every modern site ships
+ * (emotion, styled-components) pick their insertion strategy from whether
+ * `styleEl.sheet.insertRule` is usable. When it is not, emotion's
+ * StyleSheet.insert() falls back to appending a *brand new* <style> element
+ * per CSS rule. bbc.com/sport did exactly that: 533 <style> elements, each
+ * one its own x-ns-css fetch, its own content object and its own libcss
+ * stylesheet in the select context (peak 406 outstanding fetches), and the
+ * page never finished loading.
+ *
+ * The sheet is backed by the element's text content rather than by a libcss
+ * handle: insertRule splices the rule text into the <style> node at the
+ * requested index, and the DOMSubtreeModified default action already routes
+ * that to html_css_update_style(), whose schedule(0, ...) coalesces a whole
+ * render pass worth of inserts into a single re-parse. One element, one
+ * fetch, one sheet.
+ *
+ * ONE OBJECT, too -- see nsq_stylesheet(). The pending-rule model
+ * below and the flush that folds it back into the text both live on this
+ * object, so an element that minted a fresh sheet per `.sheet` read gave
+ * every rule its own model, built from text the previous rule had not
+ * flushed yet. The flushes then overwrote one another and the finaliser
+ * cancelled whichever had not fired, so an emotion cache in speedy mode
+ * ended up with an EMPTY <style> element: nike.com's cookie modal rendered
+ * with no styles at all, laid out in flow at the top of a body its own
+ * scroll-lock had pinned at top:-2657px, off screen and impossible to
+ * dismiss -- and with body out of flow the document was 637px tall and
+ * would not scroll. Eleven such sheets, one per micro-frontend, on one page.
+ */
+
+class CSSStyleSheet {
+	/* The <style> element this sheet belongs to. */
+	private struct dom_node *node;
+	/* The burst model: the sheet as an ordered array of rule strings.
+	 * Built from the node's text on the first CSSOM edit of a burst,
+	 * edited in place by insertRule/deleteRule at their real indices,
+	 * and folded back into the node's text ONCE by the scheduled flush.
+	 * Editing the text per call was O(sheet) each time -- a CSS-in-JS
+	 * runtime streams ~700 rules into one 60KB sheet on bbc.com, ~20MB
+	 * of copying and 700 DOMSubtreeModified dispatches -- and, worse,
+	 * every rewrite ran in the middle of the script, kicking the style
+	 * machinery while the box tree still held the styles it selected
+	 * from the sheet's previous text. */
+	private void *mrules;
+	private unsigned int mcount;
+	private unsigned int mcap;
+	private bool model_live;
+	private bool flush_armed;
+	/* The model holds edits the node's text does not: set by insertRule/
+	 * deleteRule, cleared by the write that folds them in. Counted in
+	 * nsk_cssom_armed while set, which is how an attribute restyle knows
+	 * there is CSSOM work to fold before it selects. */
+	private bool dirty;
+	/* cssRules, made once: a script holding the list expects the same
+	 * object back, and it is live, so it never needs refilling. */
+	private JSValue rule_list;
+};
+
+prologue CSSStyleSheet()
+%{
+#include <string.h>
+#include <stdlib.h>
+#include <ctype.h>
+
+#include "utils/corestrings.h"
+/* html_style_cache_flush() and the reconvert scheduler, for disabled */
+#include "html/private.h"
+/* html_css_note_sheets_changed(), likewise */
+#include "html/css.h"
+#include "html/dom_event.h"
+#include "javascript/quickjs/nsk_cssrules.h"
+
+#include "desktop/gui_internal.h"
+#include "netsurf/misc.h"
+
+/* Replace the <style> element's text, which fires DOMSubtreeModified and so
+ * schedules exactly one debounced re-parse of this sheet. */
+static void kos_style_set_text(struct dom_node *node, const char *s, size_t len)
+{
+	dom_string *ns = NULL;
+
+	if (dom_string_create((const uint8_t *)s, len, &ns) != DOM_NO_ERR)
+		return;
+
+	dom_node_set_text_content(node, ns);
+	dom_string_unref(ns);
+}
+
+/* Defined in the epilogue -- the generated private struct type only exists
+ * after the prologue is emitted. All take void* for the same reason. */
+static void kos_sheet_flush_pending(void *priv);
+static void kos_sheet_sync_text(void *priv);
+static void kos_sheet_flush_cb(void *p);
+static void kos_sheet_model_drop(void *priv);
+static bool kos_sheet_model_build(void *priv);
+static bool kos_sheet_model_room(void *priv);
+static void kos_sheet_arm_flush(void *priv);
+static void kos_sheet_mark_dirty(void *priv);
+static void kos_sheet_clear_dirty(void *priv);
+static void kos_armed_add(void *priv);
+static void kos_armed_del(void *priv);
+static void kos_cssom_sync_armed(void);
+static void kos_sheet_rules_moved(JSContext *ctx, void *priv);
+
+/* nsgenbind cannot declare a char** private member, so the model array is
+ * carried as void* and read through this. */
+#define KOS_MRULES(priv) ((char **)(priv)->mrules)
+%}
+
+init CSSStyleSheet(struct dom_node *node)
+%{
+	priv->node = node;
+	if (node != NULL)
+		dom_node_ref(node);
+%}
+
+fini CSSStyleSheet()
+%{
+	guit->misc->schedule(-1, kos_sheet_flush_cb, priv);
+	if (priv->flush_armed) {
+		priv->flush_armed = false;
+		kos_armed_del(priv);
+	}
+	kos_sheet_model_drop(priv);
+	if (priv->node != NULL)
+		dom_node_unref(priv->node);
+%}
+
+epilogue CSSStyleSheet()
+%{
+static void kos_sheet_model_drop(void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+	unsigned int i;
+
+	/* Edits that never reached the text (a finaliser) are not pending
+	 * any more either. */
+	kos_sheet_clear_dirty(priv);
+
+	for (i = 0; i < priv->mcount; i++)
+		free(KOS_MRULES(priv)[i]);
+	free(priv->mrules);
+	priv->mrules = NULL;
+	priv->mcount = 0;
+	priv->mcap = 0;
+	priv->model_live = false;
+}
+
+/* Build the burst model from the node's current text: one rule string per
+ * top-level rule. */
+static bool kos_sheet_model_build(void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+	dom_string *txt = NULL;
+	const char *data = "";
+	size_t len = 0;
+	unsigned int n, i;
+
+	if (priv->model_live)
+		return true;
+	if (priv->node == NULL)
+		return false;
+
+	if (dom_node_get_text_content(priv->node, &txt) == DOM_NO_ERR &&
+	    txt != NULL) {
+		data = dom_string_data(txt);
+		len = dom_string_byte_length(txt);
+	}
+
+	n = kos_css_scan_rules(data, len, (unsigned int)-1, NULL, NULL);
+
+	priv->mcap = (n < 64) ? 64 : n * 2;
+	priv->mrules = malloc(priv->mcap * sizeof(char *));
+	if (priv->mrules == NULL) {
+		priv->mcap = 0;
+		if (txt != NULL)
+			dom_string_unref(txt);
+		return false;
+	}
+
+	for (i = 0; i < n; i++) {
+		size_t rs = 0, re = 0;
+		char *r;
+
+		if (kos_css_scan_rules(data, len, i, &rs, &re) <= i)
+			break;
+		r = malloc(re - rs + 1);
+		if (r == NULL)
+			break;
+		memcpy(r, data + rs, re - rs);
+		r[re - rs] = '\0';
+		KOS_MRULES(priv)[priv->mcount++] = r;
+	}
+
+	if (txt != NULL)
+		dom_string_unref(txt);
+
+	priv->model_live = true;
+	return true;
+}
+
+static bool kos_sheet_model_room(void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+	char **nb;
+	unsigned int ncap;
+
+	if (priv->mcount < priv->mcap)
+		return true;
+	ncap = priv->mcap ? priv->mcap * 2 : 64;
+	nb = realloc(priv->mrules, ncap * sizeof(char *));
+	if (nb == NULL)
+		return false;
+	priv->mrules = nb;
+	priv->mcap = ncap;
+	return true;
+}
+
+/* Fold the model back into the node's text: ONE write, ONE
+ * DOMSubtreeModified for the whole burst. */
+static void kos_sheet_write_text(void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+	size_t total = 0;
+	unsigned int i;
+	char *buf, *p;
+
+	/* Nothing to fold: the text already reads as the model does. A
+	 * cssRules read that follows another read, or the end-of-burst flush
+	 * after a synchronous fold, used to rewrite the sheet anyway -- and
+	 * every rewrite is a DOMSubtreeModified plus a recompile. */
+	if (!priv->model_live || priv->node == NULL || !priv->dirty)
+		return;
+
+	for (i = 0; i < priv->mcount; i++)
+		total += strlen(KOS_MRULES(priv)[i]) + 1;
+
+	buf = malloc(total ? total : 1);
+	if (buf != NULL) {
+		p = buf;
+		for (i = 0; i < priv->mcount; i++) {
+			size_t l = strlen(KOS_MRULES(priv)[i]);
+
+			memcpy(p, KOS_MRULES(priv)[i], l);
+			p += l;
+			*p++ = '\n';
+		}
+		kos_style_set_text(priv->node, buf, total);
+		free(buf);
+		kos_sheet_clear_dirty(priv);
+	}
+}
+
+/* ---- armed-sheet registry ------------------------------------------
+ *
+ * Which sheet objects hold model edits the scheduled flush has not folded
+ * back into their <style> text yet. html_css_complete_local_sheets() reaches
+ * them through nsk_cssom_sync_hook when an attribute-driven restyle is about
+ * to select: emotion inserts a component's rules and stamps its class in
+ * the same React commit, and a restyle run against the text as it stood
+ * selected the element with NO rule at all. speedtest.net's stage progress
+ * bar (MUI LinearProgress) is `display:block; position:relative;
+ * overflow:hidden; height:2px` by such a rule; without it the root span was
+ * rebuilt inline, its absolutely positioned bar escaped to the gauge
+ * container, and a full-height teal band swept across the page until the
+ * sheet landed ~2 s later (2026-09-03).
+ *
+ * A plain array: a burst touches one or two sheets. */
+static void **kos_armed;
+static unsigned int kos_armed_n, kos_armed_cap;
+
+static void kos_armed_add(void *priv)
+{
+	if (kos_armed_n == kos_armed_cap) {
+		unsigned int ncap = kos_armed_cap ? kos_armed_cap * 2 : 8;
+		void **nb = realloc(kos_armed, ncap * sizeof(void *));
+
+		if (nb == NULL)
+			return;	/* unregistered: the flush still runs, the
+				 * sync just cannot reach this one */
+		kos_armed = nb;
+		kos_armed_cap = ncap;
+	}
+	kos_armed[kos_armed_n++] = priv;
+}
+
+static void kos_armed_del(void *priv)
+{
+	unsigned int i;
+
+	for (i = 0; i < kos_armed_n; i++) {
+		if (kos_armed[i] == priv) {
+			kos_armed[i] = kos_armed[--kos_armed_n];
+			return;
+		}
+	}
+}
+
+static void kos_sheet_mark_dirty(void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+
+	if (!priv->dirty) {
+		priv->dirty = true;
+		nsk_cssom_armed++;
+	}
+}
+
+static void kos_sheet_clear_dirty(void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+
+	if (priv->dirty) {
+		priv->dirty = false;
+		if (nsk_cssom_armed > 0)
+			nsk_cssom_armed--;
+	}
+}
+
+/* nsk_cssom_sync_hook: fold every dirty model into its text NOW. The bursts
+ * stay open -- exactly what a cssRules read between two inserts does -- so
+ * the scheduled flush still ends them. The writes fire DOMSubtreeModified,
+ * whose handlers do not touch this registry, so a forward walk is safe. */
+static void kos_cssom_sync_armed(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < kos_armed_n; i++) {
+		css_style_sheet_private_t *priv = kos_armed[i];
+
+		if (priv->dirty)
+			kos_sheet_sync_text(priv);
+	}
+}
+
+/* Make the node's text agree with the model without ending the burst.
+ *
+ * A CSS-in-JS runtime reads cssRules between every two inserts -- emotion's
+ * speedy path is literally `sheet.insertRule(rule, sheet.cssRules.length)` --
+ * and the rule objects that read hands out are byte ranges in the text, so
+ * the text has to be current. Dropping the model there as well meant the next
+ * insertRule() rescanned the whole sheet to rebuild what it had just thrown
+ * away; keeping it live costs nothing and saves a pass per rule. */
+static void kos_sheet_sync_text(void *vp)
+{
+	kos_sheet_write_text(vp);
+}
+
+/* End of burst: fold the model in and forget it, so that a later edit of the
+ * element's text by the page (styleEl.textContent = ...) is what the next
+ * CSSOM edit builds on. */
+static void kos_sheet_flush_pending(void *vp)
+{
+	kos_sheet_write_text(vp);
+	kos_sheet_model_drop(vp);
+}
+
+static void kos_sheet_flush_cb(void *p)
+{
+	css_style_sheet_private_t *priv = p;
+
+	priv->flush_armed = false;
+	kos_armed_del(priv);
+	kos_sheet_flush_pending(priv);
+}
+
+static void kos_sheet_arm_flush(void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+
+	kos_sheet_mark_dirty(priv);
+
+	if (!priv->flush_armed) {
+		priv->flush_armed = true;
+		kos_armed_add(priv);
+		if (nsk_cssom_sync_hook == NULL)
+			nsk_cssom_sync_hook = kos_cssom_sync_armed;
+		guit->misc->schedule(0, kos_sheet_flush_cb, priv);
+	}
+}
+
+/* The sheet with a live model for this node, or NULL. A live model is
+ * always armed (built by an edit that arms the flush, dropped by the flush
+ * or the finaliser), so the armed registry is the whole search space, and
+ * it holds one or two entries. */
+static css_style_sheet_private_t *kos_sheet_model_for(struct dom_node *node)
+{
+	unsigned int i;
+
+	for (i = 0; i < kos_armed_n; i++) {
+		css_style_sheet_private_t *priv = kos_armed[i];
+
+		if (priv->node == node && priv->model_live)
+			return priv;
+	}
+	return NULL;
+}
+
+/* ---- rule-range cache ------------------------------------------------
+ *
+ * See nsk_cssom_ranges() in nsk_cssrules.h for what it is for. Two slots:
+ * a reader walks one sheet at a time, and the second slot keeps a script
+ * that alternates between two sheets (a theme pair) from thrashing.
+ *
+ * A slot holds a ref on the joined text and on every text child's data
+ * string. The latter are the key: dom_string is immutable, and a child
+ * whose data pointer still matches still carries the same bytes -- while
+ * the ref is held the address cannot be recycled. So a hit is O(children)
+ * pointer compares, no join and no scan.
+ */
+#define KOS_RCACHE_N 2
+
+struct kos_rcache {
+	struct dom_node *node;
+	dom_string *txt;
+	dom_string **parts;
+	unsigned int nparts;
+	size_t *ranges;
+	unsigned int n;
+	unsigned int stamp;
+};
+
+static struct kos_rcache kos_rcache[KOS_RCACHE_N];
+static unsigned int kos_rcache_clock;
+
+struct kos_rcache_parts {
+	dom_string **v;
+	unsigned int n, cap;
+	bool oom;
+};
+
+static void kos_rcache_parts_free(struct kos_rcache_parts *pp)
+{
+	unsigned int i;
+
+	for (i = 0; i < pp->n; i++)
+		dom_string_unref(pp->v[i]);
+	free(pp->v);
+	pp->v = NULL;
+	pp->n = pp->cap = 0;
+}
+
+/* Every text descendant of \a node in document order -- the order
+ * dom_node_get_text_content() joins them in (see kos_css_count_node()). */
+static void kos_rcache_parts_walk(struct kos_rcache_parts *pp,
+				  struct dom_node *node)
+{
+	dom_node *child = NULL, *next = NULL;
+
+	if (dom_node_get_first_child(node, &child) != DOM_NO_ERR)
+		return;
+
+	while (child != NULL) {
+		dom_node_type type;
+
+		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR) {
+			if (type == DOM_TEXT_NODE ||
+			    type == DOM_CDATA_SECTION_NODE) {
+				dom_string *data = NULL;
+
+				if (dom_characterdata_get_data(child, &data) ==
+						DOM_NO_ERR && data != NULL) {
+					if (pp->n == pp->cap) {
+						unsigned int nc = pp->cap ?
+							pp->cap * 2 : 8;
+						dom_string **nv = realloc(pp->v,
+							nc * sizeof(*nv));
+
+						if (nv == NULL) {
+							pp->oom = true;
+							dom_string_unref(data);
+							data = NULL;
+						} else {
+							pp->v = nv;
+							pp->cap = nc;
+						}
+					}
+					if (data != NULL)
+						pp->v[pp->n++] = data;
+				}
+			} else if (type == DOM_ELEMENT_NODE) {
+				kos_rcache_parts_walk(pp, child);
+			}
+		}
+
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(child);
+		child = next;
+		next = NULL;
+	}
+}
+
+static void kos_rcache_drop(struct kos_rcache *e)
+{
+	unsigned int i;
+
+	for (i = 0; i < e->nparts; i++)
+		dom_string_unref(e->parts[i]);
+	free(e->parts);
+	if (e->txt != NULL)
+		dom_string_unref(e->txt);
+	free(e->ranges);
+	memset(e, 0, sizeof(*e));
+}
+
+/* Documented in nsk_cssrules.h. */
+bool nsk_cssom_ranges(struct dom_node *node, dom_string **txt,
+		const size_t **ranges, unsigned int *n)
+{
+	struct kos_rcache_parts pp;
+	struct kos_rcache *e, *victim = NULL;
+	struct kos_css_ranges rec;
+	dom_string *s = NULL;
+	unsigned int i;
+
+	*txt = NULL;
+	*ranges = NULL;
+	*n = 0;
+
+	memset(&pp, 0, sizeof(pp));
+	kos_rcache_parts_walk(&pp, node);
+	if (pp.oom) {
+		kos_rcache_parts_free(&pp);
+		return false;
+	}
+
+	for (i = 0; i < KOS_RCACHE_N; i++) {
+		e = &kos_rcache[i];
+		if (e->node != node) {
+			if (e->node == NULL) {
+				if (victim == NULL || victim->node != NULL)
+					victim = e;
+			} else if (victim == NULL ||
+				   (victim->node != NULL &&
+				    e->stamp < victim->stamp)) {
+				victim = e;
+			}
+			continue;
+		}
+		if (e->nparts == pp.n &&
+		    (pp.n == 0 ||
+		     memcmp(e->parts, pp.v, pp.n * sizeof(*pp.v)) == 0)) {
+			kos_rcache_parts_free(&pp);
+			e->stamp = ++kos_rcache_clock;
+			*txt = dom_string_ref(e->txt);
+			*ranges = e->ranges;
+			*n = e->n;
+			return true;
+		}
+		/* Same sheet, new text: this slot is the one to refill. */
+		victim = e;
+		break;
+	}
+
+	if (dom_node_get_text_content(node, &s) != DOM_NO_ERR || s == NULL) {
+		kos_rcache_parts_free(&pp);
+		return false;
+	}
+
+	memset(&rec, 0, sizeof(rec));
+	(void) kos_css_scan_rules_rec(dom_string_data(s),
+				      dom_string_byte_length(s),
+				      (unsigned int) -1, NULL, NULL, &rec);
+	if (rec.oom) {
+		free(rec.v);
+		dom_string_unref(s);
+		kos_rcache_parts_free(&pp);
+		return false;
+	}
+
+	kos_rcache_drop(victim);
+	victim->node = node;
+	victim->txt = s;
+	victim->parts = pp.v;
+	victim->nparts = pp.n;
+	victim->ranges = rec.v;
+	victim->n = rec.n;
+	victim->stamp = ++kos_rcache_clock;
+
+	*txt = dom_string_ref(s);
+	*ranges = rec.v;
+	*n = rec.n;
+	return true;
+}
+
+/* Documented in nsk_cssrules.h. */
+const char *nsk_cssom_model_rule(struct dom_node *node, unsigned int idx,
+		size_t *len, unsigned int *count)
+{
+	css_style_sheet_private_t *priv = kos_sheet_model_for(node);
+
+	if (priv == NULL) {
+		*count = (unsigned int) -1;
+		return NULL;
+	}
+	*count = priv->mcount;
+	if (idx >= priv->mcount)
+		return NULL;
+	*len = strlen(KOS_MRULES(priv)[idx]);
+	return KOS_MRULES(priv)[idx];
+}
+
+/* Documented in nsk_cssrules.h. */
+bool nsk_cssom_model_open(JSContext *ctx, struct dom_node *node)
+{
+	css_style_sheet_private_t *priv;
+	JSValue sheet;
+	bool ok;
+
+	if (node == NULL)
+		return false;
+	if (kos_sheet_model_for(node) != NULL)
+		return true;
+
+	/* memoised on the element, so priv outlives this reference */
+	sheet = nsq_stylesheet(ctx, node);
+	priv = nsq_unwrap(sheet, NSQ_CLASS_CSS_STYLE_SHEET);
+	JS_FreeValue(ctx, sheet);
+	if (priv == NULL) {
+		if (JS_IsException(sheet))
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		return false;
+	}
+
+	ok = kos_sheet_model_build(priv);
+	if (ok) {
+		kos_sheet_arm_flush(priv);
+	}
+	return ok;
+}
+
+/* Indices moved: the list's cached rule objects no longer sit at theirs. */
+static void kos_sheet_rules_moved(JSContext *ctx, void *vp)
+{
+	css_style_sheet_private_t *priv = vp;
+	css_rule_list_private_t *lp =
+		nsq_unwrap(priv->rule_list, NSQ_CLASS_CSS_RULE_LIST);
+
+	if (lp != NULL) {
+		JS_FreeValue(ctx, lp->cache);
+		lp->cache = JS_UNDEFINED;
+	}
+}
+
+/* Documented in nsk_cssrules.h. */
+bool nsk_cssom_model_rule_set(struct dom_node *node, unsigned int idx,
+		const char *s, size_t len)
+{
+	css_style_sheet_private_t *priv = kos_sheet_model_for(node);
+	char *r;
+
+	if (priv == NULL)
+		return false;
+	if (idx >= priv->mcount)
+		return true;	/* no such rule: nothing to write, either way */
+
+	r = malloc(len + 1);
+	if (r == NULL)
+		return true;
+	memcpy(r, s, len);
+	r[len] = '\0';
+	free(KOS_MRULES(priv)[idx]);
+	KOS_MRULES(priv)[idx] = r;
+
+	kos_sheet_arm_flush(priv);
+	return true;
+}
+%}
+
+/* insertRule(rule, index)
+ *
+ * The index is honoured. It used to be ignored -- every rule was appended,
+ * on the theory that callers pass cssRules.length -- but styled-components 6
+ * does not: its grouped tag inserts each rule at the group's cumulative
+ * position and keeps its own per-group rule counts. With appends the tag's
+ * model and our text disagree about where every rule lives, and the first
+ * deleteRule() aimed with those stale indices removes some unrelated rule.
+ * On bbc.com that machinery runs on scroll (React mounts cards, SC clears
+ * and re-inserts their groups), and each pass quietly shot other components'
+ * rules -- the header's flex thirds among them, which is how the masthead
+ * collapsed into a left-packed pile.
+ *
+ * Every edit works on the burst model and the node's text is rewritten once
+ * per burst by the scheduled flush -- never here, mid-script: a synchronous
+ * rewrite kicks the style machinery while the box tree still holds styles
+ * selected from the sheet's previous text, and that is a use-after-free
+ * waiting for its moment (STYLEHAZARD trapped exactly that when this path
+ * briefly rewrote the text in place). */
+method CSSStyleSheet::insertRule()
+%{
+	const char *rule;
+	size_t rlen = 0;
+	uint32_t want = 0;
+	unsigned int i;
+	char *r;
+
+	/* Per CSSOM an omitted index means 0. */
+	if (!JS_IsUndefined(argv[1]) && JS_ToUint32(ctx, &want, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (priv->node == NULL ||
+	    !kos_sheet_model_build(priv) || !kos_sheet_model_room(priv)) {
+		return JS_NewUint32(ctx, 0);
+	}
+	rule = JS_ToCStringLen(ctx, &rlen, argv[0]);
+	if (rule == NULL) {
+		return JS_EXCEPTION;
+	}
+
+	if (want > priv->mcount)
+		want = priv->mcount; /* the spec throws; landing it at the
+				      * end keeps the returned index honest */
+
+	r = malloc(rlen + 1);
+	if (r == NULL) {
+		JS_FreeCString(ctx, rule);
+		return JS_NewUint32(ctx, 0);
+	}
+	memcpy(r, rule, rlen);
+	r[rlen] = '\0';
+	JS_FreeCString(ctx, rule);
+
+	/* An insert anywhere but the end moves every later rule up one:
+	 * the handles a script kept for them follow (see CSSRule.bnd), and
+	 * the cached CSSRuleList's index properties are refilled on the
+	 * next read, as after a delete. */
+	if (want < priv->mcount) {
+		nsk_cssrule_shift(priv->node, want, +1);
+		kos_sheet_rules_moved(ctx, priv);
+	}
+
+	for (i = priv->mcount; i > want; i--)
+		KOS_MRULES(priv)[i] = KOS_MRULES(priv)[i - 1];
+	KOS_MRULES(priv)[want] = r;
+	priv->mcount++;
+
+	kos_sheet_arm_flush(priv);
+
+	return JS_NewUint32(ctx, want);
+%}
+
+method CSSStyleSheet::deleteRule()
+%{
+	uint32_t want;
+	unsigned int i;
+
+	if (JS_ToUint32(ctx, &want, argv[0]) < 0)
+		return JS_EXCEPTION;
+
+	if (priv->node == NULL || !kos_sheet_model_build(priv))
+		return JS_UNDEFINED;
+
+	if (want >= priv->mcount)
+		return JS_UNDEFINED;
+
+	free(KOS_MRULES(priv)[want]);
+	for (i = want; i + 1 < priv->mcount; i++)
+		KOS_MRULES(priv)[i] = KOS_MRULES(priv)[i + 1];
+	priv->mcount--;
+
+	/* The handles for the later rules follow them down; the deleted
+	 * rule's own handle is retired. */
+	nsk_cssrule_shift(priv->node, want, -1);
+
+	/* The cached CSSRuleList's indices have shifted. */
+	kos_sheet_rules_moved(ctx, priv);
+
+	kos_sheet_arm_flush(priv);
+
+	return JS_UNDEFINED;
+%}
+
+/* cssRules
+ *
+ * A real CSSRuleList, bound to the <style> element rather than to a count
+ * taken now: "All CSS objects in the DOM are live" (DOM 2 Style 2.1), and a
+ * script that grabs the list once and consults it after inserting a rule --
+ * which is what Acid3's test 72 checks, and what any CSS-in-JS runtime doing
+ * `if (list.length > n)` relies on -- must see the new count through the old
+ * handle. It used to be a plain object carrying a frozen `length`.
+ *
+ * `length` and `item()` are live -- both re-scan the text. The indices are
+ * not: they are own properties set here, so a rule inserted after this getter
+ * ran is reachable through item() but not through [n]. Duktape has no
+ * property handler to do better, and the alternative -- no indices at all --
+ * fails the ordinary `for (i = 0; i < rules.length; i++) rules[i]` loop that
+ * every stylesheet walker is written as. Each CSSRule *object* is itself
+ * live: it holds an index into the text, not a copy of the rule. */
+getter CSSStyleSheet::cssRules()
+%{
+	if (!JS_IsObject(priv->rule_list)) {
+		JSValue l = nsq_css_rule_list___new(ctx, priv->node);
+
+		if (JS_IsException(l)) {
+			return l;
+		}
+		priv->rule_list = l;
+	}
+	return JS_DupValue(ctx, priv->rule_list);
+%}
+
+/* ---- the StyleSheet base attributes -------------------------------------
+ *
+ * disabled is the one that does work: it reflects the owning element's
+ * `disabled` attribute, which html_css_generate_selection_ctx() now skips
+ * sheets for.  That is a theme switcher -- two <link>s, one disabled, script
+ * flipping which -- and with the setter dropped on the floor both themes
+ * were always live and the later one always won.
+ *
+ * Changing it has to retire the cached styles and ask for a restyle, the
+ * same as any other change that alters selection without touching the tree.
+ */
+getter CSSStyleSheet::disabled()
+%{
+	bool off = false;
+
+	if (priv->node != NULL) {
+		dom_element_has_attribute((dom_element *)priv->node,
+					  corestring_dom_disabled, &off);
+	}
+	return JS_NewBool(ctx, off);
+%}
+
+setter CSSStyleSheet::disabled()
+%{
+	bool want = (JS_ToBool(ctx, val) == 1);
+	dom_document *doc = NULL;
+	html_content *htmlc = NULL;
+
+	if (priv->node == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	if (want) {
+		dom_string *empty = NULL;
+
+		if (dom_string_create((const uint8_t *)"", 0, &empty) ==
+				DOM_NO_ERR) {
+			dom_element_set_attribute((dom_element *)priv->node,
+					corestring_dom_disabled, empty);
+			dom_string_unref(empty);
+		}
+	} else {
+		dom_element_remove_attribute((dom_element *)priv->node,
+					     corestring_dom_disabled);
+	}
+
+	if (dom_node_get_owner_document(priv->node, &doc) == DOM_NO_ERR &&
+	    doc != NULL) {
+		if (dom_node_get_user_data((dom_node *)doc,
+				corestring_dom___ns_key_html_content_data,
+				&htmlc) == DOM_NO_ERR && htmlc != NULL) {
+			/* The sheet SET changed even though its size did not,
+			 * and both selection contexts are keyed on that: the
+			 * real one has to be rebuilt, and the provisional one
+			 * a computed-style read builds during parsing has to
+			 * be thrown away. Without this the flag round-tripped
+			 * and nothing else happened -- `sheet.disabled = true`
+			 * read back true while the rules kept applying. */
+			html_css_note_sheets_changed(htmlc);
+			html_style_cache_flush(htmlc);
+			html_kos_schedule_style_reconvert(htmlc);
+		}
+		dom_node_unref((dom_node *)doc);
+	}
+	return JS_UNDEFINED;
+%}
+
+/* title and media reflect the owning element's attributes; a sheet with
+ * neither reports "" for media (all media) and null for title, which is
+ * what the CSSOM says and what a caller filtering sheets by media expects
+ * to compare against. */
+getter CSSStyleSheet::title()
+%{
+	dom_string *val = NULL;
+
+	if (priv->node == NULL ||
+	    dom_element_get_attribute((dom_element *)priv->node,
+				      corestring_dom_title,
+				      &val) != DOM_NO_ERR) {
+		val = NULL;
+	}
+	return nsq_dom_string_take(ctx, val, true);
+%}
+
+/* The CSSOM says media is a MediaList.  A string is what every caller
+ * actually reads (`sheet.media.mediaText` is the long way round to the same
+ * characters), so this is a String object carrying mediaText as well --
+ * both spellings answer, and neither throws. */
+getter CSSStyleSheet::media()
+%{
+	dom_string *val = NULL;
+	JSValue o, text;
+
+	if (priv->node == NULL ||
+	    dom_element_get_attribute((dom_element *)priv->node,
+				      corestring_dom_media,
+				      &val) != DOM_NO_ERR) {
+		val = NULL;
+	}
+	o = JS_NewObject(ctx);
+	if (JS_IsException(o)) {
+		if (val != NULL)
+			dom_string_unref(val);
+		return o;
+	}
+	text = nsq_dom_string(ctx, val);
+	JS_SetPropertyStr(ctx, o, "mediaText", JS_DupValue(ctx, text));
+	if (val != NULL && dom_string_byte_length(val) > 0) {
+		JS_SetPropertyStr(ctx, o, "length", JS_NewInt32(ctx, 1));
+		JS_SetPropertyUint32(ctx, o, 0, JS_DupValue(ctx, text));
+	} else {
+		JS_SetPropertyStr(ctx, o, "length", JS_NewInt32(ctx, 0));
+	}
+	JS_FreeValue(ctx, text);
+	if (val != NULL)
+		dom_string_unref(val);
+	return o;
+%}
+
+/* Not an imported sheet and not inside another one: both are null. */
+getter CSSStyleSheet::parentStyleSheet()
+%{
+	return JS_NULL;
+%}
+
+getter CSSStyleSheet::ownerRule()
+%{
+	return JS_NULL;
+%}
+
+getter CSSStyleSheet::type()
+%{
+	return JS_NewString(ctx, "text/css");
+%}
+
+getter CSSStyleSheet::href()
+%{
+	return JS_NULL;
+%}
+
+getter CSSStyleSheet::ownerNode()
+%{
+	if (priv->node == NULL) {
+		return JS_NULL;
+	}
+	return nsq_node(ctx, priv->node);
+%}

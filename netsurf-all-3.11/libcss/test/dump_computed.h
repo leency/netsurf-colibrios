@@ -1517,6 +1517,51 @@ static void dump_computed_style(const css_computed_style *style, char *buf,
 	case CSS_CURSOR_PROGRESS:
 		wrote = snprintf(ptr, *len, " progress\n");
 		break;
+	case CSS_CURSOR_NONE:
+		wrote = snprintf(ptr, *len, " none\n");
+		break;
+	case CSS_CURSOR_CONTEXT_MENU:
+		wrote = snprintf(ptr, *len, " context-menu\n");
+		break;
+	case CSS_CURSOR_CELL:
+		wrote = snprintf(ptr, *len, " cell\n");
+		break;
+	case CSS_CURSOR_VERTICAL_TEXT:
+		wrote = snprintf(ptr, *len, " vertical-text\n");
+		break;
+	case CSS_CURSOR_ALIAS:
+		wrote = snprintf(ptr, *len, " alias\n");
+		break;
+	case CSS_CURSOR_COPY:
+		wrote = snprintf(ptr, *len, " copy\n");
+		break;
+	case CSS_CURSOR_NO_DROP:
+		wrote = snprintf(ptr, *len, " no-drop\n");
+		break;
+	case CSS_CURSOR_NOT_ALLOWED:
+		wrote = snprintf(ptr, *len, " not-allowed\n");
+		break;
+	case CSS_CURSOR_EW_RESIZE:
+		wrote = snprintf(ptr, *len, " ew-resize\n");
+		break;
+	case CSS_CURSOR_NS_RESIZE:
+		wrote = snprintf(ptr, *len, " ns-resize\n");
+		break;
+	case CSS_CURSOR_NESW_RESIZE:
+		wrote = snprintf(ptr, *len, " nesw-resize\n");
+		break;
+	case CSS_CURSOR_NWSE_RESIZE:
+		wrote = snprintf(ptr, *len, " nwse-resize\n");
+		break;
+	case CSS_CURSOR_COL_RESIZE:
+		wrote = snprintf(ptr, *len, " col-resize\n");
+		break;
+	case CSS_CURSOR_ROW_RESIZE:
+		wrote = snprintf(ptr, *len, " row-resize\n");
+		break;
+	case CSS_CURSOR_ALL_SCROLL:
+		wrote = snprintf(ptr, *len, " all-scroll\n");
+		break;
 	default:
 		wrote = 0;
 		break;

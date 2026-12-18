@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>dynamic import() from a classic script</title>
+<style>
+ body { font: 16px/1.4 sans-serif; margin: 2em; }
+ pre { padding: .6em; border: 1px solid #999; }
+ .ok { background: #dfd; }
+ .fail { background: #fdd; }
+</style>
+<h1>dynamic import() from a classic script</h1>
+
+<p>The same three things <a href="dynimport.html">dynimport.html</a> tests --
+computed specifier, a static import inside the chunk, the same chunk imported
+twice -- but from a plain <code>&lt;script&gt;</code>, and this page contains
+<strong>no module script at all</strong>.</p>
+
+<p>That is the whole point. The module loader used to be installed only by
+<code>js_exec_module()</code>, so a document that never ran a
+<code>&lt;script type=module&gt;</code> had none: every <code>import()</code>
+was rejected with <em>"could not load module"</em> before any fetch was
+attempted. ebay.com's <code>@ebay/rum-web</code> bootstrap is exactly this
+shape.</p>
+
+<pre id="out">running...</pre>
+
+<script>
+ var out = document.getElementById('out');
+
+ /* Built at runtime, as a router mapping a route to a hashed chunk does. */
+ var chunk = './dyn' + (0 + 1) + '.js';
+
+ Promise.all([import(chunk), import(chunk)]).then(function (mods) {
+   var a = mods[0], b = mods[1];
+   var lines = [];
+   var ok;
+
+   lines.push('hello(): ' + a.hello());
+   lines.push('static import inside it: ' + a.viaStatic);
+   lines.push('same module twice: ' + (a === b ? 'one instance' : 'TWO INSTANCES'));
+   lines.push('import.meta.url: ' + a.selfUrl);
+
+   ok = a.hello() === 'hello' &&
+        a.viaStatic === 'static-import-inside-dynamic' &&
+        a === b;
+
+   out.className = ok ? 'ok' : 'fail';
+   out.textContent = (ok ? 'PASS\n\n' : 'FAIL\n\n') + lines.join('\n');
+ }).catch(function (e) {
+   out.className = 'fail';
+   out.textContent = 'FAIL: ' + e;
+ });
+</script>

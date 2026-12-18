@@ -1,0 +1,115 @@
+/* Binding for the Web Storage API.
+ *
+ * nsgenbind generates the whole interface from the IDL but leaves every member
+ * a stub, so window.localStorage was undefined and scripts that use it threw
+ * instead of degrading. The store itself lives in javascript/webstorage.c;
+ * this only marshals.
+ *
+ * Note the IDL declares getItem/setItem/removeItem as the interface's
+ * getter/setter/deleter, which is what would give localStorage.foo its
+ * property-style access. nsgenbind does not emit exotic behaviour for those,
+ * so only the method forms work here -- localStorage.getItem("foo"), not
+ * localStorage.foo. Scripts overwhelmingly use the methods.
+ */
+
+/* The class has to come first: nsgenbind drops a prologue for a class it has
+ * not seen yet, without complaining. This one was the other way round, so
+ * webstorage.h never reached the generated file and every call into the store
+ * went through an implicit declaration -- which happened to work only because
+ * a pointer and an int are both 32 bits here. */
+class Storage {
+      private struct webstorage *store;
+};
+
+prologue Storage()
+%{
+#include "javascript/webstorage.h"
+%}
+
+init Storage(struct webstorage *store)
+%{
+	priv->store = store;
+%}
+
+getter Storage::length()
+%{
+	return JS_NewUint32(ctx, (uint32_t)webstorage_length(priv->store));
+%}
+
+method Storage::key()
+%{
+	uint32_t idx;
+	size_t len = 0;
+	const char *key;
+
+	if (JS_ToUint32(ctx, &idx, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	key = webstorage_key(priv->store, (size_t)idx, &len);
+	if (key == NULL) {
+		return JS_NULL;
+	}
+	return JS_NewStringLen(ctx, key, len);
+%}
+
+method Storage::getItem()
+%{
+	size_t klen, vlen = 0;
+	const char *key, *value;
+	JSValue ret = JS_NULL;
+
+	key = JS_ToCStringLen(ctx, &klen, argv[0]);
+	if (key == NULL) {
+		return JS_EXCEPTION;
+	}
+	value = webstorage_get_item(priv->store, key, klen, &vlen);
+	if (value != NULL) {
+		ret = JS_NewStringLen(ctx, value, vlen);
+	}
+	JS_FreeCString(ctx, key);
+	return ret;
+%}
+
+method Storage::setItem()
+%{
+	size_t klen, vlen;
+	const char *key, *value;
+	nserror err;
+
+	key = JS_ToCStringLen(ctx, &klen, argv[0]);
+	if (key == NULL) {
+		return JS_EXCEPTION;
+	}
+	value = JS_ToCStringLen(ctx, &vlen, argv[1]);
+	if (value == NULL) {
+		JS_FreeCString(ctx, key);
+		return JS_EXCEPTION;
+	}
+	err = webstorage_set_item(priv->store, key, klen, value, vlen);
+	JS_FreeCString(ctx, value);
+	JS_FreeCString(ctx, key);
+	if (err == NSERROR_NOSPACE) {
+		return nsq_throw_dom_named(ctx, "QuotaExceededError",
+					   "storage full");
+	}
+	return JS_UNDEFINED;
+%}
+
+method Storage::removeItem()
+%{
+	size_t klen;
+	const char *key = JS_ToCStringLen(ctx, &klen, argv[0]);
+
+	if (key == NULL) {
+		return JS_EXCEPTION;
+	}
+	webstorage_remove_item(priv->store, key, klen);
+	JS_FreeCString(ctx, key);
+	return JS_UNDEFINED;
+%}
+
+method Storage::clear()
+%{
+	webstorage_clear(priv->store);
+	return JS_UNDEFINED;
+%}

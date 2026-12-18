@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>nowrap line breaking</title>
+<style>
+  body { font: 13px sans-serif; margin: 8px; }
+  .case { margin-bottom: 6px; }
+  /* 120px-wide nowrap containers force overflow */
+  .box { width: 120px; background: #eef; }
+  .nw { white-space: nowrap; }
+  .clip { overflow: hidden; height: 18px; }
+  .normal { white-space: normal; }
+  .fl { float: left; width: 30px; height: 10px; background: #fca; }
+  .abs { position: absolute; left: 400px; width: 40px; }
+  #result { font-weight: bold; }
+  /* a 2x16 inline-block sitting on the baseline: its bottom edge marks it */
+  .ref { display: inline-block; width: 2px; height: 16px; background: red;
+         vertical-align: baseline; }
+  #t5 { font: 16px/1 sans-serif; }
+  #nums { font: 11px monospace; color: #555; white-space: pre; }
+</style>
+</head>
+<body>
+
+<!-- 1: inline siblings in a nowrap block must stay on one line -->
+<div class="case box nw" id="t1"
+  ><a href="#">aaa</a> - <a href="#">bbb</a> - <a href="#">ccc</a> -
+   <a href="#">ddd</a> - <a href="#">eee</a> - <a href="#">fff</a></div>
+
+<!-- 2: reddit shape: nowrap + overflow:hidden strip stays 18px tall -->
+<div class="case box nw clip" id="t2">
+  <ul style="display:inline;margin:0;padding:0"><li style="display:inline"><a href="#">one</a></li><li style="display:inline"><a href="#">two</a></li></ul>
+  <ul style="display:inline;margin:0;padding:0"><li style="display:inline"><a href="#">three</a></li><li style="display:inline"><a href="#">four</a></li></ul>
+</div>
+
+<!-- 3: white-space:normal child inside nowrap block may still wrap -->
+<div class="case box nw" id="t3"><span class="normal">wrap wrap wrap wrap wrap wrap wrap</span></div>
+
+<!-- 4: crash regression: float + gadget + abs inline-block in a nowrap line -->
+<div class="case box nw" id="t4"><span class="fl"></span>text before
+  <input type="submit" value="go" id="t4btn">
+  <span class="abs" style="display:inline-block">abs</span>
+  <a href="#">tail link</a></div>
+
+<!-- 5: widget baseline alignment (CSS 2.1 10.8.1): a widget with an inner
+     line box aligns on it, so its bottom edge hangs BELOW the baseline; a
+     textarea has no such alignment and sits ON it. -->
+<div class="case" id="t5">Xy<span class="ref" id="ref"></span><input
+  type="submit" value="go" id="w1">Xy<textarea id="w2" rows="2">ta</textarea>Xy</div>
+
+<div id="result">running...</div>
+<div id="nums"></div>
+
+<script>
+/* Measure BLOCK containers only: offsetWidth/offsetTop of a non-replaced
+ * inline is not reliable across engines (NetSurf reports 0 width for the
+ * inline's own box, and its offsetTop is document-absolute because
+ * offsetParent is a stub). A block's border box is well defined everywhere. */
+function h(id) { return document.getElementById(id).offsetHeight; }
+
+var msgs = [];
+function ck(name, cond) { if (!cond) msgs.push(name); }
+
+/* Measure on load, not at parse time: an inline script runs before the first
+ * layout, so every offset* reads back 0 there (Chrome forces a synchronous
+ * layout for the query, NetSurf defers it -- and a 0 silently satisfies any
+ * "is this small enough to be one line" check). */
+function run() {
+var h1 = h('t1'), h2 = h('t2'), h3 = h('t3'), h4 = h('t4');
+var btnw = document.getElementById('t4btn').offsetWidth;
+
+/* a zero means "not laid out", never "passes" */
+ck('t1 laid out', h1 > 0 && h2 > 0 && h3 > 0 && h4 > 0);
+
+/* one text line at 13px is ~15-20px tall; two lines are >= 30 */
+ck('t1 one line (' + h1 + ')', h1 > 0 && h1 < 28);
+ck('t2 clipped to 18 (' + h2 + ')', h2 === 18);
+ck('t3 normal child wraps (' + h3 + ')', h3 >= 28);
+ck('t4 one line (' + h4 + ')', h4 > 0 && h4 < 40);
+ck('t4 button rendered (' + btnw + ')', btnw > 0);
+
+/* bottom edge of a widget relative to the baseline marker's bottom edge */
+function drop(id) {
+	var r = document.getElementById(id).getBoundingClientRect();
+	var b = document.getElementById('ref').getBoundingClientRect();
+	return Math.round(r.bottom - b.bottom);
+}
+var d1 = drop('w1'), d2 = drop('w2');
+
+/* Chrome: submit hangs 7px below the baseline, textarea sits on it (0). */
+ck('t5 button on inner baseline (' + d1 + ')', d1 > 2);
+ck('t5 textarea on bottom edge (' + d2 + ')', d2 > -3 && d2 < 3);
+
+document.getElementById('result').textContent =
+    msgs.length ? 'FAIL: ' + msgs.join('; ') : 'PASS';
+document.getElementById('nums').textContent =
+    't1=' + h1 + ' t2=' + h2 + ' t3=' + h3 + ' t4=' + h4 + ' btn=' + btnw +
+    ' btndrop=' + d1 + ' tadrop=' + d2;
+}
+
+if (window.addEventListener) {
+	window.addEventListener('load', run, false);
+} else {
+	window.onload = run;
+}
+</script>
+</body>
+</html>

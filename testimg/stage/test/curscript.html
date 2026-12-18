@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>document.currentScript</title>
+<style>body{font:13px monospace;margin:10px}.bad{color:#a00;font-weight:bold}
+.ok{color:#060}</style></head>
+<body>
+<div id="out"></div>
+
+<script id="inline1">
+/* Bundler runtimes (Turbopack/webpack/Vite) read document.currentScript to
+ * work out the URL they were served from.  It has to be the executing
+ * <script> element during a classic script and null everywhere else. */
+window.curscriptResults = [];
+function p(label, val, expect) {
+  var d = document.createElement('div');
+  var got = String(val);
+  d.className = (got === expect) ? 'ok' : 'bad';
+  d.appendChild(document.createTextNode(
+    label + ' = ' + got + '  (want ' + expect + ')'));
+  document.getElementById('out').appendChild(d);
+}
+
+var self1 = document.currentScript;
+p('inline: is the running element', self1 === document.getElementById('inline1'), 'true');
+p('inline: tagName', self1 ? self1.tagName : null, 'SCRIPT');
+
+/* Nesting: an inline script that inserts another one must get its own
+ * element back once the inserted one has finished. */
+var nested = document.createElement('script');
+nested.id = 'inline2';
+nested.text = 'window.curscriptNested = document.currentScript;';
+document.body.appendChild(nested);
+p('nested: inner saw its own element',
+  window.curscriptNested === document.getElementById('inline2'), 'true');
+p('outer restored after nesting', document.currentScript === self1, 'true');
+</script>
+
+<script id="ext1" src="curscript.js"></script>
+<script type="module" src="curscript.mjs"></script>
+
+<script>
+/* Off the script-execution path entirely: null, not undefined and not a
+ * stale element. */
+setTimeout(function () {
+  p('timeout callback: null', document.currentScript === null, 'true');
+}, 0);
+
+document.addEventListener('DOMContentLoaded', function () {
+  p('event handler: null', document.currentScript === null, 'true');
+});
+
+window.addEventListener('load', function () {
+  var e = window.curscriptExternal;
+  p('external: ran at all', !!e, 'true');
+  p('external: is its own element',
+    e && e.node === document.getElementById('ext1'), 'true');
+  p('external: src attribute', e ? e.src : null, 'curscript.js');
+
+  var m = window.curscriptModule;
+  p('module: ran at all', !!m, 'true');
+  p('module: currentScript is null', m ? m.isNull : null, 'true');
+});
+</script>
+</body>
+</html>

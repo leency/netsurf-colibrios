@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<title>TreeWalker/NodeIterator globals + Web Locks</title>
+<body style="font:13px monospace">
+<pre id="out">running...</pre>
+<script>
+/* The two gaps vimeo.com's player bundle fell into, on the engine rather
+ * than under node (tools/polyfilltest.mjs covers the semantics in detail;
+ * this fixture is about the code actually running here):
+ *
+ *   ReferenceError: TreeWalker is not defined
+ *   TypeError: cannot read property 'request' of undefined   <- navigator.locks
+ *
+ * Both names are in dukky_unimplemented_interfaces, so the binding does not
+ * even publish a throwing stub for them -- polyfill.js is the only thing
+ * that can put them on the window.
+ */
+var out = [], fails = 0;
+
+function log(t) {
+  out.push(t);
+  document.getElementById('out').textContent = out.join('\n');
+}
+
+function ok(name, cond, got) {
+  if (!cond) { fails++; }
+  log((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '   got: ' + got));
+}
+
+function done() {
+  log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
+  document.title = fails ? (fails + ' FAILED') : 'all passed';
+}
+
+/* ---- traversal ---------------------------------------------------- */
+ok('TreeWalker is defined', typeof TreeWalker === 'function',
+   typeof TreeWalker);
+ok('NodeIterator is defined', typeof NodeIterator === 'function',
+   typeof NodeIterator);
+ok('NodeFilter is defined', typeof NodeFilter === 'object',
+   typeof NodeFilter);
+ok('TreeWalker.SHOW_ELEMENT', TreeWalker.SHOW_ELEMENT === 1,
+   String(TreeWalker.SHOW_ELEMENT));
+
+var threw = null;
+try { new TreeWalker(); } catch (e) { threw = e; }
+ok('new TreeWalker() is an illegal constructor',
+   !!threw && threw.name === 'TypeError', String(threw));
+
+var box = document.createElement('div');
+box.innerHTML = '<span>one</span><p><em>two</em></p>tail';
+
+var w = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT, null);
+ok('createTreeWalker() returns a TreeWalker', w instanceof TreeWalker,
+   String(w));
+
+var walked = [], n;
+while ((n = w.nextNode())) { walked.push(n.nodeName); }
+ok('the walker sees elements in document order',
+   walked.join(',') === 'SPAN,P,EM', walked.join(','));
+
+var it = document.createNodeIterator(box, NodeFilter.SHOW_ELEMENT, null);
+ok('createNodeIterator() returns a NodeIterator', it instanceof NodeIterator,
+   String(it));
+
+var seen = [];
+while ((n = it.nextNode())) { seen.push(n.nodeName); }
+ok('the iterator yields its root first', seen.join(',') === 'DIV,SPAN,P,EM',
+   seen.join(','));
+
+/* ---- Web Locks ------------------------------------------------------ */
+ok('navigator.locks exists',
+   !!navigator.locks && typeof navigator.locks.request === 'function',
+   typeof navigator.locks);
+ok('LockManager is defined', typeof LockManager === 'function',
+   typeof LockManager);
+
+var order = [], releaseFirst = null;
+
+var first = navigator.locks.request('res', function (lock) {
+  order.push(lock.name + ':' + lock.mode);
+  return new Promise(function (r) { releaseFirst = r; });
+});
+var second = navigator.locks.request('res', function () {
+  order.push('second');
+});
+
+/* Everything below runs after the first callback is holding the lock. */
+Promise.resolve().then(function () {
+  ok('the callback holds a Lock naming what it got',
+     order.join(',') === 'res:exclusive', order.join(','));
+  return navigator.locks.query();
+}).then(function (q) {
+  ok('query() reports one held and one waiting',
+     q.held.length === 1 && q.held[0].name === 'res' &&
+     q.pending.length === 1,
+     JSON.stringify(q));
+
+  var handed = 'never called';
+  return navigator.locks.request('res', { ifAvailable: true },
+                                 function (lock) { handed = lock; })
+    .then(function () {
+      ok('ifAvailable hands null while the lock is held', handed === null,
+         String(handed));
+    });
+}).then(function () {
+  releaseFirst('value');
+  return first;
+}).then(function (v) {
+  ok('request() resolves with the callback\'s value', v === 'value',
+     String(v));
+  return second;
+}).then(function () {
+  ok('the queued request ran only after the release',
+     order.join(',') === 'res:exclusive,second', order.join(','));
+
+  /* Two shared holders run together; an exclusive one waits. */
+  var running = [], relA = null, relB = null, exclusiveRan = false;
+  var a = navigator.locks.request('sh', { mode: 'shared' }, function () {
+    running.push('A');
+    return new Promise(function (r) { relA = r; });
+  });
+  var b = navigator.locks.request('sh', { mode: 'shared' }, function () {
+    running.push('B');
+    return new Promise(function (r) { relB = r; });
+  });
+  var x = navigator.locks.request('sh', function () { exclusiveRan = true; });
+
+  return Promise.resolve().then(function () {
+    ok('two shared holders run at once', running.join(',') === 'A,B',
+       running.join(','));
+    ok('an exclusive request waits behind them', !exclusiveRan, 'ran');
+    relA(); relB();
+    return Promise.all([a, b, x]);
+  }).then(function () {
+    ok('the exclusive request runs once they release', exclusiveRan, 'no');
+  });
+}).then(function () {
+  var err = null;
+  return navigator.locks.request('-reserved', function () { })
+    .catch(function (e) { err = e; })
+    .then(function () {
+      ok('a name starting with "-" rejects',
+         !!err && err.name === 'NotSupportedError', String(err));
+    });
+}).then(done, function (e) {
+  ok('the chain ran to the end', false, String(e));
+  done();
+});
+</script>
+</body>

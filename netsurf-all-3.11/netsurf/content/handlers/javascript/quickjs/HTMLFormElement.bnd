@@ -1,0 +1,345 @@
+/* HTML form element binding using duktape and libdom
+ *
+ * Copyright 2015 Vincent Sanders <vince@netsurf-browser.org>
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+prologue HTMLFormElement()
+%{
+#include "netsurf/browser_window.h"
+#include "content/content.h"
+#include "desktop/frames.h"
+#include "html/html.h"
+#include "html/private.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "html/form_internal.h"
+#include "javascript/quickjs/nsk_forms.h"
+#include "javascript/js.h"
+
+/* ColibriOS: the html_content this node belongs to, stashed as user data on
+ * the owning document (same route HTMLElement.bnd uses for scroll offsets).
+ * Needed because submitting is a browser-level act -- it wants the page URL
+ * and the browsing context, neither of which the DOM knows about.
+ */
+static html_content *nsk_form_content(dom_node *node)
+{
+	return nsk_node_content(node);
+}
+
+/* ColibriOS: the core form struct behind a <form> node.
+ *
+ * This used to walk htmlc->forms and return NULL on a miss, which made every
+ * method below a no-op for a form that script had built itself: the list is
+ * filled by the box builder, and `f = createElement("form");
+ * body.appendChild(f); f.submit()` runs long before any re-box -- a form with
+ * `display: none`, which is what a page uses when it only wants the request,
+ * never gets a box or a list entry at all. So the submission went nowhere and
+ * said nothing. Google Sheets' "Download as PDF" is exactly that shape.
+ *
+ * html/forms.c already knew how to build the form from the element on demand
+ * (it does it for controls whose form has not been seen yet); this now shares
+ * that one, so a form reaches the same state whichever side asks first.
+ */
+static struct form *nsk_form_of_node(html_content *htmlc, dom_node *node)
+{
+	if (htmlc == NULL || node == NULL) {
+		return NULL;
+	}
+
+	return nsk_form_for_node(htmlc, (dom_html_form_element *) node);
+}
+
+/* ColibriOS: the window a document belongs to, whether or not it is on
+ * display yet.
+ *
+ * NOT htmlc->bw. That is set by html_open(), which runs at READY -- after the
+ * parse and after every script in it -- so everything a script submitted
+ * before then found a content with no window and went nowhere. reddit.com is
+ * that case end to end: its anti-bot interstitial fills in a `<form hidden>`
+ * from a DOMContentLoaded handler and calls requestSubmit(), so the answer
+ * that unlocks the real site was never sent and the front page stayed 8 KB of
+ * pulsing snoo. html_kos_owner_window() answers with the window the content
+ * is loading into until the opened one exists -- the same fix
+ * HTMLIFrameElement.bnd needed, for the same reason.
+ */
+static struct browser_window *nsk_form_window(html_content *htmlc)
+{
+	if (htmlc == NULL) {
+		return NULL;
+	}
+
+	return html_kos_owner_window(htmlc);
+}
+
+/* ColibriOS: the browsing context a submission of \a form belongs in.
+ *
+ * A clicked submit button has gone through browser_window_find_target() since
+ * forever (interaction.c); a scripted submit went to htmlc->bw regardless, so
+ * `form.target = frameName; form.submit()` -- the shape every download-into-a-
+ * hidden-iframe uses -- navigated the whole tab instead of the frame. No mouse
+ * state, so target="_blank" resolves to this window rather than opening one.
+ */
+static struct browser_window *nsk_form_target(html_content *htmlc,
+					      struct form *form)
+{
+	struct browser_window *own = nsk_form_window(htmlc);
+	struct browser_window *target;
+	const char *name;
+
+	if (own == NULL) {
+		return NULL;
+	}
+
+	name = (form != NULL) ? form->target : NULL;
+	target = browser_window_find_target(own, name,
+					    BROWSER_MOUSE_HOVER);
+
+	/* A name nothing answers to resolves to this window, and a frame the
+	 * script appended in this same task answers to nothing yet: the
+	 * descriptor exists from insertion, but the browsing context is made
+	 * by browser_window_sync_iframes() off a reformat. Give the frames
+	 * their windows and ask again -- the same thing contentWindow does,
+	 * and for the same reason. Reserved names (_self, _blank, ...) never
+	 * name a frame, so they skip it. */
+	if (target == own &&
+	    name != NULL && name[0] != '\0' && name[0] != '_') {
+		browser_window_sync_iframes(own);
+		target = browser_window_find_target(own, name,
+						    BROWSER_MOUSE_HOVER);
+	}
+
+	return target;
+}
+
+%}
+
+init HTMLFormElement(struct dom_html_element *html_form_element::html_element);
+
+getter HTMLFormElement::acceptCharset();
+setter HTMLFormElement::acceptCharset();
+
+getter HTMLFormElement::action();
+setter HTMLFormElement::action();
+
+getter HTMLFormElement::enctype();
+setter HTMLFormElement::enctype();
+
+getter HTMLFormElement::method();
+setter HTMLFormElement::method();
+
+getter HTMLFormElement::target();
+setter HTMLFormElement::target();
+
+/* No name accessor: libdom has no form name get/set, and the generic
+ * attribute route (getAttribute("name")) is what pages fall back to anyway.
+ */
+
+getter HTMLFormElement::length()
+%{
+	uint32_t len = 0;
+
+	if (dom_html_form_element_get_length(
+			(dom_html_form_element *)((node_private_t *)priv)->node, &len) != DOM_NO_ERR) {
+		len = 0;
+	}
+	return JS_NewUint32(ctx, len);
+%}
+
+
+getter HTMLFormElement::elements()
+%{
+	struct dom_html_collection *coll = NULL;
+
+	if (dom_html_form_element_get_elements(
+			(dom_html_form_element *)((node_private_t *)priv)->node, &coll) != DOM_NO_ERR ||
+	    coll == NULL) {
+		return JS_UNDEFINED;
+	}
+	return nsk_form_controls_collection(ctx, coll);
+%}
+
+
+/* Submitting from a script deliberately does not fire a submit event -- that
+ * is what requestSubmit() is for -- so this goes straight to the core
+ * submission path, the same one a submit button ends up in.
+ */
+method HTMLFormElement::submit()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	html_content *htmlc = nsk_form_content(node);
+	struct form *form = nsk_form_of_node(htmlc, node);
+
+	if (form == NULL || nsk_form_window(htmlc) == NULL) {
+		return JS_UNDEFINED;
+	}
+
+	form_submit(content_get_url((struct content *)htmlc),
+		    nsk_form_target(htmlc, form), form, NULL);
+
+	return JS_UNDEFINED;
+%}
+
+
+/* requestSubmit() is what submit() is not: the full submission a submit
+ * button performs, complete with the cancelable submit event.  Modern code
+ * reaches for it first and a good deal of it has no fallback at all, so the
+ * method simply being absent left Enter-to-send dead in every scripted
+ * composer -- chatgpt.com's among them.
+ *
+ * The optional argument is the submitter, whose name/value joins the entry
+ * list; per spec it must be a submit control of this form, and anything else
+ * is a TypeError.
+ */
+method HTMLFormElement::requestSubmit()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	html_content *htmlc = nsk_form_content(node);
+	struct form *form = nsk_form_of_node(htmlc, node);
+	struct form_control *submitter = NULL;
+
+	if (!JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
+		dom_node *sn = nsq_to_node(argv[0]);
+		struct form_control *c;
+
+		if (sn == NULL) {
+			return JS_ThrowTypeError(ctx,
+				"The submitter is not an element");
+		}
+		for (c = (form != NULL) ? form->controls : NULL;
+		     c != NULL; c = c->next) {
+			if (c->node != sn) {
+				continue;
+			}
+			if (c->type == GADGET_SUBMIT ||
+			    c->type == GADGET_IMAGE) {
+				submitter = c;
+			}
+			break;
+		}
+	}
+
+	if (form == NULL || nsk_form_window(htmlc) == NULL) {
+		static int budget = 20;
+
+		if (budget > 0) {
+			char b[200];
+
+			budget--;
+			snprintf(b, sizeof(b),
+				 "FORMREQ nowhere form=%p htmlc=%p "
+				 "action=%.100s\n",
+				 (void *) form, (void *) htmlc,
+				 ((form != NULL) && (form->action != NULL)) ?
+					form->action : "-");
+			nsk_log(b);
+		}
+		fire_generic_dom_event(corestring_dom_submit, node, true, true);
+		return JS_UNDEFINED;
+	}
+
+	form_submit_activated(content_get_url((struct content *)htmlc),
+			      nsk_form_target(htmlc, form), form, submitter);
+	return JS_UNDEFINED;
+%}
+
+
+method HTMLFormElement::reset()
+%{
+	dom_node *node = ((node_private_t *)priv)->node;
+	html_content *htmlc = nsk_form_content(node);
+	struct form *form = nsk_form_of_node(htmlc, node);
+
+	/* The form-associated custom elements hear about it either way. On
+	 * the usual path form_reset() makes this call itself; there is no
+	 * struct form to reach it through when the node is not in a document
+	 * we know about -- a form parsed out of an XHR response, say. */
+	if (form == NULL) {
+		/* No core form: the DOM is the whole story. */
+		nsk_form_reset_dom(node);
+		if (htmlc != NULL && htmlc->jsthread != NULL) {
+			js_form_custom_reset(htmlc->jsthread, node);
+		}
+		return JS_UNDEFINED;
+	}
+
+	form_reset(form);
+
+	return JS_UNDEFINED;
+%}
+
+/* ---- constraint validation ----------------------------------------------
+ *
+ * A form's own validity is its controls': checkValidity() walks every one of
+ * them and fires "invalid" at each that fails, with no short circuit -- a page
+ * listening for the event expects to hear about all of them, not just the
+ * first. */
+
+getter HTMLFormElement::noValidate()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "novalidate");
+%}
+
+setter HTMLFormElement::noValidate()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "novalidate", val);
+%}
+
+method HTMLFormElement::checkValidity()
+%{
+	return nsk_form_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+method HTMLFormElement::reportValidity()
+%{
+	return nsk_form_check_validity(ctx, ((node_private_t *)priv)->node);
+%}
+
+/* requestAutocomplete() was withdrawn from the platform; real browsers kept
+ * the method and fire the error event. Accepting and doing nothing is the
+ * same outcome minus the event nobody listens for. */
+method HTMLFormElement::requestAutocomplete()
+%{
+	return JS_UNDEFINED;
+%}
+
+getter HTMLFormElement::autocomplete()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete");
+%}
+
+setter HTMLFormElement::autocomplete()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "autocomplete", val);
+%}
+
+getter HTMLFormElement::name()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "name");
+%}
+
+setter HTMLFormElement::name()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "name", val);
+%}
+
+getter HTMLFormElement::encoding()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "enctype");
+%}
+
+setter HTMLFormElement::encoding()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "enctype", val);
+%}

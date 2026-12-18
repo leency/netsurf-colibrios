@@ -1,0 +1,28 @@
+/* HTMLDListElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * `compact` is obsolete-but-conforming: the HTML spec still requires it to
+ * reflect, and Chrome and Firefox both answer `false` for a fresh <dl>. The
+ * generated accessor was a stub reading undefined, which is the one answer
+ * no browser gives. */
+
+prologue HTMLDListElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLDListElement::compact()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "compact");
+%}
+
+setter HTMLDListElement::compact()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "compact", val);
+%}

@@ -1,0 +1,84 @@
+/* HTMLVideoElement binding using duktape and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Copyright 2026 KolibriOS NetSurf port
+ */
+
+/*
+ * What HTMLVideoElement adds over HTMLMediaElement is geometry and the
+ * poster, and the poster is the one part of a <video> this engine really
+ * does render (box_video() in html/box_special.c fetches it as the element's
+ * replaced content).
+ *
+ * width/height reflect the content attributes as unsigned longs; videoWidth
+ * and videoHeight are the *intrinsic* size of the decoded frame, and with
+ * nothing decoded the spec's answer is 0 for both. Layout code that divides
+ * by videoWidth to keep an aspect ratio therefore has to guard, exactly as it
+ * must in a real browser before metadata arrives.
+ */
+
+init HTMLVideoElement(struct dom_html_element *html_video_element::html_media_element);
+
+prologue HTMLVideoElement()
+%{
+#include "javascript/quickjs/nsk_media.h"
+%}
+
+getter HTMLVideoElement::width()
+%{
+	return nsk_media_ulong_attr(ctx, ((node_private_t *)priv)->node,
+				  corestring_dom_width);
+%}
+
+setter HTMLVideoElement::width()
+%{
+	return nsk_media_set_ulong_attr(ctx, ((node_private_t *)priv)->node,
+				 corestring_dom_width, val);
+%}
+
+getter HTMLVideoElement::height()
+%{
+	return nsk_media_ulong_attr(ctx, ((node_private_t *)priv)->node,
+				  corestring_dom_height);
+%}
+
+setter HTMLVideoElement::height()
+%{
+	return nsk_media_set_ulong_attr(ctx, ((node_private_t *)priv)->node,
+				 corestring_dom_height, val);
+%}
+
+/* The decoded frame's size -- 0 until there is one, which is the spec's
+ * answer before metadata is known, and what a page dividing by videoWidth to
+ * hold an aspect ratio already guards against. */
+getter HTMLVideoElement::videoWidth()
+%{
+	struct content *c = nsk_media_content(((node_private_t *)priv)->node);
+
+	return JS_NewUint32(ctx, c != NULL ? (uint32_t) nsvideo_get_width(c) : 0);
+%}
+
+getter HTMLVideoElement::videoHeight()
+%{
+	struct content *c = nsk_media_content(((node_private_t *)priv)->node);
+
+	return JS_NewUint32(ctx, c != NULL ? (uint32_t) nsvideo_get_height(c) : 0);
+%}
+
+/* Reflects as a URL, like src: a relative poster read back raw is how a
+ * page's own `if (v.poster !== wanted)` check never settles. */
+getter HTMLVideoElement::poster()
+%{
+	return nsk_media_url_attr(ctx, ((node_private_t *)priv)->node,
+				corestring_dom_poster);
+%}
+
+setter HTMLVideoElement::poster()
+%{
+	return nsk_media_set_str_attr(ctx, ((node_private_t *)priv)->node,
+			       corestring_dom_poster, val);
+%}

@@ -1,0 +1,230 @@
+/* Binding for the History API.
+ *
+ * nsgenbind generated the whole interface from the IDL and left all seven
+ * members stubs, so window.history existed but did nothing. That is a hard
+ * floor for any single-page app: its router calls pushState to record where
+ * the user is and listens for popstate to go back, and with neither working
+ * the app either navigates for real on every click or gets stuck on its first
+ * screen.
+ *
+ * The session history itself is NetSurf's -- a tree of history_entry, see
+ * desktop/browser_history.c. What is added here is per-entry state and the
+ * notion of a same-document entry, one that pushState created, which a
+ * traversal reaches without refetching.
+ *
+ * One deliberate departure from the spec: state is stored JSON-encoded. The
+ * spec wants a structured clone, which keeps Dates, Maps, typed arrays and
+ * cycles; JSON keeps objects, arrays, strings and numbers, which is what
+ * routing state is made of. The alternative was teaching desktop/ about JS
+ * values, and the browser core is deliberately engine-agnostic.
+ *
+ * popstate is not fired from here. The traversal itself raises it, whichever
+ * road led there -- these methods, the toolbar's Back button, a local history
+ * window -- via content_fire_window_event(), which lands back in this engine
+ * as js_fire_window_event(). Firing it here as well would deliver it twice.
+ */
+
+/* The class must be declared before its prologue: nsgenbind silently drops a
+ * prologue for a class it has not seen yet, and the includes then never reach
+ * the generated file -- which shows up as implicit declarations, not an
+ * error. Storage.bnd had exactly that. */
+class History {
+	private struct browser_window *win;
+};
+
+prologue History()
+%{
+#include "netsurf/browser_window.h"
+#include "desktop/browser_history.h"
+#include "html/private.h"
+
+/* The browser window is looked up through the Window's private on every
+ * access rather than read from the pointer cached at construction. The
+ * cached copy outlived the window: iframe teardown frees the bw while the
+ * frame's surviving microtasks can still run script, and closedownThread
+ * nulls only the Window's own pointer. Reading through the Window picks
+ * that null up; the cached priv->win would have dangled. Same shape as
+ * location_window_quiet() in Location.bnd. */
+static struct browser_window *history_window(JSContext *ctx)
+{
+	window_private_t *priv_win = nsq_global_this(ctx, JS_UNDEFINED);
+
+	return priv_win != NULL ? priv_win->win : NULL;
+}
+
+static nsurl *history_base(JSContext *ctx, struct browser_window *bw)
+{
+	window_private_t *priv_win = nsq_global_this(ctx, JS_UNDEFINED);
+
+	if (priv_win != NULL && priv_win->htmlc != NULL &&
+	    priv_win->htmlc->base_url != NULL) {
+		return priv_win->htmlc->base_url;
+	}
+	return browser_window_access_document_url(bw);
+}
+
+/* The state is kept as JSON: the history entry outlives this realm, and a
+ * structured clone of it is what the spec stores. NULL for null/undefined
+ * or for a value JSON cannot carry. Caller frees. */
+static char *history_state_to_json(JSContext *ctx, JSValueConst v)
+{
+	JSValue json;
+	const char *s;
+	char *copy = NULL;
+
+	if (nsq_is_nullish(v)) {
+		return NULL;
+	}
+	json = JS_JSONStringify(ctx, v, JS_UNDEFINED, JS_UNDEFINED);
+	if (JS_IsException(json)) {
+		NSLOG(netsurf, DEBUG, "history state is not JSON-serialisable");
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return NULL;
+	}
+	if (JS_IsString(json)) {
+		s = JS_ToCString(ctx, json);
+		if (s != NULL) {
+			copy = strdup(s);
+			JS_FreeCString(ctx, s);
+		}
+	}
+	JS_FreeValue(ctx, json);
+	return copy;
+}
+
+static JSValue history_state_value(JSContext *ctx, const char *json)
+{
+	JSValue v;
+
+	if (json == NULL) {
+		return JS_NULL;
+	}
+	v = JS_ParseJSON(ctx, json, strlen(json), "<history state>");
+	if (JS_IsException(v)) {
+		NSLOG(netsurf, DEBUG, "stored history state did not parse");
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_NULL;
+	}
+	return v;
+}
+
+static JSValue history_do_push(JSContext *ctx, struct browser_window *bw,
+			       JSValueConst *argv, bool replace)
+{
+	char *state;
+	nsurl *url = NULL;
+
+	if (bw == NULL) {
+		return JS_UNDEFINED;
+	}
+	state = history_state_to_json(ctx, argv[0]);
+
+	if (!nsq_is_nullish(argv[2])) {
+		const char *rel = JS_ToCString(ctx, argv[2]);
+
+		if (rel == NULL) {
+			free(state);
+			return JS_EXCEPTION;
+		}
+		if (*rel != '\0') {
+			nsurl_join(history_base(ctx, bw), rel, &url);
+		}
+		JS_FreeCString(ctx, rel);
+	}
+
+	if (url != NULL &&
+	    nsurl_compare(url, browser_window_access_document_url(bw),
+			  NSURL_SCHEME | NSURL_HOST | NSURL_PORT) == false) {
+		NSLOG(netsurf, INFO,
+		      "refusing cross-origin history URL %s", nsurl_access(url));
+		nsurl_unref(url);
+		free(state);
+		return nsq_throw_dom_named(ctx, "SecurityError",
+				"history URL is not same-origin");
+	}
+
+	browser_window_history_push(bw, url, state, replace);
+
+	if (url != NULL) {
+		nsurl_unref(url);
+	}
+	free(state);
+	return JS_UNDEFINED;
+}
+%}
+
+init History(struct browser_window *win)
+%{
+	/* Kept only because the constructor signature carries it; every
+	 * accessor goes through history_window() instead -- see the
+	 * prologue. Do not read this field. */
+	priv->win = win;
+%}
+
+getter History::length()
+%{
+	struct browser_window *bw = history_window(ctx);
+
+	return JS_NewInt32(ctx, bw == NULL ? 0 :
+		     browser_window_history_length(bw));
+%}
+
+getter History::state()
+%{
+	struct browser_window *bw = history_window(ctx);
+
+	(void) priv;
+	return history_state_value(ctx, bw == NULL ? NULL :
+				   browser_window_history_get_state(bw));
+%}
+
+/* go/back/forward. The traversal is synchronous here, unlike the spec's
+ * queued task, and fires popstate itself when the move stayed inside this
+ * document -- see browser_window_history_go(). When it crossed documents a
+ * whole new page is on its way and popstate belongs to that one's load. */
+method History::go()
+%{
+	struct browser_window *bw = history_window(ctx);
+	int32_t delta = 0;
+
+	(void) priv;
+	if (!JS_IsUndefined(argv[0]) && JS_ToInt32(ctx, &delta, argv[0]) < 0) {
+		return JS_EXCEPTION;
+	}
+	if (bw != NULL) {
+		browser_window_history_go_relative(bw, delta);
+	}
+	return JS_UNDEFINED;
+%}
+
+method History::back()
+%{
+	struct browser_window *bw = history_window(ctx);
+
+	if (bw != NULL) {
+		browser_window_history_go_relative(bw, -1);
+	}
+	return JS_UNDEFINED;
+%}
+
+method History::forward()
+%{
+	struct browser_window *bw = history_window(ctx);
+
+	if (bw != NULL) {
+		browser_window_history_go_relative(bw, 1);
+	}
+	return JS_UNDEFINED;
+%}
+
+method History::pushState()
+%{
+	(void) priv;
+	return history_do_push(ctx, history_window(ctx), argv, false);
+%}
+
+method History::replaceState()
+%{
+	(void) priv;
+	return history_do_push(ctx, history_window(ctx), argv, true);
+%}

@@ -40,6 +40,8 @@
 #include <nsgif.h>
 
 #include "utils/log.h"
+
+#include "kolibrios/kolibri_prof.h"
 #include "utils/utils.h"
 #include "utils/messages.h"
 #include "utils/nsoption.h"
@@ -188,7 +190,7 @@ static nserror gif__animate(gif_content *gif, bool redraw)
 	gif->current_frame = f;
 
 	/* Continue animating if we should */
-	if (nsoption_bool(animate_images) && delay != NSGIF_INFINITE) {
+	if (nsoption_fast_off(animate_images) && delay != NSGIF_INFINITE) {
 		guit->misc->schedule(delay * 10, gif_animate_cb, gif);
 	}
 
@@ -289,11 +291,17 @@ static nsgif_error gif_get_frame(gif_content *gif,
 		nsgif_bitmap_t **bitmap)
 {
 	uint32_t current_frame = gif->current_frame;
-	if (!nsoption_bool(animate_images)) {
+	if (!nsoption_fast_off(animate_images)) {
 		current_frame = 0;
 	}
 
-	return nsgif_frame_decode(gif->gif, current_frame, bitmap);
+	{
+		uint64_t nsk_t0 = nsk_prof_begin();
+		nsgif_error nsk_e = nsgif_frame_decode(gif->gif,
+				current_frame, bitmap);
+		nsk_prof_end(NSK_PROF_DEC_GIF, nsk_t0);
+		return nsk_e;
+	}
 }
 
 static bool gif_redraw(struct content *c, struct content_redraw_data *data,
@@ -342,7 +350,7 @@ static nserror gif_clone(const struct content *old, struct content **newc)
 
 	if (old->status == CONTENT_STATUS_READY ||
 			old->status == CONTENT_STATUS_DONE) {
-		if (gif_convert(&gif->base) == false) {
+		if (content__clone_convert(&gif->base) == false) {
 			content_destroy(&gif->base);
 			return NSERROR_CLONE_FAILED;
 		}

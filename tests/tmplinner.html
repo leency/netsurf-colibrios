@@ -1,0 +1,121 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nested &lt;template&gt; innerHTML + Number.toLocaleString</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; }
+pre { background: #f4f4f4; padding: 10px; white-space: pre-wrap; }
+.bad { color: #c00; font-weight: bold; }
+.good { color: #080; }
+</style>
+<p>Two bugs browserscore.dev tripped over on 2026-09-05.</p>
+<p><b>1.</b> A <code>&lt;template&gt;</code>'s children live in its content
+fragment, and the serialiser walked the element's own (empty) child list --
+so a template nested inside another one came back as an empty pair of tags.
+Vue reads a component's markup with
+<code>querySelector('#tpl').innerHTML</code>, so every
+<code>&lt;template v-if&gt;</code> block inside it arrived empty and the
+recursive list rendered nothing.</p>
+<p><b>2.</b> <code>Number.prototype.toLocaleString</code> was
+<code>toString</code> under another name: it took the options and ignored
+them, so a percentage came back as a raw double.</p>
+
+<template id="tpl">
+	<div class="feature-children" data-keep="a &gt; b">
+		<template v-if="rendered.length &gt; 0">
+			<bs-feature v-for="child of rendered" :key="child.id"></bs-feature>
+		</template>
+		<template v-else>{{ nothing }}</template>
+	</div>
+</template>
+
+<pre id="out">running...</pre>
+
+<script>
+var out = document.getElementById('out');
+var fails = 0;
+
+function esc(s) {
+	return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+}
+
+function check(name, cond, got) {
+	if (!cond) { fails++; }
+	out.innerHTML += '<span class="' + (cond ? 'good' : 'bad') + '">' +
+		(cond ? 'PASS ' : 'FAIL ') + esc(name) + '</span>' +
+		(cond ? '' : '  got: ' + esc(got)) + '\n';
+	console.log((cond ? 'PASS ' : 'FAIL ') + name + '  got: ' + got);
+}
+
+window.onload = function () {
+	out.textContent = '';
+
+	var html = document.getElementById('tpl').innerHTML;
+
+	check('the outer template serialises its content',
+	      html.indexOf('feature-children') > -1, html.slice(0, 120));
+	check('a nested <template v-if> keeps its children',
+	      html.indexOf('bs-feature') > -1, html);
+	check('...and so does <template v-else>',
+	      html.indexOf('{{ nothing }}') > -1, html);
+	check('the v-for attribute survives',
+	      html.indexOf('v-for="child of rendered"') > -1, html);
+
+	/* Round trip: reparsing the markup must give the same shape back, so
+	 * a framework that writes it into another element gets its list. */
+	var host = document.createElement('div');
+
+	host.innerHTML = html;
+	check('a reparse finds the nested template',
+	      host.getElementsByTagName('template').length === 2,
+	      host.getElementsByTagName('template').length);
+
+	var score = 0.44976547105098635;
+
+	check('percent with no decimals',
+	      score.toLocaleString('en-US', {style: 'percent',
+					     minimumFractionDigits: 0,
+					     maximumFractionDigits: 0}) === '45%',
+	      score.toLocaleString('en-US', {style: 'percent',
+					     minimumFractionDigits: 0,
+					     maximumFractionDigits: 0}));
+	check('percent with two decimals',
+	      score.toLocaleString('en-US', {style: 'percent',
+					     maximumFractionDigits: 2}) === '44.98%',
+	      score.toLocaleString('en-US', {style: 'percent',
+					     maximumFractionDigits: 2}));
+	check('grouping and rounding by default',
+	      (1234.5678).toLocaleString('en') === '1,234.568',
+	      (1234.5678).toLocaleString('en'));
+	check('minimumFractionDigits',
+	      (5).toLocaleString('en', {minimumFractionDigits: 2}) === '5.00',
+	      (5).toLocaleString('en', {minimumFractionDigits: 2}));
+
+	/* browserscore.dev clones its score dial, widens the box and
+	 * serialises the result into a favicon data URL. */
+	var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+
+	svg.setAttribute('viewBox', '0 0 100 100');
+	check('svg.viewBox.baseVal exists',
+	      !!(svg.viewBox && svg.viewBox.baseVal), typeof svg.viewBox);
+	if (svg.viewBox && svg.viewBox.baseVal) {
+		var vb = svg.viewBox.baseVal;
+
+		check('it reads the attribute', vb.width === 100, vb.width);
+		vb.x = vb.y = -6;
+		vb.width = vb.height = 105;
+		check('a write reaches the attribute',
+		      svg.getAttribute('viewBox') === '-6 -6 105 105',
+		      svg.getAttribute('viewBox'));
+	}
+
+	check('an HTML element still has no viewBox',
+	      document.body.viewBox === undefined,
+	      typeof document.body.viewBox);
+
+	out.innerHTML += (fails === 0 ?
+		'<span class="good">all passed</span>' :
+		'<span class="bad">' + fails + ' FAILED</span>') + '\n';
+	console.log(fails === 0 ? 'TMPLINNER all passed' :
+		    'TMPLINNER ' + fails + ' FAILED');
+};
+</script>

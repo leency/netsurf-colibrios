@@ -1,0 +1,26 @@
+/* HTMLDataElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Plain content-attribute reflection; every member here was a generated
+ * stub reading undefined. */
+
+prologue HTMLDataElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLDataElement::value()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "value");
+%}
+
+setter HTMLDataElement::value()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "value", val);
+%}

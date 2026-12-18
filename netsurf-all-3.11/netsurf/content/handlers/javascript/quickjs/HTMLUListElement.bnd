@@ -1,0 +1,40 @@
+/* HTMLUListElement binding for NetSurf using duktape and libdom
+ *
+ * Copyright 2026 NetSurf KolibriOS port
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ *
+ * Plain content-attribute reflection; every member here was a generated
+ * stub reading undefined. */
+
+prologue HTMLUListElement()
+%{
+#include "javascript/quickjs/nsk_forms.h"
+%}
+
+getter HTMLUListElement::type()
+%{
+	return nsk_reflect_str_get(ctx, ((node_private_t *)priv)->node,
+				   "type");
+%}
+
+setter HTMLUListElement::type()
+%{
+	return nsk_reflect_str_set(ctx, ((node_private_t *)priv)->node,
+				   "type", val);
+%}
+
+/* `compact` is obsolete-but-conforming: the spec still requires it to
+ * reflect, and every browser answers false for a fresh <ul>. */
+getter HTMLUListElement::compact()
+%{
+	return nsk_reflect_bool_get(ctx, ((node_private_t *)priv)->node,
+				    "compact");
+%}
+
+setter HTMLUListElement::compact()
+%{
+	return nsk_reflect_bool_set(ctx, ((node_private_t *)priv)->node,
+				    "compact", val);
+%}
