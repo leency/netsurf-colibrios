@@ -43,21 +43,26 @@ The same run goes over 173 popular sites and saves a full-page render of each on
 
 ## Compared to upstream NetSurf 3.11
 
-| | NetSurf 3.11 | This port |
-|---|---|---|
-| JavaScript engine | Duktape (ES5.1) | QuickJS-ng (current ECMAScript), bindings written directly on QuickJS |
-| JS language features | ES5.1 only | ES modules, promises, async/await, workers on threads, WebAssembly (wasm3) |
-| DOM and web APIs | partial DOM, basic canvas, no XHR | XHR, WebSocket, MutationObserver, shadow DOM, History API, localStorage, IndexedDB, postMessage, `crypto.subtle.digest`, a much fuller canvas 2D |
-| Layout | block, inline, tables, basic flexbox | extended flexbox, CSS Grid, sticky and fixed boxes, box alignment |
-| CSS | CSS 2.1 and a little of CSS 3 | custom properties, `calc()`, `@layer`, nesting, `:has()`, Selectors 4, gradients, masks, counters, logical properties, transitions and animations |
-| Fonts | system fonts only | FreeType, web fonts (`@font-face`), icon fonts, emoji |
-| Images | PNG, JPEG, GIF, BMP, WebP, SVG Tiny | plus AVIF (dav1d), Lottie (rlottie), SVG shapes, gradients, clipping and masks (plutovg) |
-| Media | none | `<video>` and `<audio>` through FFmpeg, WebAudio |
-| Network | libcurl | own fetcher: HTTP/2 (nghttp2), Brotli, TLS 1.3 (mbedTLS), async DNS |
-| Other | | ad and tracker blocking, two-process split, built-in profiler, JS memory limit |
+Duktape is replaced by QuickJS-ng, libcurl by an own fetcher (nghttp2, mbedTLS), system fonts by FreeType.
 
-Sites that render because of this include Reddit, Google Maps, Stack Overflow, Steam and speedtest.net;
-the Monaco editor (the editor of VS Code) can be typed in.
+| | NetSurf 3.11 | This port |
+|---|:-:|:-:|
+| Modern JavaScript: modules, async/await, workers | ❌ | ✅ |
+| WebAssembly | ❌ | ✅ |
+| XHR, WebSocket, localStorage, IndexedDB | ❌ | ✅ |
+| Shadow DOM, MutationObserver, History API | ❌ | ✅ |
+| Canvas 2D | partial | ✅ |
+| Flexbox | partial | ✅ |
+| CSS Grid, `position: sticky` | ❌ | ✅ |
+| CSS variables, `calc()`, `:has()`, nesting | ❌ | ✅ |
+| Gradients, transitions, animations | ❌ | ✅ |
+| Web fonts (`@font-face`) | ❌ | ✅ |
+| `<video>`, `<audio>`, WebAudio | ❌ | ✅ |
+| AVIF, Lottie | ❌ | ✅ |
+| HTTP/2, Brotli | ❌ | ✅ |
+| Ad and tracker blocking | CSS only | ✅ |
+
+Thanks to this Reddit, Google Maps, Stack Overflow, Steam and speedtest.net render, and the Monaco editor (VS Code's) can be typed in.
 
 ## Where it stands
 
