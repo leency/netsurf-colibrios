@@ -531,6 +531,9 @@ css_error css__parse_opacity(css_language *c,
 css_error css__parse_order(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
+css_error css__parse_order_calc(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result);
 css_error css__parse_orphans(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);

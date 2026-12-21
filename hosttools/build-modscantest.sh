@@ -16,9 +16,9 @@ set -eu
 cd "$(dirname "$0")"
 
 SRC=../netsurf-all-3.11/netsurf/content/handlers/html/module.c
-CC=./mingw32/bin/gcc.exe
+CC=${HOSTCC:-./mingw32/bin/gcc.exe}
 
-if [ ! -x "$CC" ]; then
+if ! $CC --version >/dev/null 2>&1; then
 	echo "$CC missing -- run ./fetch-mingw.sh first." >&2
 	exit 1
 fi

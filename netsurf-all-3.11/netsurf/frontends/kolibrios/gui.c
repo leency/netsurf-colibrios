@@ -90,6 +90,18 @@ static unsigned nsk_redraw_last_ms;
 #include "kolibrios/kolibri_kostext.h"    /* kernel-font glyphs (fn 4) */
 #include "kolibrios/kolibri_chrome.h"     /* hamburger + load progress bar */
 #include "kolibrios/kolibri_split.h"      /* two-process browser */
+#include "kolibrios/kolibri_random.h"     /* nsk_random_early: PSA seed */
+#include "html/box_construct.h"
+#include "html/css.h"
+#include "html/dom_event.h"
+#include "html/html_save.h"
+#include "html/object.h"
+#include "html/private.h"
+#include "image/image_cache.h"
+#include "javascript/quickjs/qjs_internal.h"
+#include "desktop/browser_private.h"
+#include "kolibrios/kolibri_alloc.h"
+#include "kolibrios/kolibri_nsfb.h"
 
 
 /* Toolbar layout: dropped 'l' (local history) and 'c' (close window) buttons;
@@ -201,10 +213,6 @@ static struct gui_window *tab_pending_gw = NULL;
 static void tab_run_pending(void);
 static void tab_request(enum tab_action act, struct gui_window *gw);
 
-/* Implemented in libnsfb's ColibriOS surface: how long the last mouse button
- * transition sat between being sampled and being delivered. */
-extern unsigned nsk_btn_lag_ms;
-
 /* Set when a press dismissed the context menu, so the button-up that follows
  * is dropped rather than delivered to the page underneath. */
 static bool ctxmenu_swallow_up = false;
@@ -229,13 +237,6 @@ static void search_toggle(void);
 static void fb_update_back_forward(struct gui_window *gw);
 static void nsk_notify(struct gui_window *gw, const char *msg);
 static void nsk_notify_sticky(struct gui_window *gw, const char *msg);
-
-/* Halves of the Tab focus cycle. The fbtk one is declared here rather than
- * picked up from a header because the fbtk.h on this file's include path is
- * the stock framebuffer copy, not the port's. */
-extern fbtk_widget_t *fbtk_get_focus(fbtk_widget_t *widget);
-extern bool nsk_focus_text_input(struct hlcache_handle *h, int dir,
-				 bool from_outside);
 
 /* private data for browser user widget */
 struct browser_widget_s {
@@ -923,9 +924,7 @@ fb_redraw(fbtk_widget_t *widget,
 	nsk_log_hot("REDRAW end\n");
 	{ static int budget = 4000;
 	  if (budget > 0) { budget--; char b[48];
-		{ extern int nsk_imgdraw_drawn, nsk_imgdraw_nosize,
-			     nsk_imgdraw_noobj;
-		  if (nsk_imgdraw_drawn | nsk_imgdraw_nosize |
+		{ if (nsk_imgdraw_drawn | nsk_imgdraw_nosize |
 		      nsk_imgdraw_noobj) {
 			char ib[80];
 			snprintf(ib, sizeof(ib),
@@ -1103,6 +1102,8 @@ static const char *feparam = NULL;
  * exit. The external web-stability harness relies on the PNG's presence after
  * the process ends as its pass/crash signal. */
 static bool nsk_test_mode = false;
+static bool nsk_test_prof_zones = false;	/* settings.cfg prof_zones:1 */
+static void nsk_save_box_dump(struct gui_window *gw);
 static const char *nsk_test_shot = NULL;    /* output PNG path */
 
 /* Directory the exe was launched from (derived from argv[0]). Trailing slash
@@ -1617,8 +1618,6 @@ static void nsk_test_capture_if_due(void)
 	 * request (html_kos_schedule_reconvert_flavour); reading it here
 	 * costs nothing, and `now` is already in hand. */
 	{
-		extern unsigned int nsk_dom_mut_seq;
-
 		if (nsk_test_seen_mut != nsk_dom_mut_seq) {
 			nsk_test_seen_mut = nsk_dom_mut_seq;
 			nsk_test_mut_cs = now;
@@ -1645,7 +1644,6 @@ static void nsk_test_capture_if_due(void)
 		/* The high-water mark since the run was armed, not the last
 		 * paint's count: a damage-rect repaint visits two boxes on a
 		 * page that is entirely up (see redraw.c). */
-		extern unsigned int nsk_paint_boxes_hwm;
 		unsigned int active = 0;
 		bool rebox = false;
 
@@ -1672,8 +1670,7 @@ static void nsk_test_capture_if_due(void)
 	if (timed_out || settled) {
 		nserror e;
 		nsk_test_captured = true;
-		{ char b[200]; extern unsigned int nsk_paint_boxes;
-		  extern unsigned int nsk_paint_boxes_hwm;
+		{ char b[200];
 		  sprintf(b,
 		    "AUTOSHOT capture path=[%.80s] reason=%s mutq=%ucs "
 		    "boxes=%u hwm=%u wait=%ucs active=%u rebox=%d\n",
@@ -1726,8 +1723,6 @@ static void nsk_test_capture_if_due(void)
 		 * does not land in the page-load figures. */
 		nsk_prof_enabled = 0;
 		{
-			extern int nsq_prof_enabled;
-
 			nsq_prof_enabled = 0;
 		}
 		nsk_prof_dump("page load");
@@ -1747,6 +1742,10 @@ static void nsk_test_capture_if_due(void)
 			nsk_log(b);
 		}
 		e = nsk_screenshot_save(nsk_test_bw, nsk_test_shot);
+		/* prof_zones runs are probes, not sweeps: keep the box tree
+		 * too, for hasperf -T (tools/boxdump_tree.py). */
+		if (nsk_test_prof_zones && active_gw != NULL)
+			nsk_save_box_dump(active_gw);
 		/* No box tree here: the autotest sweeps hundreds of URLs and a
 		 * boxdump.txt per page is pure write cost (and is overwritten
 		 * by the next URL anyway). Use F8 interactively instead. */
@@ -1856,7 +1855,6 @@ static void nsk_split_publish_active_view(void)
  * around the act, which is why the two halves are separate. */
 int nsk_longrun_due(uint64_t now_ns)
 {
-	extern unsigned int nsk_js_run_seq;
 	struct gui_window *gw = active_gw;
 
 	if (nsk_longrun_busy || nsk_in_paint || fb_complete || gw == NULL ||
@@ -2028,8 +2026,6 @@ static unsigned int nsk_longnet_blocked = 0;
 /* The gate: two compares on the idle path, same clock as the sampler. */
 int nsk_longnet_due(uint64_t now_ns)
 {
-	extern unsigned int nsk_js_run_seq;
-
 	if (nsk_longnet_busy || nsk_longrun_busy || nsk_in_paint ||
 	    fb_complete || now_ns == 0)
 		return 0;
@@ -2154,16 +2150,6 @@ static void nsk_test_tick(void *p)
  */
 static void nsk_lowmem_relieve(void)
 {
-	extern volatile int nsk_lowmem_pending;
-	extern void llcache_clean(bool purge);
-	extern void image_cache_purge(void);
-	extern void image_cache_shrink(void);
-	extern void llcache_shrink(void);
-	extern void nsk_heap_top_sites(const char *where);
-	extern void html_css_sheet_cache_trim(void);
-	extern void nsq_bcmem_drop(void);
-	extern void nsk_log(const char *);
-	extern int nsk_log_enabled;
 	unsigned int before, after;
 	char b[128];
 
@@ -2308,8 +2294,6 @@ static void framebuffer_run(void)
 
 		/* skin changed (read by the surface on a redraw event) */
 		{
-			extern int kolibri_syscolours_changed;
-
 			if (kolibri_syscolours_changed) {
 				kolibri_syscolours_changed = 0;
 				nsk_recolour_windows();
@@ -2395,7 +2379,6 @@ static void framebuffer_run(void)
 		 * input the scheduler asked for; other is the rest of the loop
 		 * body (socket pumps, the input drain, tab actions). */
 		{
-			extern void nsk_sched_win_dump(int emit);
 			static uint64_t win_t0;
 			static unsigned int win_s0, win_e0, win_d0, win_turns;
 			uint64_t win_now = 0;
@@ -2858,8 +2841,6 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		 * between the two deliveries. The wall-clock detection below
 		 * stays for the surfaces without a sampler and for triples. */
 		{
-			extern int kolibri_lmb_press_was_double;
-
 			if (kolibri_lmb_press_was_double &&
 			    (mouse & BROWSER_MOUSE_CLICK_1)) {
 				kolibri_lmb_press_was_double = 0;
@@ -2931,7 +2912,7 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		/* Drag started */
 		/* TEMPORARY (text selection never reaches the core): prove the
 		 * gesture gets this far, and with which button. */
-		{ extern void nsk_log(const char *); static int budget = 8;
+		{ static int budget = 8;
 		  if (budget > 0) { char b[80]; budget--;
 			snprintf(b, sizeof(b), "DRAGSTART btn=%d from=%d,%d\n",
 				 gui_drag.button, gui_drag.x, gui_drag.y);
@@ -2975,8 +2956,6 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 static void
 nsk_run_js_probe(struct gui_window *gw)
 {
-	extern void nsk_js_probe(struct hlcache_handle *h,
-				 const char *src, size_t len);
 	char path[512];
 	char *src;
 	long len;
@@ -3029,7 +3008,6 @@ nsk_run_js_probe(struct gui_window *gw)
  * document, so an iframe-heavy page would otherwise re-read the file a dozen
  * times per load, and the normal case (no such file) costs one failed fopen
  * for the whole session. */
-const char *nsk_prescript_get(size_t *len);
 const char *nsk_prescript_get(size_t *len)
 {
 	static char *src;
@@ -3105,8 +3083,6 @@ nsk_save_box_dump(struct gui_window *gw)
 	 * inlines its CSS there is no other way to read the rules that
 	 * produced the box tree. See nsk_dump_inline_styles(). */
 	{
-		extern void nsk_dump_inline_styles(struct hlcache_handle *h,
-						   const char *path);
 		char spath[512];
 
 		snprintf(spath, sizeof(spath), "%sstyles.css",
@@ -3141,8 +3117,6 @@ nsk_save_page_screenshot(struct gui_window *gw)
 	 * collection and paint. Their own budgets are spent during the page
 	 * load, which is never the render being asked about. */
 	{
-		extern void nsk_stacked_trace_arm(void);
-
 		nsk_stacked_trace_arm();
 	}
 	nsurl *url;
@@ -3376,8 +3350,6 @@ static bool nsk_global_input(void *context, nsfb_event_t *event)
 	 * consulted, which makes it the one place that sees real input whatever
 	 * the reader is typing into. Nothing a script synthesises reaches it. */
 	{
-		extern unsigned int nsk_user_input_seq;
-
 		if (event->type == NSFB_EVENT_KEY_DOWN ||
 		    event->type == NSFB_EVENT_KEY_UP) {
 			nsk_user_input_seq++;
@@ -3564,8 +3536,6 @@ static bool nsk_global_input(void *context, nsfb_event_t *event)
 	case NSFB_KEY_F9:
 		/* dump declared-vs-used box widths to the log */
 		if (gw != NULL && gw->bw != NULL) {
-			extern void nsk_dump_box_widths(
-				struct hlcache_handle *h);
 			nsk_dump_box_widths(
 				browser_window_get_content(gw->bw));
 			nsk_notify(gw, "F9: box widths -> logs/nsdbg.txt");
@@ -3588,10 +3558,6 @@ static bool nsk_global_input(void *context, nsfb_event_t *event)
 		 * previous click already armed, so the log goes quiet at
 		 * once rather than after another 3000 lines. */
 		{
-			extern int nsk_dom_trace;
-			extern int nsk_dom_trace_ever;
-			extern int nsk_dom_trace_arm;
-
 			nsk_dom_trace_arm = nsk_log_hot_enabled;
 			if (nsk_log_hot_enabled == false) {
 				nsk_dom_trace = 0;
@@ -3604,7 +3570,6 @@ static bool nsk_global_input(void *context, nsfb_event_t *event)
 		 * that escapes its scrolling container. Budgeted per arming --
 		 * F11 off, F11 on again to record a fresh repaint. */
 		{
-			extern void nsk_redraw_clip_trace_arm(int on);
 			nsk_redraw_clip_trace_arm(nsk_log_hot_enabled ? 1 : 0);
 		}
 
@@ -3648,8 +3613,6 @@ static bool nsk_global_input(void *context, nsfb_event_t *event)
 		 * it measured to the log and stops. So the usual sequence is:
 		 * F12, do the slow thing, F12. */
 		if (nsk_prof_enabled) {
-			extern int nsq_prof_enabled;
-
 			nsk_prof_enabled = 0;
 			nsq_prof_enabled = 0;
 			nsk_prof_dump("F12");
@@ -3659,7 +3622,6 @@ static bool nsk_global_input(void *context, nsfb_event_t *event)
 			/* The JS binding bridge times itself with the same
 			 * kernel clock and follows the same switch: see
 			 * nsq_prof_enabled in quickjs/qjs_prof.c. */
-			extern int nsq_prof_enabled;
 
 			nsk_prof_dump("discard");
 			nsk_prof_enabled = 1;
@@ -5403,7 +5365,6 @@ gw_from_bw(struct browser_window *bw)
 }
 
 /* Exported to the JS glue (Window.bnd): is this window off screen? */
-bool nsk_bw_is_background(struct browser_window *bw);
 bool nsk_bw_is_background(struct browser_window *bw)
 {
 	struct gui_window *g = gw_from_bw(bw);
@@ -5418,7 +5379,6 @@ bool nsk_bw_is_background(struct browser_window *bw)
  * middle click precisely so it would be ready when they get to it, and the
  * load's own machinery (llcache catch-up, object settle, script execution)
  * runs on these same timers. Throttling starts when the load finishes. */
-int nsk_bw_timer_floor_ms(struct browser_window *bw);
 int nsk_bw_timer_floor_ms(struct browser_window *bw)
 {
 	struct gui_window *g = gw_from_bw(bw);
@@ -5859,9 +5819,6 @@ static void nsk_status_tick(void *p)
 	 * fire again. Subtracting first is correct on both sides of it. */
 	if (gw->loading &&
 	    (int)(nsk_now_cs() - gw->throb_report_cs) >= 0) {
-		extern void browser_window_log_throbbers(struct browser_window *);
-		extern bool browser_window_give_up_throbber(struct browser_window *);
-
 		gw->throb_report_cs = nsk_now_cs() + 1000;	/* then every 10s */
 		gw->throb_reports++;
 		browser_window_log_throbbers(gw->bw);
@@ -7052,7 +7009,6 @@ gui_window_console_log(struct gui_window *gw,
 		       size_t msglen,
 		       browser_window_console_flags flags)
 {
-	extern void nsk_log(const char *);
 	char b[512];
 
 	(void)gw;
@@ -7225,7 +7181,6 @@ nsk_logs_dir_path(void)
  * trace. Delete with the survey. */
 void nsk_survey_log(const char *str)
 {
-	extern int nsk_log_enabled;
 	const char *dir;
 	char path[260];
 	FILE *fp;
@@ -7776,8 +7731,6 @@ extern void (*css__style_hazard)(const void *style, uint32_t count,
 static void nsk_style_hazard_report(const void *style, uint32_t count,
 		const char *what, void *caller)
 {
-	extern const char *nsk_style_ctx;
-	extern unsigned int nsk_style_ctx_gen;
 	char b[160];
 
 	snprintf(b, sizeof(b),
@@ -7823,7 +7776,6 @@ static void nsk_pick_window_geometry(int *win_x, int *win_y,
 		 * gui/window.inc:.getScreenWorkingArea). fn 48.4 -> title height.
 		 * The second syscall MUST list ebx as clobbered or GCC may keep the
 		 * work-area value cached in ebx and read garbage back. */
-		extern void kolibri_window_furniture(int *w, int *h);
 		unsigned int wa_x = 0, wa_y = 0, skin_h = 0, b_io = 4;
 		int left, right, top, bottom, ww, wh;
 		int furn_w = 9, furn_h = 0;
@@ -8073,10 +8025,25 @@ main(int argc, char** argv)
 		char b[40];
 		nsk_cpu_detect();
 		nsk_prof_init();	/* needs CPUID to have been probed */
+		/* settings.cfg prof_zones:1 -- an autotest run records the
+		 * zone profile from the start, so the "page load" dump splits
+		 * CSS into parse, selection and var() (the Done line cannot). */
+		if (nsk_test_mode && nsk_prof_have_tsc &&
+		    nsk_scan_cfg_flag(nsk_base_dir, argc, argv, "prof_zones",
+				      false)) {
+			nsk_test_prof_zones = true;
+			nsk_log("PROF on (prof_zones)\n");
+		}
 		sprintf(b, "CPU sse2=%d hz=%u\n", nsk_cpu_has_sse2,
 				nsk_cpu_hz);
 		nsk_log(b);
 	}
+
+	/* PSA's seed, from the profile or in a thread, so the first DNS
+	 * query or TLS handshake does not wait seconds for jitterentropy.
+	 * The window process makes no connections. */
+	if (nsk_split_role != NSK_SPLIT_SHELL)
+		nsk_random_early(nsk_profile_path());
 
 	/* Which BUILD wrote this log.
 	 *
@@ -8247,7 +8214,6 @@ main(int argc, char** argv)
 				}
 			}
 		}
-		extern int kolibri_borderless;
 
 		/* the shell draws its own caption: see kolibri_split.c */
 		kolibri_borderless = 1;
@@ -8345,11 +8311,6 @@ main(int argc, char** argv)
 	 * surface every decoded image bitmap fails to allocate. */
 	{
 		struct nsfb_surface_rtns_s;
-		extern void _nsfb_register_surface(int type,
-				const struct nsfb_surface_rtns_s *rtns,
-				const char *name);
-		extern const struct nsfb_surface_rtns_s ram_rtns;
-		extern const struct nsfb_surface_rtns_s kolibri_rtns;
 		_nsfb_register_surface(NSFB_SURFACE_RAM, &ram_rtns, "ram");
 		_nsfb_register_surface(NSFB_SURFACE_KOLIBRI, &kolibri_rtns, "kolibri");
 	}
@@ -8380,8 +8341,6 @@ main(int argc, char** argv)
 		    fewidth, feheight, nsk_split->max_w, nsk_split->max_h);
 		  nsk_log(b); }
 	} else {
-		extern int kolibri_win_x, kolibri_win_y;
-
 		nsk_pick_window_geometry(&kolibri_win_x, &kolibri_win_y,
 					 &fewidth, &feheight);
 	}
@@ -8529,8 +8488,6 @@ main(int argc, char** argv)
 		 * pointing at a moment before the run began -- and the load
 		 * time it feeds is unsigned. See the wallclock print. */
 		if (nsk_test_mode) {
-			extern unsigned int nsk_paint_boxes_hwm;
-
 			nsk_test_start_cs = nsk_now_cs();
 			nsk_test_loaded = false;
 			nsk_test_loaded_cs = 0;
@@ -8561,7 +8518,10 @@ main(int argc, char** argv)
 			 * zone for nothing, and nsk_status_set() would stamp
 			 * "[PROF] " across the status bar of every captured
 			 * screenshot. F12 profiles interactively instead. */
-			nsk_prof_enabled = 0;
+			nsk_prof_enabled = nsk_test_prof_zones ? 1 : 0;
+			{
+				nsq_prof_enabled = nsk_prof_enabled;
+			}
 			framebuffer_schedule(300, nsk_test_tick, NULL);
 		}
 

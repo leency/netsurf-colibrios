@@ -31,6 +31,7 @@
 #include "javascript/quickjs/nsk_forms.h"
 #include "quickjs/private.h"
 #include "quickjs/prototype.h"
+#include "javascript/quickjs/qjs.h"
 
 /* ---- ColibriOS minimal querySelector(All) --------------------------------
  * A small, dependency-free CSS selector matcher covering the selectors real
@@ -2083,8 +2084,6 @@ static bool nsk_qsa_walk_anchored(JSContext *ctx, dom_node *root,
  * The table lives in qjs_prof.c, next to the other profiling tables, with
  * the dump (QSATOP) that Window.bnd's slow-dispatch report calls.
  */
-extern void nsk_qsa_census(const char *sel, size_t sel_len, int first_only,
-			   unsigned int hits);
 
 JSValue nsk_query_selector(JSContext *ctx, dom_node *root,
 		const char *sel, size_t sel_len, bool first_only)

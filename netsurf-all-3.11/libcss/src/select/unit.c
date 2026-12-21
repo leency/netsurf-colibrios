@@ -13,6 +13,10 @@
 #include "propget.h"
 #include "unit.h"
 
+/* Documented in libcss/unit.h. */
+css_fixed css_unit_cq_basis;
+uint32_t css_unit_cq_font_hits;
+
 /**
  * Map viewport-relative length units to either vh or vw.
  *

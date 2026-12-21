@@ -44,6 +44,7 @@
 // Note, this is *ONLY* so that we can abort cleanly during shutdown of the cache
 #include "content/content_protected.h"
 #include "content/content_factory.h"
+#include "kolibrios/kolibri_debug.h"
 
 typedef struct hlcache_entry hlcache_entry;
 typedef struct hlcache_retrieval_ctx hlcache_retrieval_ctx;
@@ -443,7 +444,7 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 	if (effective_type != NULL &&
 	    ctx->accepted_types == CONTENT_SCRIPT &&
 	    hlcache_script_type_lenient(effective_type, &script_type)) {
-		{ extern void nsk_log(const char *); char b[300];
+		{ char b[300];
 		  snprintf(b, sizeof(b),
 		    "HLCSCRIPT eff=[%.60s] -> text/javascript url=%.180s\n",
 		    lwc_string_data(effective_type),
@@ -495,7 +496,7 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 	} else if (type == CONTENT_NONE &&
 			(ctx->flags & HLCACHE_RETRIEVE_MAY_DOWNLOAD)) {
 		/* Unknown type, or an attachment, and we can download */
-		{ extern void nsk_log(const char *); char b[300];
+		{ char b[300];
 		  snprintf(b, sizeof(b),
 		    "HLCDOWNLOAD attach=%d eff=[%.40s] url=%.180s\n",
 		    attachment ? 1 : 0,
@@ -520,7 +521,7 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 		error = NSERROR_NEED_DATA;
 	} else {
 		/* Unacceptable type: report error */
-		{ extern void nsk_log(const char *); char b[400];
+		{ char b[400];
 		  const char *ct = llcache_handle_get_header(ctx->llcache,
 		                                             "Content-Type");
 		  snprintf(b, sizeof(b),

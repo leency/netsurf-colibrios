@@ -76,6 +76,7 @@
 
 #include "desktop/gui_internal.h"
 #include "desktop/knockout.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* Define to enable knockout debug */
 #undef KNOCKOUT_DEBUG
@@ -218,7 +219,6 @@ static void
 nsk_knockout_trace(const char *what, const struct redraw_context *ctx,
 		   void *ret)
 {
-	extern void nsk_log(const char *);
 	static int budget = 4000;
 	char b[120];
 

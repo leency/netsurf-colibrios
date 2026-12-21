@@ -11,6 +11,7 @@
 #include "content/fetchers/nsk_request.h"
 
 #ifndef NSK_HOST_TEST
+#include <sys/ksys.h>
 #include "utils/useragent.h"
 #else
 /* Host test build: no NetSurf core, no ColibriOS syscalls. */
@@ -48,9 +49,7 @@ static const char *nsk_sys_accept_language(void)
 #ifdef NSK_HOST_TEST
 	return "en-US,en;q=0.5";
 #else
-	int lang;
-	__asm__ __volatile__("int $0x40" : "=a"(lang) : "a"(26), "b"(5));
-	switch (lang) {
+	switch ((int) _ksys_get_lang()) {
 	case 1:  return "en-US,en;q=0.5";
 	case 2:  return "fi,en;q=0.8";
 	case 3:  return "de,en;q=0.8";

@@ -333,7 +333,6 @@ uint64_t nsk_hires_ns(void)
 			}
 
 			if (hz != was && log_budget > 0) {
-				extern void nsk_log(const char *);
 				char b[96];
 
 				log_budget--;

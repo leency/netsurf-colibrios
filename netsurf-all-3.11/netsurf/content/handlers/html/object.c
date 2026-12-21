@@ -51,6 +51,7 @@
 #include "html/dom_event.h"
 #include "html/object.h"
 #include "image/video.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* break reference loop */
 static void html_object_refresh(void *p);
@@ -394,7 +395,7 @@ static void html_object_settle_cb(void *pw)
 	 * condition css.c and script.c open the gate on. */
 	if (c->base.status == CONTENT_STATUS_LOADING &&
 	    html_can_begin_conversion(c)) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--;
 			nsk_log("CONVGATE reopened by object\n"); } }
 		html_begin_conversion(c);
@@ -520,7 +521,7 @@ static void html_object_pending_loads_cb(void *pw)
 		/* Failures bypass the budget: they are rare, and the one that
 		 * matters (a media element's `error`) comes long after sixty
 		 * image loads have used it up. */
-		{ extern void nsk_log(const char *); static int budget = 60;
+		{ static int budget = 60;
 		  if (budget > 0 || ok == false) { char b[180];
 			if (budget > 0) budget--;
 			snprintf(b, sizeof(b),
@@ -627,7 +628,7 @@ void html_object_replay_load(html_content *c, dom_node *node)
 			continue;
 		}
 
-		{ extern void nsk_log(const char *); static int budget = 30;
+		{ static int budget = 30;
 		  if (budget > 0) { char b[160]; budget--;
 			snprintf(b, sizeof(b),
 			  "OBJLOAD replay node=%p was=%p %.90s\n",
@@ -780,7 +781,7 @@ html_object_callback(hlcache_handle *object,
 		 * a page that never finished loading. */
 		switch (event->type) {
 		case CONTENT_MSG_DONE:
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 60;
 			  if (budget > 0) { char b[120]; budget--;
 				snprintf(b, sizeof(b),
@@ -949,7 +950,7 @@ html_object_callback(hlcache_handle *object,
 		 * invisible until a hover, an F8, or a late stylesheet's
 		 * full re-box painted the screen. A rectangle repaint is
 		 * exactly what a finished object costs; do it. */
-		{ extern void nsk_log(const char *); static int budget = 2000;
+		{ static int budget = 2000;
 		  const char *u = nsurl_access(hlcache_handle_get_url(object));
 		  if (budget > 0 && strncmp(u, "data:image/svg", 14) == 0) {
 			int bx = 0, by = 0; char b[160];
@@ -1262,7 +1263,7 @@ html_object_callback(hlcache_handle *object,
 	 * load, and every re-box replays the whole set. Flushed writes at
 	 * ~0.5ms each, so this belongs in the hot sink with the rest of the
 	 * per-object churn (see nsk_log_hot). */
-	{ extern void nsk_log_hot(const char *); char b[120];
+	{ char b[120];
 	  snprintf(b, sizeof(b),
 	    "OBJEV type=%d box=%p status=%d active=%d\n",
 	    (int) event->type, (void *) box,
@@ -1634,7 +1635,7 @@ html_fetch_object_i(html_content *c,
 				pool->next = c->object_list;
 				c->object_list = pool;
 				c->num_objects++;
-				{ extern void nsk_log(const char *); char b[140];
+				{ char b[140];
 				  snprintf(b, sizeof(b),
 				    "OBJPOOL hit box=%p done=%d interim=%d "
 				    "active=%d %.60s\n",
@@ -1726,7 +1727,7 @@ html_fetch_object_i(html_content *c,
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 	}
 
-	{ extern void nsk_log(const char *); char b[160];
+	{ char b[160];
 	  snprintf(b, sizeof(b),
 	    "OBJFETCH new obj=%p box=%p hl=%p active=%d %.60s\n",
 	    (void *) object, (void *) box, (void *) object->content,
@@ -1760,7 +1761,7 @@ html_object_script_callback(hlcache_handle *object,
 
 	switch (event->type) {
 	case CONTENT_MSG_DONE:
-		{ extern void nsk_log(const char *); char b[100];
+		{ char b[100];
 		  snprintf(b, sizeof(b),
 		    "OBJSCRIPT done obj=%p code=%d ty=%d %dx%d\n",
 		    (void *) o, (int) content_get_http_code(object),
@@ -1790,7 +1791,7 @@ html_object_script_callback(hlcache_handle *object,
 		break;
 
 	case CONTENT_MSG_ERROR:
-		{ extern void nsk_log(const char *); char b[64];
+		{ char b[64];
 		  snprintf(b, sizeof(b), "OBJSCRIPT error obj=%p\n",
 		    (void *) o); nsk_log(b); }
 		hlcache_handle_release(object);
@@ -1859,7 +1860,7 @@ html_fetch_object_for_node(html_content *c,
 	c->object_list = object;
 	c->num_objects++;
 
-	{ extern void nsk_log(const char *); char b[160];
+	{ char b[160];
 	  snprintf(b, sizeof(b),
 	    "OBJSCRIPT new obj=%p node=%p hl=%p len=%u %.40s\n",
 	    (void *) object, (void *) node, (void *) object->content,
@@ -1899,7 +1900,7 @@ html_object_abandon_script_fetch(html_content *c,
 			continue;
 		}
 
-		{ extern void nsk_log(const char *); char b[220];
+		{ char b[220];
 		  snprintf(b, sizeof(b),
 		    "IMGSUPERSEDE node=%p was=%.90s now=%.90s\n",
 		    (void *) node,
@@ -2099,7 +2100,7 @@ void html_object_adopt_interim(html_content *c, struct box *box,
 						o);
 		box->object = o->interim;
 
-		{ extern void nsk_log(const char *); static int budget = 3000;
+		{ static int budget = 3000;
 		  if (budget > 0) { budget--; char b[96];
 			snprintf(b, sizeof(b), "OBJINTERIM box=%p obj=%p %s\n",
 				 (void *) box, (void *) o,

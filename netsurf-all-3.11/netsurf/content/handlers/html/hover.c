@@ -48,6 +48,7 @@
 #include "html/object.h"
 #include "html/private.h"
 #include "html/style_features.h"
+#include "kolibrios/kolibri_debug.h"
 
 /**
  * Boxes re-selected for one change of hover state before the fast path
@@ -104,9 +105,6 @@ enum hover_diff {
  * whose value cannot be compared exactly (a list behind a pointer that is
  * allocated per style) counts as different.
  */
-
-extern const char *nsk_hover_diff_prop;
-extern int nsk_hover_diff_pseudo;
 
 #define DIFF_ENUM(getter)						\
 	do {								\
@@ -853,7 +851,7 @@ static void hover_repoint_borrowed(struct box *self,
 	 * it never stays behind, whatever shape the walk above met. */
 	if (!reached && self->inline_end->style == from &&
 	    (self->inline_end->flags & STYLE_OWNED) == 0) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--; char lb[96];
 			snprintf(lb, sizeof(lb),
 				 "HOVER run unreached self=%p end=%p par=%p/%p\n",
@@ -1445,7 +1443,6 @@ static void hover_check_unboxed(struct hover_walk *w, struct box *box)
 						false);
 					if (d != CSS_DISPLAY_NONE &&
 					    d != CSS_DISPLAY_CONTENTS) {
-						extern void nsk_log(const char *);
 						static int budget = 20;
 
 						if (budget > 0) {
@@ -1676,7 +1673,6 @@ static bool hover_restyle_element(struct hover_walk *w, dom_node *node)
 	 * and whatever the allocator put there since is not for restyling.
 	 * Said once, so a recurrence is visible in the log. */
 	if (box->node != node) {
-		extern void nsk_log(const char *);
 		static int budget = 8;
 
 		if (budget > 0) {
@@ -1830,8 +1826,7 @@ static dom_node *hover_chain_top(dom_node *from, dom_node *to)
 	 * html_style_features_* is where that would live -- and climb only
 	 * then. No page seen so far styles `html:hover`. */
 	if (n != NULL && to == NULL) {
-		{ extern void nsk_log(const char *);
-		  extern int nsk_log_hot_enabled;
+		{
 		  static int budget = 20;
 		  if (budget > 0 && nsk_log_hot_enabled) { budget--;
 			dom_string *nm = NULL;
@@ -2052,7 +2047,6 @@ static void hover_invalidate_chain(html_content *html,
 			 * carrier). No line for this element at all means
 			 * the drop came from another caller. */
 			if (narrow == false) {
-				extern void nsk_log(const char *);
 				static int budget = 150;
 
 				if (budget > 0) {
@@ -2137,7 +2131,6 @@ void html_restyle_inplace_forget(void)
 
 static void inplace_trace(const char *what, dom_node *node)
 {
-	extern void nsk_log(const char *);
 	static int budget = 60;
 	dom_string *nm = NULL;
 	char b[96];
@@ -2265,7 +2258,6 @@ void html_hover_update(html_content *html, dom_node *node)
 	hover_restyle_chain(&w, node, was);
 
 	{
-		extern void nsk_log(const char *);
 		static int budget = 200;
 		int used = HOVER_RESTYLE_BUDGET - w.budget;
 

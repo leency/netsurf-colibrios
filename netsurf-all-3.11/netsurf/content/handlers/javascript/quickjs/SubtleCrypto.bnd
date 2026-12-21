@@ -23,6 +23,9 @@ prologue SubtleCrypto()
 #include "mbedtls/private/pkcs5.h"
 #include "psa/crypto.h"
 
+/* frontends/kolibrios/kolibri_random.c: psa_crypto_init() once the seed is ready */
+int nsk_psa_init(void);
+
 /* RFC 5869 on mbedtls_md_hmac: mbedTLS 4 dropped hkdf.c. */
 static int nsk_hkdf(const mbedtls_md_info_t *md,
 		    const unsigned char *salt, size_t saltlen,
@@ -642,7 +645,7 @@ method SubtleCrypto::___pbkdf2()
 	}
 
 	/* md runs on PSA in mbedTLS 4; idempotent */
-	ret = psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+	ret = nsk_psa_init();
 	if (ret == 0) {
 		ret = mbedtls_pkcs5_pbkdf2_hmac_ext(mbedtls_md_get_type(info),
 				pw == NULL ? (const unsigned char *)"" : pw,
@@ -705,7 +708,7 @@ method SubtleCrypto::___hkdf()
 			"out of memory");
 	}
 
-	ret = psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+	ret = nsk_psa_init();
 	if (ret == 0)
 		ret = nsk_hkdf(md,
 			salt == NULL ? (const unsigned char *)"" : salt,

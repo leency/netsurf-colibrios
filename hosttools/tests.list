@@ -1,0 +1,120 @@
+# Host tests run by ./run-all.sh, one per line:
+#
+#   name [build-script [run command...]]
+#
+# The build script defaults to build-<name>.sh and the run command to
+# ./<name>.exe. "-" as the build script: nothing to build. "-" as the run
+# command: the build script runs the test itself. A test passes when both
+# exit 0. Build scripts and run commands see $TCC and $HOSTCC (run-all.sh).
+#
+# Only harnesses that check themselves belong here. Tools that want an input
+# file or just print values (asdump, csstime, hasperf, flextest, ...) do not.
+# Tests that take more than a few minutes go to tests-slow.list.
+
+# --- CSS: libcss selection, parsing, the rewrite pipeline ---
+adcsstest
+artest
+atproptest
+attrtest
+bgcliptest
+bgshtest
+bgsztest
+calcpadtest
+cbpadtest
+cgtest
+cloaktest
+cntrtest
+cpincr
+cpinline
+cptheme
+csstest
+declsplit
+deftest
+envtest
+hastest
+hgtvar
+hovertest
+insettest
+istest
+kftest
+layertest
+ldtest
+logtest
+mathfntest
+maxvartest
+mqcrash
+mqtest
+nottest
+objpos
+parttest
+phhas
+phtest
+qtest
+radtest
+rcstest
+revtest
+scopetest
+seltest
+shadtest
+sharetest
+slottest
+spinline
+srtest
+statetest
+supptest
+sztest
+tainttest
+tdtest
+tfctest
+tftrans
+tshadowtest
+urangetest
+varstest
+vartest
+wbtest
+zidxtest
+ztest
+bstest		build-bstest.sh		-	# compiles the objects logtest links
+libcss-tests	build-libcss-tests.sh	sh ./run-libcss-tests.sh
+
+# --- DOM, HTML parser, SVG ---
+domtest
+enttest
+fragtest
+qsatest
+spritetest
+sprtest
+svgcolortest
+svgpaintparse
+svgpartest
+svgusetest
+svgparse	build-svgparse.sh	./svgparsetest.exe
+
+# --- JavaScript: QuickJS, bindings, polyfill ---
+jstests		build-qjstest.sh	sh ./run-jstests.sh	# builds the qjstest.exe jsfixtest runs
+jsfixtest
+modbc
+modscantest
+utf8test
+nafmsg		build-nafmsg.sh		-
+wasmtest	build-wasmtest.sh	./wasmtest.exe wasmtest.js
+wasmbulk	build-wasmbulk.sh	-
+idbtest		-	sh ./run-idbtest.sh
+polytest	-	node polytest.js
+ettest		-	node ettest.js
+mutobstest	-	node mutobstest.js
+traversaltest	-	node traversaltest.js
+utf8jstest	-	node utf8jstest.js
+
+# --- fetchers, decoders, frontend ---
+brtest
+bsmergetest
+gztest
+mptest
+settest
+sftest
+adbtest		build-adbtest.sh	-
+frametest	-	$TCC -Ishimh -I../netsurf-all-3.11/netsurf/content/fetchers ../netsurf-all-3.11/netsurf/content/fetchers/nsk_framing.c -run frametest.c
+proxytest	-	$TCC -Ishimh -I../netsurf-all-3.11/netsurf/content/fetchers ../netsurf-all-3.11/netsurf/content/fetchers/nsk_proxy.c -run proxytest.c
+rqtest		-	$TCC -Ishimh -DNSK_HOST_TEST -I../netsurf-all-3.11/netsurf/content/fetchers -I../netsurf-all-3.11/netsurf -run rqtest.c
+oftest		-	$TCC -Ishimh -I../netsurf-all-3.11/netsurf -run oftest.c

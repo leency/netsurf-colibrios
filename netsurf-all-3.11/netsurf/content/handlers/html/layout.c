@@ -74,6 +74,8 @@
 #include "html/layout_internal.h"
 #include "html/table.h"
 #include "kolibrios/kolibri_prof.h"
+#include "content/fetchers/https_kolibri.h"
+#include "kolibrios/kolibri_debug.h"
 
 /** Array of per-side access functions for computed style margins. */
 const css_len_func margin_funcs[4] = {
@@ -3448,6 +3450,16 @@ static struct box *lh__clear_stop;
 /** ...and whether the float it clears was placed inside that same run. */
 static bool lh__clear_in_run;
 
+/**
+ * Absolute/fixed boxes take no part in margin collapsing. Their margin[] is
+ * also stale here (filled by the last abs layout), so amazon's cards got
+ * the header's 22px margin-bottom only on some reflows and jumped.
+ */
+static inline bool lh__margin_out_of_flow(const struct box *box)
+{
+	return box->style != NULL && lh__box_is_absolute(box);
+}
+
 static struct box*
 layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 			 struct box *box,
@@ -3648,7 +3660,9 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 				 * Go up to first ancestor with a sibling. */
 				do {
 					/* Apply bottom margin */
-					if (*max_pos_margin <
+					if (lh__margin_out_of_flow(box))
+						;
+					else if (*max_pos_margin <
 							box->margin[BOTTOM])
 						*max_pos_margin =
 							box->margin[BOTTOM];
@@ -3696,7 +3710,9 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
 			}
 
 			/* Apply bottom margin */
-			if (*max_pos_margin < box->margin[BOTTOM])
+			if (lh__margin_out_of_flow(box))
+				;
+			else if (*max_pos_margin < box->margin[BOTTOM])
 				*max_pos_margin = box->margin[BOTTOM];
 			else if (*max_neg_margin < -box->margin[BOTTOM])
 				*max_neg_margin = -box->margin[BOTTOM];
@@ -4483,7 +4499,7 @@ void layout_block_add_scrollbar(struct box *box, int which)
 		 * reserved strip is 16px and appears/disappears between two
 		 * consecutive layouts; these are the only two inputs to that
 		 * decision, so one of them is flipping. */
-		{ extern void nsk_log(const char *); static int budget = 80;
+		{ static int budget = 80;
 		  if (budget > 0) { budget--; char b[160];
 			dom_string *id = NULL;
 			if (box->node != NULL) {
@@ -5714,7 +5730,6 @@ layout_text_box_split(html_content *content,
 	if ((split_box->type != BOX_TEXT && split_box->type != BOX_INLINE) ||
 	    split_box->text == NULL || split_box->children != NULL ||
 	    new_length > split_box->length) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 
 		if (budget > 0) {
@@ -8028,7 +8043,6 @@ layout_line_inner(struct box *first,
 			 * ~10 minutes into a load, with nothing else to go
 			 * on). */
 			if (b->width == UNKNOWN_WIDTH) {
-				extern void nsk_log(const char *);
 				char lb[220];
 
 				snprintf(lb, sizeof(lb),
@@ -9181,7 +9195,6 @@ static void layout_box_node_desc(const struct box *b, char *out, size_t outsz)
 static bool layout_block_context_child_ok(const struct box *block,
 		const struct box *box)
 {
-	extern void nsk_log(const char *);
 	static int budget = 20;
 	char b[320], nd[64], pd[64], bd[64];
 	const struct box *p;
@@ -9296,7 +9309,6 @@ static bool layout_box_is_empty_in_flow(const struct box *box)
 static void layout_block_context_escaped(const struct box *block,
 		const struct box *at, int depth)
 {
-	extern void nsk_log(const char *);
 	static int budget = 20;
 	char b[200], bd[64];
 
@@ -9358,7 +9370,6 @@ bool layout_block_context(
 	 * with no select in it, and the interpreter tick that normally
 	 * drains is asleep for the whole of it. Self-limited to 30 ms. */
 	{
-		extern void nsk_net_drain_maybe(void);
 		static unsigned int nsk_layout_drain_n;
 
 		if ((++nsk_layout_drain_n & 63u) == 0)
@@ -9382,7 +9393,6 @@ bool layout_block_context(
 	 * the size of nothing for one frame beats killing the browser.
 	 */
 	if (block->width == UNKNOWN_WIDTH || block->width == AUTO) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 
 		if (budget > 0) {
@@ -10047,7 +10057,9 @@ bool layout_block_context(
 				}
 
 				/* Apply bottom margin */
-				if (max_pos_margin < box->margin[BOTTOM])
+				if (lh__margin_out_of_flow(box))
+					;
+				else if (max_pos_margin < box->margin[BOTTOM])
 					max_pos_margin = box->margin[BOTTOM];
 				else if (max_neg_margin < -box->margin[BOTTOM])
 					max_neg_margin = -box->margin[BOTTOM];
@@ -10180,7 +10192,9 @@ bool layout_block_context(
 			margin_collapse = NULL;
 		}
 
-		if (max_pos_margin < box->margin[BOTTOM])
+		if (lh__margin_out_of_flow(box))
+			;
+		else if (max_pos_margin < box->margin[BOTTOM])
 			max_pos_margin = box->margin[BOTTOM];
 		else if (max_neg_margin < -box->margin[BOTTOM])
 			max_neg_margin = -box->margin[BOTTOM];
@@ -10805,7 +10819,6 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
 	if (containing_block->width == UNKNOWN_WIDTH ||
 	    containing_block->width == AUTO ||
 	    containing_block->height == AUTO) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 
 		if (budget > 0) {
@@ -11254,7 +11267,6 @@ layout_absolute(struct box *box,
 
 	/* TEMPORARY (gameLive: the canvases lay out 500x0). */
 	if (box->node != NULL) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 		dom_html_element_type tt = 0;
 		dom_html_element_get_tag_type(box->node, &tt);
@@ -11323,7 +11335,7 @@ layout_absolute(struct box *box,
 	if (box->max_width == UNKNOWN_MAX_WIDTH && content != NULL) {
 		layout_minmax_block(box, content->font_func, content);
 
-		{ extern void nsk_log(const char *); char b[120];
+		{ char b[120];
 		  static int budget = 40;
 
 		  if (budget > 0) {
@@ -11815,7 +11827,6 @@ layout_absolute(struct box *box,
 
 	/* TEMPORARY (gameLive). */
 	if (box->node != NULL) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 		dom_html_element_type tt = 0;
 		dom_html_element_get_tag_type(box->node, &tt);
@@ -12531,7 +12542,7 @@ layout_position_relative(
 				CSS_POSITION_RELATIVE) {
 			layout_compute_relative_offset(
 					unit_len_ctx, box, &x, &y);
-			{ extern void nsk_log(const char *);
+			{
 			  static int rellog;
 			  if ((x != 0 || y != 0) && rellog < 30) {
 				char b[100];
@@ -12954,7 +12965,6 @@ static void layout_calculate_descendant_bboxes(
 	 * is wrong for ever. BBOXUNK names it so the real gap can be found.
 	 */
 	if (box->width == UNKNOWN_WIDTH || box->height == AUTO) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 		char b[200];
 
@@ -13217,7 +13227,6 @@ static int layout_rejoin_text_splits(html_content *content, struct box *box)
 		 * copy in lets the block walk climb out of it. Take it out. */
 		if ((child->flags & CLONE) && child->type != BOX_TEXT &&
 		    child->type != BOX_INLINE) {
-			extern void nsk_log(const char *);
 			static int budget = 20;
 			bool shared = child->prev != NULL &&
 					child->children != NULL &&
@@ -13418,7 +13427,6 @@ bool layout_document(html_content *content, int width, int height)
 	/* Recounted by layout_position_absolute() below. */
 	content->has_fixed_boxes = false;
 	{
-		extern void html_redraw_pins_reset(const html_content *html);
 		html_redraw_pins_reset(content);
 	}
 	content->nsk_nfixed = 0;
@@ -13426,8 +13434,6 @@ bool layout_document(html_content *content, int width, int height)
 	/* Styles or tree changed enough to need layout: every cached stacking
 	 * verdict in redraw.c is suspect now (see nsk_stack_cache()). */
 	{
-		extern uint32_t nsk_stack_cache_gen;
-
 		nsk_stack_cache_gen++;
 	}
 	/* The root box stands in for the initial containing block here, but

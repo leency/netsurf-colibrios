@@ -98,4 +98,8 @@ void html_restyle_inplace_forget(void);
 void html_focus_restyle(struct html_content *html, struct dom_node *was,
 			struct dom_node *now);
 
+extern const char *nsk_hover_diff_prop;
+extern int nsk_hover_diff_pseudo;
+extern const char *nsk_inlstyle_why;
+
 #endif

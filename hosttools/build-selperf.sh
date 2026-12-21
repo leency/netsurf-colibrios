@@ -40,8 +40,9 @@ compile "-I$B/libcss/include -I$B/libcss/src -I$B/libwapcaplet/include \
 $TCC -o selperf.exe $COMMON \
 	-I$B/libcss/include -I$B/libcss/src -I$B/libwapcaplet/include \
 	-I$B/libparserutils/include \
-	-I$B/netsurf \
+	-I$B/netsurf -I$B/netsurf/include -I$B/netsurf/content/handlers \
 	selperf.c $B/netsurf/content/handlers/css/customprops.c \
+	$B/netsurf/content/handlers/html/gradient.c $B/netsurf/utils/talloc.c \
 	nsk_stub.c "$OBJ"/*.o
 
 echo "built selperf.exe ($n objects)"

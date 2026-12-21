@@ -42,6 +42,7 @@
 #include "image/rsvg.h"
 #include "image/svg.h"
 #include "image/webp.h"
+#include "image/video.h"
 #include "image/image.h"
 
 /**

@@ -40,6 +40,7 @@
 #include "content/fetchers.h"
 
 #include "html/private.h"
+#include "kolibrios/kolibri_debug.h"
 
 typedef struct html_css_fetcher_item {
 	uint32_t key;
@@ -101,7 +102,7 @@ static void *html_css_fetcher_setup(struct fetch *parent_fetch, nsurl *url,
 	path = nsurl_get_component(url, NSURL_PATH);
 	/* The path must exist */
 	if (path == NULL) {
-		{ extern void nsk_log(const char *); nsk_log("XNSCSS nopath\n"); }
+		{ nsk_log("XNSCSS nopath\n"); }
 		return NULL;
 	}
 
@@ -111,7 +112,7 @@ static void *html_css_fetcher_setup(struct fetch *parent_fetch, nsurl *url,
 
 	/* There must be at least one item */
 	if (items == NULL) {
-		{ extern void nsk_log(const char *); char b[64];
+		{ char b[64];
 		  sprintf(b, "XNSCSS noitems key=%u\n", key); nsk_log(b); }
 		return NULL;
 	}
@@ -128,7 +129,7 @@ static void *html_css_fetcher_setup(struct fetch *parent_fetch, nsurl *url,
 
 	/* We must have found the item */
 	if (found == NULL) {
-		{ extern void nsk_log(const char *); char b[96];
+		{ char b[96];
 		  sprintf(b, "XNSCSS notfound key=%u first=%u\n",
 		    key, items->key); nsk_log(b); }
 		return NULL;
@@ -136,7 +137,7 @@ static void *html_css_fetcher_setup(struct fetch *parent_fetch, nsurl *url,
 
 	ctx = calloc(1, sizeof(*ctx));
 	if (ctx == NULL) {
-		{ extern void nsk_log(const char *); nsk_log("XNSCSS nomem\n"); }
+		{ nsk_log("XNSCSS nomem\n"); }
 		return NULL;
 	}
 

@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")"
 
 B=../netsurf-all-3.11/netsurf
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 WORK=obj-adbtest
 
 rm -rf "$WORK"
@@ -38,7 +38,7 @@ example.org##.banner
 127.0.0.1 localhost
 LIST
 
-python ../tools/build-adblock.py "$WORK/list.txt" -o "$WORK/adblock.dat"
+$(command -v python || echo python3) ../tools/build-adblock.py "$WORK/list.txt" -o "$WORK/adblock.dat"
 
 $TCC -o "$WORK/adbtest.exe" adbtest.c \
 	"$B/frontends/kolibrios/kolibri_adblock.c" -I"$WORK"

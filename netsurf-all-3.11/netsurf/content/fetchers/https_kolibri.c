@@ -75,14 +75,13 @@
 #include "nsk_request.h"
 #include "nsk_adns.h"
 #include "nsk_websocket.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* Retry a Cloudflare-challenged h2 navigation over HTTP/1.1 (CFWALL).
  * Off: the h2 fingerprint it worked around is fixed, and pinning a host
  * to h1 made Cloudflare refuse the cf_clearance its own challenge issued
  * (rutracker login.php looped on 403). */
 #define NSK_CFWALL_H1_RETRY 0
-
-extern void nsk_log(const char *str);
 
 /* ---- asynchronous resolver ----------------------------------------------
  *
@@ -511,13 +510,9 @@ static int tls_global_init(void)
 
 	/* mbedTLS 4: all TLS randomness comes from PSA (seeded by kos_rng.c),
 	 * there is no conf RNG any more. Idempotent. */
-	{
-		psa_status_t ps = psa_crypto_init();
-		if (ps != PSA_SUCCESS) {
-			char b[64]; sprintf(b, "TLS psa_crypto_init fail %d\n", (int)ps);
-			nsk_log(b);
-			return -1;
-		}
+	if (nsk_psa_init() != 0) {
+		nsk_log("TLS psa_crypto_init fail\n");
+		return -1;
 	}
 
 	ret = mbedtls_ssl_config_defaults(&g_conf, MBEDTLS_SSL_IS_CLIENT,
@@ -4276,6 +4271,10 @@ void nsk_net_drain_maybe(void)
 		https_drain_conns();
 		https_drain_h1();
 		nsk_netcpu_add(NSK_NETCPU_DRAIN, nt0);
+		/* Which load phase the drain ran inside (DRAINPH). */
+		if (nsk_load_running)
+			nsk_drain_phase_ns[nsk_load_cur] +=
+				nsk_prof_now() - nt0;
 	}
 	draining = 0;
 }

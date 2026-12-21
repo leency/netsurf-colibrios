@@ -72,6 +72,8 @@
 #ifndef NETSURF_HTML_BOX_CONSTRUCT_H
 #define NETSURF_HTML_BOX_CONSTRUCT_H
 
+#include "html/box.h"
+
 /**
  * Construct a box tree from a dom and html content
  *
@@ -237,6 +239,18 @@ bool box_extract_link(const struct html_content *content, const struct dom_strin
 void html_style_cache_drop(struct dom_node *n);
 
 /**
+ * Re-select elements whose cqw font-size was sized against the wrong width.
+ *
+ * Call after layout. Each such element gets the width of its nearest
+ * ancestor whose width does not depend on its content (a stand-in for the
+ * query container: container-type is not parsed), and a re-box of its
+ * subtree is scheduled when that differs from what its font was sized by.
+ *
+ * \param c The HTML content just laid out
+ */
+void html_cq_font_check(struct html_content *c);
+
+/**
  * Discard an element's on-demand selection -- the one made for it while it
  * had no box (html_computed_style_for_node()'s fallback).
  *
@@ -343,5 +357,11 @@ css_select_results *html_box_get_style(struct html_content *c,
 		const css_computed_style *root_style,
 		struct dom_node *n,
 		bool cache);
+
+void nsk_selmiss_dump(void);
+extern int nsk_selmiss_lines;
+extern unsigned int nsk_style_cache_dropped;
+extern const char *nsk_style_ctx;
+extern unsigned int nsk_style_ctx_gen;
 
 #endif

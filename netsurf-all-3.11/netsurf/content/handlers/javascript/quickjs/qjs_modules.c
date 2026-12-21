@@ -43,10 +43,7 @@
 #include "javascript/quickjs/nsk_jsfix.h"
 #include "kolibrios/kolibri_prof.h"
 #include "kolibrios/kolibri_status.h"
-
-/* content/fetchers/https_kolibri.h: service the sockets at a seam where no
- * bytecode runs (and so no interrupt handler would) */
-extern void nsk_net_drain_maybe(void);
+#include "content/fetchers/https_kolibri.h"
 
 /* Phase timings filled in by JS_EvalFunction()/js_link_module() (quickjs.c) */
 extern uint64_t nsk_qjs_evalfn_create_ns;

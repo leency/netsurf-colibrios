@@ -1,8 +1,11 @@
 #include "kolibrios/kolibri_debug.h"
 #include "kolibrios/kolibri_prof.h"
+#include "kolibrios/kolibri_alloc.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <dom/dom.h>
 
 /* Persistent on-disk log. The debug board is a fixed-size ring buffer that
    wraps (losing early lines) and is truncated when the app crashes, which
@@ -314,8 +317,6 @@ static void nsk_refcnt_bogus_report(void *obj, void *from, const char *what)
 	/* In an NSK_HEAP_GUARD=1 build the guard knows this block's history:
 	 * for a use-after-free, free= is the killer's return address. */
 	{
-		extern int nsk_heap_guard_query(void *ptr, uint32_t *seq,
-				uint32_t *site, uint32_t *free_site);
 		uint32_t seq = 0, site = 0, fsite = 0;
 		int state = nsk_heap_guard_query(obj, &seq, &site, &fsite);
 
@@ -334,9 +335,6 @@ static void nsk_refcnt_bogus_report(void *obj, void *from, const char *what)
 
 void nsk_install_refcnt_tripwire(void)
 {
-	extern void (*dom_refcnt_bogus_report)(void *obj, void *from,
-			const char *what);
-
 	dom_refcnt_bogus_report = nsk_refcnt_bogus_report;
 }
 
@@ -534,7 +532,6 @@ static int nsk_exc_regs_valid;
 
 void nsk_exc_save_regs(unsigned int *frame);
 void __attribute__((stdcall)) nsk_exc_handler(unsigned int code);
-extern void nsk_exc_trampoline(void);
 
 /* Not static, and not inlined into the trampoline: the asm below names both
  * symbols, and a static one is free to be renamed or dropped by the compiler.

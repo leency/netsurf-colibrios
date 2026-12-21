@@ -79,8 +79,7 @@
 #include "utils/corestrings.h"
 #include "kolibrios/kolibri_media.h"
 #include "image/video_mse.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 typedef struct nsvideo_content {
 	struct content base;

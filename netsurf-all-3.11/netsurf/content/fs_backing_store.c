@@ -64,6 +64,7 @@
 
 #if defined(_KOLIBRIOS)
 #include <sys/ksys.h>
+#include "kolibrios/kolibri_debug.h"
 #include "kolibrios/kolibri_thread.h"
 #include "kolibrios/kolibri_time.h"
 
@@ -766,7 +767,6 @@ static nserror store_evict(struct store_state *state)
 
 		nsu_getmonotonic_ms(&bs_t1);
 		if (bs_t1 - bs_t0 > 100) {
-			extern void nsk_log(const char *);
 			char b[160];
 
 			snprintf(b, sizeof(b),
@@ -1138,8 +1138,6 @@ static void control_maintenance(void *s)
 	 * CONTROL_MAINT_TIME), so the cost of the rewrite is read straight
 	 * off the log rather than inferred from SCHEDTOP. */
 	if (dirty) {
-		extern void nsk_log(const char *);
-		extern int nsk_log_enabled;
 		char b[120];
 
 		if (nsk_log_enabled) {
@@ -1510,8 +1508,6 @@ read_entries(struct store_state *state)
 	}
 	nsu_getmonotonic_ms(&t1);
 	{
-		extern void nsk_log(const char *);
-		extern int nsk_log_enabled;
 		char b[120];
 
 		if (nsk_log_enabled || p != end) {
@@ -1776,7 +1772,6 @@ write_control(struct store_state *state)
 static nserror
 read_control(struct store_state *state)
 {
-	extern void nsk_log(const char *);
 	nserror ret;
 	char *fname = NULL;
 	ksys_file_info_t info;
@@ -1850,7 +1845,6 @@ read_control(struct store_state *state)
 		/* unable to open control file */
 #if defined(_KOLIBRIOS)
 		{
-			extern void nsk_log(const char *);
 			char b[320];
 
 			snprintf(b, sizeof(b),
@@ -1885,7 +1879,6 @@ read_control(struct store_state *state)
 
 		if (tail != 0) {
 #if defined(_KOLIBRIOS)
-			extern void nsk_log(const char *);
 			char b[96];
 
 			snprintf(b, sizeof(b),
@@ -1904,7 +1897,6 @@ read_control(struct store_state *state)
 control_error: /* problem with the control file */
 #if defined(_KOLIBRIOS)
 	{
-		extern void nsk_log(const char *);
 		char b[96];
 
 		snprintf(b, sizeof(b), "BSCTRL ver=%u want=%u\n",
@@ -2512,13 +2504,8 @@ static void bs_worker(void)
 		 * did exactly that). */
 		check_ms += step;
 		if (check_ms >= 500) {
-			unsigned slot;
-
 			check_ms = 0;
-			__asm__ __volatile__ ("int $0x40" : "=a"(slot)
-					      : "a"(18), "b"(21),
-						"c"(bs_owner_pid));
-			if (slot == 0) {
+			if (_ksys_get_thread_slot(bs_owner_pid) == 0) {
 				_ksys_exit();
 			}
 		}
@@ -2545,16 +2532,14 @@ static int bs_worker_start(void)
 	bs_barrier();
 
 	/* Creating a thread moves keyboard focus to it (see the mouse
-	 * sampler in libnsfb): remember the active window, put it back. */
+	 * sampler in libnsfb): remember the active window (fn 18.7, no
+	 * ksys.h wrapper), put it back. */
 	__asm__ __volatile__ ("int $0x40" : "=a"(active_slot)
 			      : "a"(18), "b"(7));
 	tid = _ksys_create_thread(bs_worker,
 				  bs_worker_stack + sizeof(bs_worker_stack) - 16);
-	__asm__ __volatile__ ("int $0x40" :: "a"(18), "b"(3),
-			      "c"(active_slot));
+	_ksys_focus_window(active_slot);
 	{
-		extern void nsk_log(const char *);
-		extern int nsk_log_enabled;
 		char b[96];
 
 		if (nsk_log_enabled) {
@@ -2589,8 +2574,7 @@ static void bs_worker_shutdown(void)
 		_ksys_delay(1);
 	}
 	if (!bs_worker_gone) {
-		__asm__ __volatile__ ("int $0x40" :: "a"(18), "b"(18),
-				      "c"(bs_worker_tid));
+		_ksys_kill_by_pid(bs_worker_tid);
 	}
 	bs_worker_tid = -1;
 }
@@ -2641,8 +2625,6 @@ static void bs_reap(struct store_state *state)
 
 	nsu_getmonotonic_ms(&t1);
 	{
-		extern void nsk_log(const char *);
-		extern int nsk_log_enabled;
 		char b[120];
 
 		if (nsk_log_enabled) {

@@ -11,19 +11,20 @@ Q=../quickjs-ng
 FD=$(ls "$Q"/fdlibm/*.c | grep -v e_rem_pio2)
 W=../wasm3/source
 J=../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs
-CC=./mingw32/bin/gcc.exe
+CC=${HOSTCC:-./mingw32/bin/gcc.exe}
 
-if [ ! -x "$CC" ]; then
+if ! $CC --version >/dev/null 2>&1; then
 	echo "$CC missing -- run ./fetch-mingw.sh first." >&2
 	exit 1
 fi
 
-$CC -O1 -g -fno-strict-aliasing -I"$Q" -I"$W" -I"$J" -Dd_m3HasWASI=0 \
+$CC -O1 -g -fno-strict-aliasing -I"$Q" -I"$W" -I"$J" \
+	-I../netsurf-all-3.11/netsurf/frontends -Dd_m3HasWASI=0 \
 	-o wasmtest.exe \
 	wasmtest.c nsk_stub.c "$J/js_wasm.c" \
 	"$Q/quickjs.c" "$Q/libregexp.c" "$Q/libunicode.c" "$Q/dtoa.c" "$Q/nsk_pow.c" $FD \
 	"$W/m3_bind.c" "$W/m3_code.c" "$W/m3_compile.c" "$W/m3_core.c" \
 	"$W/m3_emit.c" "$W/m3_env.c" "$W/m3_exec.c" "$W/m3_function.c" \
-	"$W/m3_info.c" "$W/m3_module.c" "$W/m3_parse.c"
+	"$W/m3_info.c" "$W/m3_module.c" "$W/m3_parse.c" -lm
 
 echo "built wasmtest.exe"

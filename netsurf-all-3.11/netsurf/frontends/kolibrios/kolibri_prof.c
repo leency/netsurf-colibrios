@@ -27,6 +27,16 @@
 #include "kolibrios/kolibri_debug.h"
 #include "kolibrios/kolibri_prof.h"
 #include "kolibrios/kolibri_time.h"
+#include "content/fetch.h"
+#include "content/fetchers/https_kolibri.h"
+#include "css/select.h"
+#include "html/box_construct.h"
+#include "html/dom_event.h"
+#include "image/image_cache.h"
+#include "image/svg.h"
+#include "javascript/quickjs/qjs.h"
+#include "desktop/knockout.h"
+#include "kolibrios/schedule.h"
 
 int nsk_prof_enabled = 0;
 int nsk_prof_have_tsc = 0;
@@ -206,6 +216,7 @@ unsigned int nsk_loop_sched_ms = 0;
 unsigned int nsk_loop_evt_ms = 0;
 unsigned int nsk_loop_draw_ms = 0;
 uint64_t nsk_load_cycles[NSK_LOAD_COUNT];
+uint64_t nsk_drain_phase_ns[NSK_LOAD_COUNT];
 
 static uint64_t nsk_load_mark;		/* clock at the last phase switch */
 static uint64_t nsk_load_start_ns;	/* clock when the load began */
@@ -223,65 +234,17 @@ static const char *const load_name[NSK_LOAD_COUNT] = {
 static unsigned long long nsk_load_rx_start;
 static unsigned long long nsk_load_rx_last;
 
-/* Defined in content/fetchers/https_kolibri.c (plain HTTP goes through the
- * same accounting). */
-extern void nsk_tls_recv_counters(unsigned int *calls, unsigned int *empty,
-				  unsigned long long *bytes);
-
-/* Cranks of the fetch machinery; defined in content/fetch.c. */
-extern unsigned int nsk_fetch_poll_calls;
-extern unsigned int nsk_fetch_poll_fires;
-extern unsigned int nsk_fetch_arm_calls;
-extern unsigned int nsk_fetch_arm_skips;
-
-/* Scheduler behaviour; defined in kolibrios/schedule.c. */
-extern unsigned int nsk_sched_passes;
-extern unsigned int nsk_sched_fired;
-extern unsigned int nsk_sched_capped;
-extern unsigned int nsk_sched_timecap;
-extern unsigned int nsk_sched_overdue;
-extern unsigned int nsk_sched_ret0;
-extern unsigned int nsk_sched_empty;
-extern unsigned int nsk_sched_nodes;
-extern unsigned int nsk_sched_examined;
-extern void nsk_sched_top_reset(void);
-extern void nsk_sched_top_dump(void);
-extern void nsk_sched_queue_dump(void);
-
-/* JS timer / event-listener cost tables; defined in Window.bnd (generated)
- * and quickjs/qjs_events.c. */
-extern void nsk_jstimer_reset(void);
-extern void nsk_jstimer_dump(void);
-extern void nsk_jsevent_reset(void);
-extern void nsk_jsevent_dump(void);
-
-/* Flat JS sampling profiler; defined in javascript/quickjs/qjs_prof.c. */
-extern void nsk_jsprof_reset(void);
-extern void nsk_jsprof_dump(void);
-
-/* Dirty-note bookkeeping cost; defined in html/dom_event.c. */
-extern unsigned long long nsk_incnote_ns;
-extern unsigned int nsk_incnote_calls;
-extern unsigned int nsk_inc_dropped_detached;
-extern unsigned long long nsk_fetch_hop_ms;
-extern unsigned int nsk_fetch_hop_n;
-
-/* Opportunistic h2 drain; defined in content/fetchers/https_kolibri.c. */
-extern void nsk_net_drain_counters(unsigned int *calls,
-				   unsigned long long *bytes);
+/* Opportunistic h2 drain (nsk_net_drain_counters), since the load began. */
 static unsigned int nsk_load_drain_start;
 static unsigned long long nsk_load_drainb_start;
 
-/* Fetcher CPU buckets (ns); defined in content/fetchers/https_kolibri.c.
- * 7 = NSK_NETCPU_COUNT there; sized by hand because the enum lives in a
- * header this file has no other reason to pull in. */
+/* Fetcher CPU buckets (ns), nsk_netcpu_counters(): room for
+ * NSK_NETCPU_COUNT. */
 #define NSK_LOAD_NETCPU_N 10
-extern void nsk_netcpu_counters(unsigned long long out[], unsigned int *hs_n);
 static unsigned long long nsk_load_netcpu_start[NSK_LOAD_NETCPU_N];
 static unsigned int nsk_load_netcpu_hsn_start;
 
 /* Trace-writing wall time (kolibri_debug.c), same since-load treatment. */
-extern unsigned long long nsk_log_ns;
 static unsigned long long nsk_load_logns_start;
 
 /* Same three counters at the start of the load, so the summary can report the
@@ -447,6 +410,27 @@ static void nsk_load_net_report(uint64_t wall_ns, unsigned long long rx)
 		nsk_log(b);
 	}
 
+	/* The drain's time by the phase it ran inside: those milliseconds
+	 * are in that phase's figure on the Done line, not in Download. */
+	{
+		static const char *const ph[NSK_LOAD_COUNT] = {
+			"net", "html", "css", "layout", "image", "js", "draw"
+		};
+		int at = snprintf(b, sizeof b, "DRAINPH");
+		int i;
+
+		for (i = 0; i < NSK_LOAD_COUNT && at < (int) sizeof b - 24;
+		     i++) {
+			if (nsk_drain_phase_ns[i] == 0)
+				continue;
+			at += snprintf(b + at, sizeof b - at, " %s=%ums", ph[i],
+				       (unsigned) (nsk_drain_phase_ns[i] /
+						   1000000ull));
+		}
+		snprintf(b + at, sizeof b - at, "\n");
+		nsk_log(b);
+	}
+
 	/* Second line: the scheduler pass itself. Kept separate so neither
 	 * runs out of buffer, and because this one answers a different
 	 * question -- not "how often were we cranked" but "why not". */
@@ -505,10 +489,6 @@ static void nsk_load_net_report(uint64_t wall_ns, unsigned long long rx)
 	 * back into the port's handler -- the half the host harness cannot
 	 * see, because it drives libcss with a synthetic tree. */
 	{
-		extern void nsk_selcb_dump(void);
-		extern void nsk_selcb_reset(void);
-		extern void nsk_selmiss_dump(void);
-
 		nsk_selcb_dump();
 		nsk_selcb_reset();
 		nsk_selmiss_dump();
@@ -561,6 +541,7 @@ void nsk_load_switch(int p)
 void nsk_load_begin(void)
 {
 	memset(nsk_load_cycles, 0, sizeof(nsk_load_cycles));
+	memset(nsk_drain_phase_ns, 0, sizeof(nsk_drain_phase_ns));
 	nsk_load_cur = NSK_LOAD_NET;
 	nsk_speed_worst = 0;
 	nsk_speed_sum = 0;
@@ -1210,8 +1191,6 @@ void nsk_prof_dump(const char *tag)
 	/* Decode cycles alone cannot tell a slow decoder from a cache that
 	 * keeps throwing bitmaps away and decoding them again. */
 	{
-		extern void nsk_image_cache_counters(int *hit, int *miss,
-				int *extra, unsigned int *bytes);
 		int hit = 0, miss = 0, extra = 0;
 		unsigned int bytes = 0;
 
@@ -1232,11 +1211,6 @@ void nsk_prof_dump(const char *tag)
 	 * zero and six fills account for the lot -- it is two large
 	 * illustrations rasterised once each, not a cache going backwards. */
 	{
-		extern unsigned int nsk_svg_stat_fill;
-		extern unsigned int nsk_svg_stat_discard_reparse;
-		extern unsigned int nsk_svg_stat_discard_size;
-		extern unsigned int nsk_svg_stat_direct;
-
 		snprintf(b, sizeof(b),
 			 "  svgraster fill=%u discard(reparse)=%u "
 			 "discard(size)=%u uncached=%u\n",
@@ -1254,9 +1228,6 @@ void nsk_prof_dump(const char *tag)
 	 * The `sel: match+cascade` n above says how many selections paid the
 	 * cascade; this says what stopped the sibling's style being reused. */
 	{
-		extern unsigned int css_share_stat[];
-		extern char css_share_taint_name[][24];
-		extern unsigned int css_share_taint_used;
 		static const char *const names[] = {
 			"shared", "selected", "node-id", "inline-style",
 			"cand-nodata", "cand-nostyle", "scope", "hints-flag",
@@ -1317,10 +1288,6 @@ void nsk_prof_dump(const char *tag)
 	 * window since the last dump: F12 twice around an interaction reads
 	 * that interaction and nothing else. */
 	{
-		extern void nsk_selcb_dump(void);
-		extern void nsk_selcb_reset(void);
-		extern void nsk_selmiss_dump(void);
-
 		nsk_selcb_dump();
 		nsk_selcb_reset();
 		nsk_selmiss_dump();
@@ -1331,9 +1298,6 @@ void nsk_prof_dump(const char *tag)
 	 * a page of many small fills can make it dwarf the plotting it exists
 	 * to save. Read visits against the fill count above. */
 	{
-		extern unsigned int nsk_knockout_visits;
-		extern unsigned int nsk_knockout_flushes;
-
 		if (nsk_knockout_visits != 0 || nsk_knockout_flushes != 0) {
 			snprintf(b, sizeof(b),
 				 "  knockout visits=%u early flushes=%u\n",
@@ -1350,8 +1314,6 @@ void nsk_prof_dump(const char *tag)
 	 * budgeted log line could never say -- a table build spends the budget
 	 * before the first tick. */
 	{
-		extern void nsk_attr_stats_get(unsigned int out[8]);
-		extern void nsk_attr_stats_reset(void);
 		unsigned int a[8];
 
 		nsk_attr_stats_get(a);
@@ -1372,9 +1334,6 @@ void nsk_prof_dump(const char *tag)
 	 * note of one change), `width` refused because the new text measures
 	 * differently -- those take the full path. */
 	{
-		extern unsigned int nsk_textpatch_ok, nsk_textpatch_same,
-			nsk_textpatch_width;
-
 		if (nsk_textpatch_ok + nsk_textpatch_same +
 		    nsk_textpatch_width != 0) {
 			snprintf(b, sizeof(b),
@@ -1391,11 +1350,6 @@ void nsk_prof_dump(const char *tag)
 	 * Summed over fetches that overlap, so they exceed the elapsed time --
 	 * read them against each other, not against the clock. */
 	{
-		extern void nsk_fetch_timing_counters(unsigned int *n,
-				unsigned int *pooled, unsigned long *connect,
-				unsigned long *tls, unsigned long *wait,
-				unsigned long *body);
-		extern void nsk_fetch_timing_reset(void);
 		unsigned int n = 0, pooled = 0;
 		unsigned long conn = 0, tls = 0, wait = 0, body = 0;
 
@@ -1417,7 +1371,6 @@ void nsk_prof_dump(const char *tag)
 	 * connection per poll is the floor; anything far above that is the
 	 * poll running ahead of the data. */
 	{
-		extern void nsk_tls_recv_reset(void);	/* counters: see above */
 		unsigned int calls = 0, empty = 0;
 		unsigned long long bytes = 0;
 
@@ -1438,9 +1391,6 @@ void nsk_prof_dump(const char *tag)
 
 	/* Which URLs those bytes were, and what was pulled more than once. */
 	{
-		extern void nsk_fetch_traffic_dump(void);
-		extern void nsk_fetch_traffic_reset(void);
-
 		nsk_fetch_traffic_dump();
 		nsk_fetch_traffic_reset();
 	}

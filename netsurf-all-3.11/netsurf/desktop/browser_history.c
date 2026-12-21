@@ -44,6 +44,7 @@
 #include "desktop/browser_private.h"
 #include "desktop/local_history_private.h"
 #include "desktop/browser_history.h"
+#include "kolibrios/kolibri_debug.h"
 
 /**
  * Clone a history entry
@@ -1046,7 +1047,7 @@ nserror browser_window_history_go(struct browser_window *bw,
 		}
 		history->current = entry;
 		browser_window_refresh_url_bar(bw);
-		{ extern void nsk_log(const char *); static int budget = 40;
+		{ static int budget = 40;
 		  if (budget > 0) { budget--; char b[96];
 			snprintf(b, sizeof(b),
 				 "POPSTATE doc=%d prov=%d state=%d\n",

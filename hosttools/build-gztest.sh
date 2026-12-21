@@ -14,9 +14,9 @@
 set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11/netsurf
-GCC=./mingw32/bin/gcc.exe
+GCC=${HOSTCC:-./mingw32/bin/gcc.exe}
 
-if [ ! -x "$GCC" ]; then
+if ! $GCC --version >/dev/null 2>&1; then
 	echo "mingw32 gcc missing -- run hosttools/fetch-mingw.sh" >&2
 	exit 1
 fi
@@ -24,7 +24,8 @@ fi
 if [ -z "${ZLIB_SRC:-}" ]; then
 	for d in ../zlib-src /c/Kolibri/vcmi/deps/zlib-1.3.1 \
 		 "C:/Kolibri/vcmi/deps/zlib-1.3.1" \
-		 /c/Kolibri/fileopt-kos/src/im-deps/zlib-1.3.1; do
+		 /c/Kolibri/fileopt-kos/src/im-deps/zlib-1.3.1 \
+		 ../../games/quake3/code/thirdparty/zlib-1.3.1; do
 		if [ -f "$d/inflate.c" ]; then
 			ZLIB_SRC=$d
 			break

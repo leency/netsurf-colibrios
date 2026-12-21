@@ -1534,10 +1534,13 @@ css_error css__parse_calc(css_language *c,
 	calc_prune(&v);
 
 	if (v.n == 0) {
-		/* Everything cancelled: a zero of whatever type is wanted */
+		/* Everything cancelled: a zero of whatever type is wanted.
+		 * A NUMBER zero stays a number -- `opacity: calc(x * 0)`
+		 * reported as 0px was refused by css__parse_calc_number(). */
 		*resolved = true;
 		*value = 0;
-		*unit = CSS_UNIT_PX;
+		*unit = (v.type == CSS_CALC_TYPE_NUMBER) ?
+				(css_unit) CSS_CALC_NUMBER : CSS_UNIT_PX;
 		return CSS_OK;
 	}
 

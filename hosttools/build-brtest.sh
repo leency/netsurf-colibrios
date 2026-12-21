@@ -9,9 +9,9 @@ set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11/netsurf
 BR=../brotli-src/c
-GCC=./mingw32/bin/gcc.exe
+GCC=${HOSTCC:-./mingw32/bin/gcc.exe}
 
-if [ ! -x "$GCC" ]; then
+if ! $GCC --version >/dev/null 2>&1; then
 	echo "mingw32 gcc missing -- run hosttools/fetch-mingw.sh" >&2
 	exit 1
 fi

@@ -12,6 +12,8 @@ set -eu
 cd "$(dirname "$0")"
 
 Q=../quickjs-ng
+# fdlibm behind the NSK_FD Math wrappers in quickjs.c (see build-qjstest.sh)
+FD=$(ls "$Q"/fdlibm/*.c | grep -v e_rem_pio2)
 CC=./mingw32/bin/gcc.exe
 
 if [ ! -x "$CC" ]; then
@@ -21,6 +23,6 @@ fi
 
 # ENABLE_DUMPS is on in quickjs.c, so JS_SetDumpFlags() is all bcjs.c needs.
 $CC -O1 -g -fno-strict-aliasing -I"$Q" -o bcjs.exe \
-	bcjs.c "$Q/quickjs.c" "$Q/libregexp.c" "$Q/libunicode.c" "$Q/dtoa.c"
+	bcjs.c "$Q/quickjs.c" "$Q/libregexp.c" "$Q/libunicode.c" "$Q/dtoa.c" "$Q/nsk_pow.c" $FD
 
 echo "built bcjs.exe"

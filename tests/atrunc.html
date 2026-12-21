@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>a-truncate: script did not run</title>
+<style>
+body { font: 14px sans-serif; margin: 1em; }
+#verdict { padding: 6px; margin: 8px 0; font-weight: bold; }
+.row { margin: 1px 0; font-family: monospace; }
+.pass { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+
+/* amazon.com AmazonUI, verbatim. */
+.a-offscreen { position: absolute !important; left: 0 !important;
+               bottom: -1px !important; z-index: -1 !important; opacity: 0; }
+.a-truncate { position: relative; display: inline-block; width: 100%;
+              overflow: hidden; }
+.a-truncate-calc, .a-truncate-cut, .a-truncate-full {
+	display: inline-block; width: 100%; white-space: normal; }
+.a-cardui .a-truncate { display: block; }
+
+/* Weight around the titles: the homepage's flex/grid card deck, so a full
+   reflow per measurement costs what it costs there. */
+#deck { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.a-cardui { display: flex; flex-direction: column; border: 1px solid #ccc;
+            padding: 6px; }
+.a-cardui h2 { font-size: 22px; margin: 0; }
+.tiles { display: flex; flex-wrap: wrap; gap: 4px; }
+.tiles span { flex: 1 1 40%; height: 30px; background: #eee; }
+</style>
+</head>
+<body>
+<h1>amazon a-truncate</h1>
+<div id="verdict">running</div>
+<div id="report"></div>
+<div id="deck"></div>
+<script>
+/* The titles amazon cut to "…": short ones fit in two lines and must come
+ * back whole; long ones must be cut with the marker, never to nothing. */
+var TITLES = [
+	"Gear up to get fit", "Apparel under $25", "Automotive essentials",
+	"Fantastic Finds for Home", "Shine brighter with your fashion faves",
+	"Unveil your radiance", "Shop deals in Fashion",
+	"Refresh your space with our best home and kitchen picks of the season",
+	"Top rated toys for every kid on your list this holiday season and beyond",
+	"Kitchen needs", "Most-loved travel essentials", "Beauty steals under $10",
+	"Level up your gaming", "Best sellers in Books",
+	"Explore more from small and medium businesses across the whole store today",
+	"New arrivals", "Find gifts for everyone", "Pet supplies",
+	"Get your game on", "Home improvement deals for every room in your house"
+];
+
+var deck = document.getElementById("deck");
+TITLES.forEach(function (t) {
+	var card = document.createElement("div");
+	card.className = "a-cardui";
+	card.innerHTML = '<h2><span class="a-truncate" data-a-overflow-marker="&hellip;" ' +
+		'style="line-height:1.3em !important;max-height:2.6em">' +
+		'<span class="a-truncate-full a-offscreen">' + t + '</span>' +
+		'<span class="a-truncate-cut" aria-hidden="true"></span></span></h2>' +
+		'<div class="tiles"><span></span><span></span><span></span><span></span></div>';
+	deck.appendChild(card);
+});
+
+var measures = 0;
+
+function css(e, p) { return getComputedStyle(e)[p]; }
+
+/* AmazonUI a-truncate g(), jQuery spelled out. */
+function g(el, full) {
+	var c = Math.ceil(parseFloat(css(el, "maxHeight")));
+	var e = el.getAttribute("data-a-overflow-marker") || "";
+	var d = document.createElement("span");
+	d.className = "a-truncate-calc a-offscreen";
+	el.appendChild(d);
+	d.innerHTML = full; measures++;
+	if (!(parseFloat(css(d, "height")) <= c)) {
+		var a = 0, f = full.length, h, l;
+		while (f > a) {
+			h = Math.floor((a + f) / 2);
+			l = full.substring(0, h + 1) + e;
+			d.innerHTML = l; measures++;
+			if (parseFloat(css(d, "height")) > c) f = h; else a = h + 1;
+		}
+		full = full.substring(0, f).replace(/\s+$/, "") + e;
+	}
+	el.removeChild(d);
+	return { text: full, max: c };
+}
+
+window.onload = function () {
+	var rep = document.getElementById("report");
+	var spans = document.querySelectorAll(".a-truncate");
+	var t0 = Date.now(), failed = 0, i, fit = 0;
+
+	for (i = 0; i < spans.length; i++) {
+		var el = spans[i];
+		var full = el.querySelector(".a-truncate-full").innerHTML;
+		var r = g(el, full);
+		var cut = el.querySelector(".a-truncate-cut");
+		cut.innerHTML = r.text;
+		el.querySelector(".a-truncate-full").className += " a-offscreen";
+
+		var ok = r.text.length > 1 && (r.text === full ||
+			(r.text.length >= 4 && full.indexOf(r.text.slice(0, -1)) === 0));
+		if (r.text === full) fit++;
+		if (!ok) failed++;
+		var row = document.createElement("div");
+		row.className = "row " + (ok ? "pass" : "fail");
+		row.textContent = (ok ? "ok   " : "FAIL ") + "max=" + r.max + "px  [" +
+			r.text + "]";
+		rep.appendChild(row);
+	}
+	var ms = Date.now() - t0;
+	/* The short titles fit whole in two 28.6px lines at 260px; a max of a
+	 * few px means em was read back as written. */
+	if (fit < 8) failed++;
+
+	var v = document.getElementById("verdict");
+	v.textContent = (failed ? "FAIL " + failed : "PASS") + " - " + fit + "/" +
+		spans.length + " whole, " + measures + " measures, " + ms + " ms";
+	v.style.background = failed ? "#fdd" : "#dfd";
+	document.title = (failed ? "FAIL " + failed : "PASS") +
+		" - a-truncate " + measures + " measures " + ms + "ms";
+	console.log("ATRUNC " + v.textContent);
+};
+</script>
+</body>
+</html>

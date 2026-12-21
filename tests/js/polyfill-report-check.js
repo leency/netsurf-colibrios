@@ -27,9 +27,10 @@ function findWarning(re)
 
 print("polyfill error reporting:");
 
-/* The poisoned section must have failed, and said so with its number. A
- * report that names no section is the old behaviour. */
-var report = findWarning(/^polyfill section #\d+ failed: /);
+/* The poisoned section must have failed, and said so with its name (an
+ * inline one: its number). A report that names no section is the old
+ * behaviour. */
+var report = findWarning(/^polyfill section \S+ failed: /);
 check("failed section is reported", report !== "", true);
 
 /* The old code turned this exact case into a TypeError of its own. The
@@ -43,7 +44,7 @@ check("report describes the unreadable value",
  * the new describe()/warn() path broke something else. */
 var reports = 0;
 for (var i = 0; i < WARNINGS.length; i++) {
-	if (/^polyfill section #\d+ failed: /.test(WARNINGS[i]))
+	if (/^polyfill section \S+ failed: /.test(WARNINGS[i]))
 		reports++;
 }
 check("only the poisoned section failed", reports, 1);

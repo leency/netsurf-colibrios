@@ -1,1 +1,0 @@
-.icon::before { content:""; display:block; height:100%; width:100%; background-color:currentcolor; mask: var(--mask-default) center/100% 100% no-repeat; }

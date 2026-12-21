@@ -49,4 +49,8 @@ void nsk_install_crash_handler(void);
 uintptr_t nsk_stack_base(void);
 uintptr_t nsk_stack_top(void);
 
+void nsk_exc_trampoline(void);
+extern unsigned long long nsk_log_ns;
+void nsk_stack_low_note(uintptr_t room);
+
 #endif /* KOLIBRI_DEBUG_H */

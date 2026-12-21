@@ -780,7 +780,8 @@ css_error css__custom_env_finalise(css_custom_env *env,
 		const css_custom_props *parent, css_custom_props **result)
 {
 	css_custom_props *props;
-	uint32_t n_parent, count = 0, i, j;
+	uint32_t n_parent, count = 0, i, j, n_own = 0;
+	__typeof__(props->e[0]) *own;
 
 	/* A property registered `inherits: false` reaches the element only if
 	 * the element itself declares it, so strip the parent's before
@@ -884,20 +885,15 @@ css_error css__custom_env_finalise(css_custom_env *env,
 	if (props == NULL)
 		return CSS_NOMEM;
 
-	/* Inherited definitions first, minus the ones this element redefines */
-	for (i = 0; i < n_parent; i++) {
-		if (css__custom_env_find(env, parent->e[i].name) != NULL)
-			continue;
-
-		props->e[count].name = lwc_string_ref(parent->e[i].name);
-		props->e[count].value = css__custom_blob_ref(parent->e[i].value);
-		/* Inherited: the value still resolves where it was declared
-		 * (css-variables-1 2.3 -- the computed value of a custom
-		 * property has its var()s substituted on the declaring
-		 * element, and THAT is what children inherit). */
-		props->e[count].origin = css__custom_props_ref(
-				(css_custom_props *) cp_entry_origin(parent, i));
-		count++;
+	/* The element's own definitions, sorted by name, then merged with the
+	 * parent's (already name-ordered: it came out of here). The old way --
+	 * copy every inherited entry, look each up in the env, qsort the lot --
+	 * was half of uefa.com's CSS time: hundreds of design tokens on every
+	 * element that declares even one variable. */
+	own = malloc(env->count * sizeof(props->e[0]));
+	if (own == NULL) {
+		free(props);
+		return CSS_NOMEM;
 	}
 
 	for (j = 0; j < env->count; j++) {
@@ -921,12 +917,40 @@ css_error css__custom_env_finalise(css_custom_env *env,
 				continue;
 		}
 
-		props->e[count].name = lwc_string_ref(env->entries[j].name);
-		props->e[count].value = css__custom_blob_ref(value);
-		props->e[count].origin = css__custom_props_ref(
+		own[n_own].name = lwc_string_ref(env->entries[j].name);
+		own[n_own].value = css__custom_blob_ref(value);
+		own[n_own].origin = css__custom_props_ref(
 				(css_custom_props *) origin);
-		count++;
+		n_own++;
 	}
+
+	if (n_own > 1)
+		qsort(own, n_own, sizeof(own[0]), css__custom_cmp);
+
+	for (i = 0, j = 0; i < n_parent || j < n_own; ) {
+		if (j < n_own && (i == n_parent ||
+				(uintptr_t) own[j].name <=
+				(uintptr_t) parent->e[i].name)) {
+			/* An own definition replaces the inherited one */
+			if (i < n_parent && own[j].name == parent->e[i].name)
+				i++;
+			props->e[count++] = own[j++];
+			continue;
+		}
+
+		props->e[count].name = lwc_string_ref(parent->e[i].name);
+		props->e[count].value = css__custom_blob_ref(parent->e[i].value);
+		/* Inherited: the value still resolves where it was declared
+		 * (css-variables-1 2.3 -- the computed value of a custom
+		 * property has its var()s substituted on the declaring
+		 * element, and THAT is what children inherit). */
+		props->e[count].origin = css__custom_props_ref(
+				(css_custom_props *) cp_entry_origin(parent, i));
+		count++;
+		i++;
+	}
+
+	free(own);
 
 	if (count == 0) {
 		/* Everything the element said resolved to nothing */
@@ -937,8 +961,6 @@ css_error css__custom_env_finalise(css_custom_env *env,
 
 	props->count = count;
 	props->refcount = 1;
-
-	qsort(props->e, count, sizeof(props->e[0]), css__custom_cmp);
 
 	*result = css__custom_props_intern(props);
 

@@ -62,7 +62,8 @@ class Window {
 #include "javascript/quickjs/nsk_jsfix.h"	/* __nsJsfix() */
 #include "javascript/quickjs/nsk_worker.h"	/* __nsWorker*() */
 #include "html/dom_event.h"
-void nsk_log(const char *);		/* frontends/kolibrios/kolibri_debug.c */
+#include "javascript/quickjs/qjs.h"
+#include "kolibrios/gui.h"
 
 
 /* Timer ids are spec'd greater than zero (HTML: "a user-agent-defined integer
@@ -497,7 +498,6 @@ void nsk_jstimer_dump(void)
  *
  * Applied at ARM time, both when the timer is created and when an interval
  * re-arms, so a tab brought forward returns to full rate within one fire. */
-extern int nsk_bw_timer_floor_ms(struct browser_window *bw);
 
 static int nsk_window_timer_delay(window_private_t *priv, int timeout)
 {
@@ -887,9 +887,6 @@ window_schedule_callback(void *p)
 			if (ms1 - ms0 >= 1000) {
 #ifdef _KOLIBRIOS
 				{
-					extern void nsk_qsa_census_dump(
-						void (*)(const char *));
-
 					nsk_qsa_census_dump(nsk_log);
 				}
 #endif
@@ -1882,7 +1879,6 @@ method Window::alert()
 %{
 	/* ColibriOS: surface the alert via the system @notify daemon
 	 * (implemented in frontends/kolibrios/gui.c) */
-	extern void nsk_js_alert(const char *msg);
 	const char *msg;
 
 	(void) priv;
@@ -2793,8 +2789,6 @@ method Window::print()
  * false would silently drop it. */
 method Window::confirm()
 %{
-	extern void nsk_js_alert(const char *msg);
-
 	(void) priv;
 	if (argc > 0) {
 		const char *msg = JS_ToCString(ctx, argv[0]);
@@ -2812,8 +2806,6 @@ method Window::confirm()
  * caller already has to handle. */
 method Window::prompt()
 %{
-	extern void nsk_js_alert(const char *msg);
-
 	(void) priv;
 	if (argc > 0) {
 		const char *msg = JS_ToCString(ctx, argv[0]);
@@ -3490,8 +3482,6 @@ method Window::___nsRects()
  * html_set_page_visibility(). */
 method Window::___nsPageHidden()
 %{
-	extern bool nsk_bw_is_background(struct browser_window *bw);
-
 	return JS_NewBool(ctx, (priv->win != NULL) &&
 			  nsk_bw_is_background(priv->win));
 %}
@@ -3823,7 +3813,6 @@ method Window::___nsSetSelectionText()
  */
 method Window::___nsClipboardText()
 %{
-	extern bool nsk_clipboard_read_allowed(void);
 	char *buffer = NULL;
 	size_t length = 0;
 	JSValue r;

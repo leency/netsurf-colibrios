@@ -77,10 +77,9 @@
 
 /* The worker's global scope, generated from nsk_worker_boot.js. */
 #include "quickjs/nsk_worker_boot.js.inc"
-
-extern void nsk_log(const char *);
-extern int nsk_random_bytes(void *out, size_t len);
-extern uint64_t nsk_mono_ns(void);
+#include "kolibrios/kolibri_debug.h"
+#include "kolibrios/kolibri_random.h"
+#include "kolibrios/kolibri_time.h"
 
 /* The thread's stack. QuickJS recursion is the only deep thing on it, and
  * the engine is told to stop NSKW_STACK_RESERVE short of the end so that

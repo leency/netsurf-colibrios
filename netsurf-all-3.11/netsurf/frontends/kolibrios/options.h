@@ -68,6 +68,11 @@ NSOPTION_BOOL(log_unbuffered, false)
  * we intend to make faster has to be measured where it actually runs. */
 NSOPTION_BOOL(css_rw_profile, false)
 
+/** Autotest runs only: zone profile from the start. Read straight from
+ * settings.cfg in gui.c (before options load); listed here so the
+ * settings page knows it. */
+NSOPTION_BOOL(prof_zones, false)
+
 /***** content blocking *****/
 
 /** block third-party requests to domains listed in res/adblock.dat */

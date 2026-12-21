@@ -41,6 +41,7 @@
 #include "kolibrios/image_data.h"
 
 #include "widget.h"
+#include "kolibrios/kolibri_nsfb.h"
 
 static fbtk_global_input_fn global_input_cb;
 static void *global_input_ctx;
@@ -381,7 +382,6 @@ static int nsk_cp866_to_ucs4(unsigned char c)
  * behaviour changes. */
 static int nsk_layout_ucs4(fbtk_modifier_type mods)
 {
-	extern int kolibri_last_scancode;
 	static unsigned char table[128];
 	unsigned shifted;
 	int scan = kolibri_last_scancode;

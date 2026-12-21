@@ -61,6 +61,8 @@
 #include "html/form_internal.h"
 #include "html/interaction.h"
 #include "kolibrios/kolibri_prof.h"
+#include "content/fetchers/https_kolibri.h"
+#include "kolibrios/kolibri_debug.h"
 
 /**
  * Context for box tree construction
@@ -652,10 +654,8 @@ unsigned int nsk_selhit;
  * generations. */
 int nsk_selmiss_lines = 600;
 
-void nsk_selmiss_dump(void);
 void nsk_selmiss_dump(void)
 {
-	extern void nsk_log(const char *);
 	char b[128];
 
 	if (nsk_selhit + nsk_selmiss[0] + nsk_selmiss[1] +
@@ -738,8 +738,6 @@ void html_style_cache_drop(struct dom_node *n)
 	/* TEMPORARY: see nsk_drop_root_trace() in dom_event.c. The walkers
 	 * trace their own entry; this catches the single-node drops (hover,
 	 * attribute paths) that reach <HEAD>/<BODY> directly. */
-	extern void nsk_drop_root_trace(struct dom_node *n, const char *via,
-			void *from);
 
 	nsk_drop_root_trace(n, "leaf", __builtin_return_address(0));
 
@@ -763,6 +761,203 @@ void html_style_cache_drop(struct dom_node *n)
 	 * different margin-lefts and used to read the first one back 33
 	 * times. */
 	html_unboxed_style_drop(n);
+}
+
+/* --- cqw font-size: second pass ------------------------------------------ */
+
+/** A box that can give its children a width (block container or cell). */
+static bool html_cq_blockish(const struct box *b)
+{
+	if (b->styles == NULL || b->style == NULL)
+		return false;
+
+	switch (b->type) {
+	case BOX_BLOCK:
+	case BOX_FLEX:
+	case BOX_GRID:
+	case BOX_INLINE_BLOCK:
+	case BOX_INLINE_FLEX:
+	case BOX_INLINE_GRID:
+	case BOX_TABLE_CELL:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static const struct box *html_cq_block_parent(const struct box *b)
+{
+	for (b = b->parent; b != NULL; b = b->parent) {
+		if (html_cq_blockish(b))
+			return b;
+	}
+	return NULL;
+}
+
+/**
+ * Is an auto-width box as wide as its containing block \a cb, whatever it
+ * holds? Floats, inline-blocks, cells and abspos boxes shrink to fit.
+ */
+static bool html_cq_stretches(const struct box *p, const struct box *cb)
+{
+	const css_computed_style *s = p->style;
+	css_fixed len = 0;
+	css_unit unit = CSS_UNIT_PX;
+	uint8_t pos;
+
+	if (p->type != BOX_BLOCK && p->type != BOX_FLEX &&
+			p->type != BOX_GRID)
+		return false;
+	if (css_computed_float(s) != CSS_FLOAT_NONE)
+		return false;
+	pos = css_computed_position(s);
+	if (pos == CSS_POSITION_ABSOLUTE || pos == CSS_POSITION_FIXED)
+		return false;
+	if (cb == NULL)
+		return true;
+
+	if (cb->type == BOX_FLEX || cb->type == BOX_INLINE_FLEX) {
+		uint8_t dir = css_computed_flex_direction(cb->style);
+
+		if (dir == CSS_FLEX_DIRECTION_COLUMN ||
+				dir == CSS_FLEX_DIRECTION_COLUMN_REVERSE)
+			return true;
+		/* A row item is as wide as its basis says; `auto` means its
+		 * content. */
+		return css_computed_flex_basis(s, &len, &unit) ==
+				CSS_FLEX_BASIS_SET;
+	}
+
+	/* Block flow, or a grid area. */
+	return true;
+}
+
+/**
+ * Is \a p's width settled without its content? This is the property a query
+ * container gets from `container-type: inline-size`, and the one that keeps
+ * the second pass from feeding the text size back into its own basis.
+ */
+static bool html_cq_independent(const struct box *p)
+{
+	while (p != NULL) {
+		const struct box *cb = html_cq_block_parent(p);
+		css_fixed len = 0;
+		css_unit unit = CSS_UNIT_PX;
+		uint8_t wt = css_computed_width(p->style, &len, &unit);
+
+		if (wt == CSS_WIDTH_SET) {
+			if (unit != CSS_UNIT_PCT && unit != CSS_UNIT_CALC &&
+					unit != CSS_UNIT_CQW &&
+					unit != CSS_UNIT_CALC_CQW)
+				return true;
+			/* A share of the containing block. */
+		} else if (wt != CSS_WIDTH_AUTO && wt != CSS_WIDTH_STRETCH) {
+			return false;
+		} else if (!html_cq_stretches(p, cb)) {
+			return false;
+		}
+		p = cb;
+	}
+
+	/* Up to the root: as wide as the viewport. */
+	return true;
+}
+
+/** The width of the nearest content-independent ancestor, in CSS px. */
+static bool html_cq_container_width(const html_content *c,
+		const struct box *b, css_fixed *out)
+{
+	const struct box *p;
+
+	for (p = html_cq_block_parent(b); p != NULL;
+			p = html_cq_block_parent(p)) {
+		if (!html_cq_independent(p))
+			continue;
+		if (p->width <= 0 || p->width == UNKNOWN_WIDTH)
+			return false;
+		*out = css_unit_device2css_px(INTTOFIX(p->width),
+				c->unit_len_ctx.device_dpi);
+		return true;
+	}
+	return false;
+}
+
+static struct box *html_cq_next(struct box *b, const struct box *root)
+{
+	if (b->children != NULL)
+		return b->children;
+
+	while (b != NULL && b != root) {
+		if (b->next != NULL)
+			return b->next;
+		b = b->parent;
+	}
+	return NULL;
+}
+
+/* Re-bases per element at one viewport width. Without containment a
+ * container's width can still follow its text; this ends the chase. */
+#define HTML_CQ_MAX_REBASES 3
+
+/* exported interface documented in html/box_construct.h */
+void html_cq_font_check(html_content *c)
+{
+	css_fixed vw = c->unit_len_ctx.viewport_width;
+	dom_node *pend = NULL;
+	unsigned int n = 0;
+	struct box *b;
+
+	if (nscss_cq_records == 0 || c->layout == NULL)
+		return;
+
+	for (b = c->layout; b != NULL; b = html_cq_next(b, c->layout)) {
+		struct nscss_cq_basis *rec;
+		css_fixed w, used, d;
+
+		if (b->styles == NULL || b->node == NULL)
+			continue;
+		rec = nscss_cq_basis_get(b->node);
+		if (rec == NULL || !rec->depends)
+			continue;
+		if (!html_cq_container_width(c, b, &w))
+			continue;
+
+		/* With no basis the font was sized by the viewport. */
+		used = (rec->basis > 0) ? rec->basis : vw;
+		d = (w > used) ? w - used : used - w;
+		if (d < F_1)
+			continue;
+
+		if (rec->viewport != vw) {
+			rec->viewport = vw;
+			rec->rebases = 0;
+		}
+		if (rec->rebases >= HTML_CQ_MAX_REBASES)
+			continue;
+		rec->rebases++;
+		rec->basis = w;
+
+		html_style_cache_drop(b->node);
+		if (pend == NULL) {
+			pend = b->node;
+		} else {
+			html_kos_schedule_style_reconvert_noted(c, pend,
+					b->node);
+			pend = NULL;
+		}
+		n++;
+	}
+
+	if (pend != NULL)
+		html_kos_schedule_style_reconvert_noted(c, pend, NULL);
+
+	if (n > 0) {
+		char msg[64];
+
+		snprintf(msg, sizeof(msg), "CQFONT rebased=%u vw=%d\n", n,
+				FIXTOINT(vw));
+		nsk_log(msg);
+	}
 }
 
 /**
@@ -831,6 +1026,7 @@ bool html_style_cache_recheck(html_content *c, struct dom_node *n)
 	 * identity against ITS OWN baseline is what proves the mutation
 	 * changed nothing. (If an ancestor is changing too, that mutation
 	 * runs its own invalidation; this one need not stand in for it.) */
+	{ nsk_selsrc[1]++; }
 	fresh = html_box_get_style(c, entry->parent_style, entry->root_style,
 			n, false);
 	if (fresh == NULL)
@@ -911,9 +1107,6 @@ html_box_get_style(html_content *c,
 	 * are generation flushes or identity breaks is this line's whole
 	 * question. */
 	if (cache) {
-		extern void nsk_log(const char *);
-		extern int nsk_selmiss_lines;
-
 		if (nsk_selmiss_lines > 0) {
 			dom_string *tag = NULL;
 			char b[190];
@@ -1111,7 +1304,7 @@ static bool box_content_image(html_content *content, struct box *box)
 			box->flags |= REPLACE_DIM;
 	}
 
-	{ extern void nsk_log(const char *); char b[160];
+	{ char b[160];
 	  snprintf(b, sizeof b, "CONTENTIMG ok=%d dim=%d '%.72s'\n",
 		   (int) ok, (box->flags & REPLACE_DIM) ? 1 : 0,
 		   lwc_string_data(uri));
@@ -1714,7 +1907,7 @@ static bool box_start_style_fetches(html_content *content, struct box *box,
 		const char *bgstr = lwc_string_data(bgimage_uri);
 		size_t bglen = lwc_string_length(bgimage_uri);
 
-		{ extern void nsk_log(const char *); char b[120];
+		{ char b[120];
 		  sprintf(b, "BGIMG id=%.20s '%.48s'\n",
 		    box->id ? lwc_string_data(box->id) : "-", bgstr);
 		  nsk_log(b); }
@@ -1821,7 +2014,7 @@ static bool box_start_style_fetches(html_content *content, struct box *box,
 			CSS_MASK_IMAGE_IMAGE && mask_uri != NULL) {
 		nsurl *url;
 
-		{ extern void nsk_log(const char *); char b[120];
+		{ char b[120];
 		  sprintf(b, "MASKIMG id=%.20s '%.48s'\n",
 		    box->id ? lwc_string_data(box->id) : "-",
 		    lwc_string_data(mask_uri));
@@ -2174,6 +2367,7 @@ static void box_table_record_cols(html_content *content, struct box *table,
 	css_select_results *own;
 	const css_computed_style *st;
 
+	{ nsk_selsrc[2]++; }
 	own = html_box_get_style(content, parent_style, root_style, n, false);
 	if (own == NULL)
 		return;
@@ -2203,6 +2397,8 @@ static void box_table_record_cols(html_content *content, struct box *table,
 					type == DOM_ELEMENT_NODE) {
 				css_select_results *cr;
 
+				{
+				  nsk_selsrc[2]++; }
 				cr = html_box_get_style(content, st, root_style,
 						c, false);
 				if (cr != NULL && cr->styles[
@@ -2286,7 +2482,7 @@ box_construct_generate(struct box_construct_ctx *ctx,
 	if (ns_computed_display(style, false) == CSS_DISPLAY_NONE)
 		return;
 
-	{ extern void nsk_log(const char *);
+	{
 	  static int genlog;
 	  if (genlog < 40) {
 		char b[160];
@@ -2825,7 +3021,7 @@ bool box_root_child_unrendered(dom_node *n)
 		 * that used to be dropped here. The parent walk costs nothing
 		 * once the budget is spent, which matters -- this runs for
 		 * every element of every conversion. */
-		{ extern void nsk_log(const char *);
+		{
 		  static int budget = 64;
 
 		  if (budget > 0) {
@@ -2965,7 +3161,7 @@ static void box_construct_drop_gadget(struct box *box, const char *why)
 	if (g == NULL)
 		return;
 
-	{ extern void nsk_log(const char *); static int budget = 30;
+	{ static int budget = 30;
 	  if (budget > 0) { budget--; char lb[160]; dom_string *nm = NULL;
 		if (box->node != NULL)
 			(void) dom_node_get_node_name(box->node, &nm);
@@ -3057,7 +3253,6 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		 * conversion left on the node has to go with it, or the
 		 * ::after pass walks into a box this tree no longer holds. */
 		{
-			extern void nsk_log(const char *);
 			static int budget = 20;
 			dom_string *nn = NULL;
 			char b[160];
@@ -3117,6 +3312,7 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		}
 	}
 
+	{ nsk_selsrc[0]++; }
 	styles = html_box_get_style(ctx->content, props.parent_style,
 			root_style, ctx->n, true);
 	if (styles == NULL)
@@ -3436,9 +3632,6 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		 * re-box dropped, so a menu that stayed display:none after its
 		 * class was toggled shows up in the log. */
 		{
-			extern int nsk_dom_trace;
-			extern void nsk_dom_trace_node(const char *,
-						       dom_node *);
 			if (nsk_dom_trace > 0)
 				nsk_dom_trace_node("nobox", ctx->n);
 		}
@@ -3624,7 +3817,6 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		 * anyway. Name it and drop the box instead, the same way the
 		 * missing-containing-block case above does. */
 		if (props.inline_container == NULL) {
-			extern void nsk_log(const char *);
 			static int budget = 20;
 			dom_string *nn = NULL;
 			dom_node *par = NULL;
@@ -4288,7 +4480,6 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 		 * which node it was -- a page losing text silently is a bug
 		 * report with nothing in it. */
 		{
-			extern void nsk_log(const char *);
 			static int budget = 20;
 			dom_node *p = NULL;
 			dom_string *pn = NULL;
@@ -4730,7 +4921,7 @@ static bool box_convert_starved(struct box_construct_ctx *ctx)
 	/* One line, once per document: how long the first tree waited and how
 	 * little of it got built in that time. "19 turns in 60s" is the whole
 	 * diagnosis and nothing else in the log says it. */
-	{ extern void nsk_log(const char *); char b[140];
+	{ char b[140];
 	  snprintf(b, sizeof(b),
 		   "BOXCONV starved ms=%u slices=%u elements=%u"
 		   " -> finishing without yielding\n",
@@ -4773,8 +4964,6 @@ static void convert_xml_to_box_inner(struct box_construct_ctx *ctx)
 		 * The yielding walk needs none of this: its yield IS the poll.
 		 */
 		if (ctx->no_yield && ++since_drain >= 32) {
-			extern void nsk_net_drain_maybe(void);
-
 			since_drain = 0;
 			nsk_net_drain_maybe();
 		}
@@ -4810,7 +4999,7 @@ static void convert_xml_to_box_inner(struct box_construct_ctx *ctx)
 		 * synchronous, so nothing can run over them. */
 		if (ctx->subtree_root == NULL &&
 		    ctx->content->box_conversion_context != ctx) {
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 20;
 			  if (budget > 0) { budget--; char b[96];
 				snprintf(b, sizeof(b),
@@ -4910,7 +5099,7 @@ static void convert_xml_to_box_inner(struct box_construct_ctx *ctx)
 			 * lost two thirds of its content (2026-09-06). */
 			truncated = (ctx->depth != 0);
 			if (ctx->depth != 0) {
-				{ extern void nsk_log(const char *);
+				{
 				  static int budget = 20;
 				  if (budget > 0) { budget--; char b[96];
 					snprintf(b, sizeof(b),
@@ -5417,7 +5606,6 @@ struct box *box_for_node(dom_node *n)
 	 * the fault landed on the indirect call through it.
 	 */
 	if (n == NULL) {
-		extern void nsk_log(const char *);
 		static int budget = 8;
 
 		if (budget > 0) {

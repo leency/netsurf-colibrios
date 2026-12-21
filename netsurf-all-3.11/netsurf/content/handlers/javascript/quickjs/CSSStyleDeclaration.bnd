@@ -291,8 +291,6 @@ static void nsk_gcs_note_call(void)
 	if (++nsk_gcs_calls % 200 != 0)
 		return;
 	{
-		extern uint64_t nsk_pend_mod_cy, nsk_pend_spin_cy,
-				nsk_pend_late_cy;
 		char b[240];
 		uint64_t total = nsk_gcs_anc_cy + nsk_gcs_pend_cy +
 				nsk_gcs_reconv_cy + nsk_gcs_val_cy;

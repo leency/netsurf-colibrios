@@ -117,7 +117,7 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_min_width,
 	css__parse_object_fit,
 	css__parse_opacity,
-	css__parse_order,
+	css__parse_order_calc,
 	css__parse_orphans,
 	css__parse_outline,
 	css__parse_outline_color,
@@ -520,7 +520,7 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
 	css__parse_mask_position,	/* -webkit-mask-position */
 	css__parse_mask_repeat,	/* -webkit-mask-repeat */
 	css__parse_mask_size,	/* -webkit-mask-size */
-	css__parse_order,	/* -webkit-order */
+	css__parse_order_calc,	/* -webkit-order */
 	css__parse_perspective,	/* -webkit-perspective */
 	css__parse_perspective_origin,	/* -webkit-perspective-origin */
 	css__parse_transform,	/* -webkit-transform */

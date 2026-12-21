@@ -47,6 +47,7 @@
 #include "netsurf/content.h"
 
 #include "kolibrios/offscreen.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* interaction.c; kept out of the headers so no stale object misses it. */
 void html_scrollbar_forget(struct scrollbar *scrollbar);
@@ -804,8 +805,6 @@ int box_scroll_offset_y(struct box *box)
 
 	y = box_scroll_pos_get(box, true);
 	if (y > 0) {
-		extern void nsk_log(const char *);
-		extern int nsk_log_enabled;
 		static int budget = 40;
 
 		if (nsk_log_enabled && budget > 0) {
@@ -825,7 +824,6 @@ int box_scroll_offset_y(struct box *box)
 static void box_scroll_log(struct box *box, const char *what,
 		int from, int to, int vis, int full)
 {
-	extern void nsk_log(const char *);
 	static int budget = 150;
 	char tag[16] = "?";
 	char cls[40] = "";

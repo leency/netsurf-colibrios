@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 10">
-<rect x="0" y="0" width="10" height="10" fill="rgb(1,2,3)"/>
-<rect x="10" y="0" width="10" height="10" fill="rgb(10, 20, 30)"/>
-<rect x="20" y="0" width="10" height="10" fill="rgba(233, 233, 233, 1)"/>
-<rect x="30" y="0" width="10" height="10" fill="rgb(50%, 50%, 100%)"/>
-<rect x="40" y="0" width="10" height="10" fill="rgb(255 0 128 / 0.5)"/>
-<rect x="50" y="0" width="10" height="10" fill="RGBA(0,128,255,1)"/>
-</svg>

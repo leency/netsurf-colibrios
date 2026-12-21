@@ -3,9 +3,8 @@
 const fs = require('fs');
 const vm = require('vm');
 
-const SRC = require('path').join(__dirname,
-	'../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill.js');
-const src = fs.readFileSync(SRC, 'utf8');
+/* polyfill.js with its polyfill/*.js sections, as the browser runs them */
+const { runPolyfill } = require('../tools/polyfillsrc.mjs');
 
 /* A fake XHR that replays a canned SSE body in chunks. */
 function makeXHRClass(chunks, statusCode) {
@@ -251,7 +250,7 @@ sandbox.ArrayBuffer = ArrayBuffer;
 // DOMRect, structuredClone, FileReader, EventSource
 
 vm.createContext(sandbox);
-vm.runInContext(src, sandbox, { filename: 'polyfill.js' });
+runPolyfill(vm, sandbox);
 
 let fails = 0;
 function ok(name, cond, got) {

@@ -38,6 +38,23 @@ h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
 #tall { width: 20px; height: 25cqw; background: #cec; }
 /* And through a comparison, which reaches layout whole (x.com's avatar). */
 #clamped { width: clamp(48px, 25cqw, 136px); background: #ecc; }
+
+/* font-size in cqw. Styles are selected before layout, so the first pass
+   can only size these by the viewport (amazon's card titles came out 119px
+   instead of ~33px); the container's width arrives with the second pass. */
+#fitem { width: 400px; container-type: inline-size; }
+#fplain { font-size: 10cqw; line-height: 1; }
+#fem { font-size: 0.5em; }
+#fclamp { font-size: clamp(12px, 5cqw, 100px); line-height: 1; }
+/* A shrink-to-fit box between text and container must not become the
+   basis: its width follows the text it holds. */
+#fitem2 { width: 300px; container-type: inline-size; }
+#fshrink { display: inline-block; }
+#fshrinktext { font-size: 10cqw; line-height: 1; }
+/* The amazon shape: a flex carousel of fixed-basis cards. */
+#fcar { display: flex; width: 600px; }
+.fcard { flex: 0 0 200px; container-type: inline-size; }
+.fcard p { font-size: 12cqw; line-height: 1; margin: 0; }
 </style>
 </head>
 <body>
@@ -52,6 +69,16 @@ h2 { font-size: 14px; margin: 1.2em 0 0.3em; border-bottom: 1px solid #ccc; }
   <div id="half">50cqw</div>
   <div id="tall"></div>
   <div id="clamped">clamp</div>
+</div>
+
+<div id="fitem">
+  <div id="fplain">Tech <span id="fem">half</span></div>
+  <div id="fclamp">clamped</div>
+</div>
+<div id="fitem2"><div id="fshrink"><div id="fshrinktext">Shop</div></div></div>
+<div id="fcar">
+  <div class="fcard"><p id="fcard1">Kitchen</p></div>
+  <div class="fcard"><p id="fcard2">Beauty</p></div>
 </div>
 
 <div id="report"></div>
@@ -122,6 +149,9 @@ function probe(name, value) {
 }
 
 function w(id) { return document.getElementById(id).offsetWidth; }
+function fs(id) {
+	return parseFloat(getComputedStyle(document.getElementById(id)).fontSize);
+}
 function h(id) { return document.getElementById(id).offsetHeight; }
 
 /* Measured at load, never inline: NetSurf defers layout, so an offset* read
@@ -153,13 +183,37 @@ window.onload = function () {
 	 * indefinite containing block height and collapse to nothing. */
 	eq("height:25cqw measures the width", h("tall"), cw / 4);
 
+	/* The font sizes settle one re-box after the first layout. Wait for
+	 * it rather than for a guessed delay; give up after 10 s and judge
+	 * whatever is there. */
+	var tries = 0;
+	(function waitFonts() {
+		if (!near(fs("fplain"), 40) && ++tries < 40) {
+			setTimeout(waitFonts, 250);
+			return;
+		}
+		fontChecks(tries);
+	})();
+};
+
+function fontChecks(tries) {
+	section("cqw in font-size");
+	probe("polls before settling", tries);
+	eq("font-size:10cqw in a 400px container", fs("fplain"), 40);
+	eq("0.5em child of a cqw font", fs("fem"), 20);
+	eq("clamp(12px,5cqw,100px)", fs("fclamp"), 20);
+	eq("inline-block between text and container", fs("fshrinktext"), 30);
+	eq("flex card 200px, 12cqw (first)", fs("fcard1"), 24);
+	eq("flex card 200px, 12cqw (second)", fs("fcard2"), 24);
+	eq("line box follows the font", h("fclamp"), 20);
+
 	var v = document.getElementById("verdict");
 	v.textContent = (failed ? "FAIL " + failed + "/" : "PASS ") + total +
 			" checks";
 	v.style.background = failed ? "#fdd" : "#dfd";
 	document.title = (failed ? "FAIL " + failed : "PASS") +
 			" - container query units";
-};
+}
 </script>
 </body>
 </html>

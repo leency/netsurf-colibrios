@@ -34,6 +34,7 @@
 #include "kolibrios/image_data.h"
 
 #include "widget.h"
+#include "kolibrios/kolibri_nsfb.h"
 
 struct kbd_button_s {
 	int x;
@@ -130,7 +131,6 @@ osk_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	 * preference to the keycode. A synthesised key has no scancode;
 	 * left set, every OSK letter came out as whatever Cyrillic letter the
 	 * last real key mapped to. */
-	extern int kolibri_last_scancode;
 
 	kolibri_last_scancode = 0;
 	event.type = cbi->event->type;

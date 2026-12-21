@@ -55,6 +55,8 @@
 #include "content/fetch.h"
 #include "content/backing_store.h"
 #include "content/urldb.h"
+#include "kolibrios/kolibri_debug.h"
+#include "kolibrios/kolibri_prof.h"
 
 /**
  * State of a low-level cache object fetch.
@@ -723,7 +725,7 @@ static void llcache_note_clock_skew(time_t res_time, time_t date)
 	llcache_clock_skew = observed;
 	llcache_clock_skew_known = true;
 
-	{ extern void nsk_log(const char *); char b[96];
+	{ char b[96];
 	  snprintf(b, sizeof(b), "LLC clock skew %lds (local - server)\n",
 	    (long) observed);
 	  nsk_log(b); }
@@ -2268,7 +2270,7 @@ llcache_object_retrieve_from_cache(nsurl *url,
 		/* Found a suitable object, and it's still fresh */
 		NSLOG(llcache, DEBUG, "Found fresh %p", newest);
 
-		{ extern void nsk_log(const char *); char b[300];
+		{ char b[300];
 		  snprintf(b, sizeof(b),
 		    "LLC fresh obj=%p st=%d hdrs=%u %.170s\n",
 		    (void *)newest, (int)newest->fetch.state,
@@ -2299,7 +2301,7 @@ llcache_object_retrieve_from_cache(nsurl *url,
 		    newest->candidate->fetch.state == LLCACHE_FETCH_COMPLETE &&
 		    newest->candidate->num_headers > 0 &&
 		    newest->candidate->source_len > 0) {
-			{ extern void nsk_log(const char *); char b[260];
+			{ char b[260];
 			  snprintf(b, sizeof(b),
 			    "LLC stale-share cand=%p len=%u reval=%p %.140s\n",
 			    (void *) newest->candidate,
@@ -2356,7 +2358,7 @@ llcache_object_retrieve_from_cache(nsurl *url,
 			 * candidate looks perfectly cacheable from outside,
 			 * and the header that ruined it may not even be the
 			 * one a `curl -I` shows. */
-			{ extern void nsk_log(const char *); char b[400];
+			{ char b[400];
 			  const llcache_cache_control *cc = &newest->cache;
 			  snprintf(b, sizeof(b),
 			    "LLC revalidate new=%p cand=%p hdrs=%u "
@@ -2412,7 +2414,7 @@ llcache_object_retrieve_from_cache(nsurl *url,
 					obj->num_headers == 0 &&
 					obj->users == NULL &&
 					obj->candidate == NULL) {
-				{ extern void nsk_log(const char *); char b[260];
+				{ char b[260];
 				  snprintf(b, sizeof(b),
 				    "LLC revalidate-failed-sync obj=%p -> stale cand=%p %.150s\n",
 				    (void *) obj, (void *) newest,
@@ -2443,7 +2445,7 @@ llcache_object_retrieve_from_cache(nsurl *url,
 			    newest->fetch.state == LLCACHE_FETCH_COMPLETE &&
 			    newest->num_headers > 0 &&
 			    newest->source_len > 0) {
-				{ extern void nsk_log(const char *); char b[260];
+				{ char b[260];
 				  snprintf(b, sizeof(b),
 				    "LLC stale-serve cand=%p len=%u reval=%p %.140s\n",
 				    (void *) newest, (unsigned) newest->source_len,
@@ -2603,7 +2605,7 @@ static nserror llcache_object_add_user(llcache_object *object,
 
 	NSLOG(llcache, DEBUG, "Adding user %p to %p", user, object);
 
-	{ extern void nsk_log(const char *); char b[160];
+	{ char b[160];
 	  snprintf(b, sizeof(b),
 	    "LLCUSER add(%s) user=%p handle=%p ustate=%d obj=%p objstate=%d %.60s\n",
 	    llcache_add_user_why,
@@ -2796,7 +2798,7 @@ static nserror llcache_fetch_redirect(llcache_object *object,
 				&match) == lwc_error_ok && match == true) ||
 		    (lwc_string_isequal(scheme, corestring_lwc_resource,
 				&match) == lwc_error_ok && match == true)) {
-			{ extern void nsk_log(const char *); char b[260];
+			{ char b[260];
 			  snprintf(b, sizeof(b),
 				   "LLCREDIR blocked target scheme %.180s\n",
 				   nsurl_access(hsts_url)); nsk_log(b); }
@@ -2826,7 +2828,7 @@ static nserror llcache_fetch_redirect(llcache_object *object,
 		 * forwards every 3xx that carries a Location, so both do reach
 		 * here. Say so: dropping a redirect leaves a blank window and
 		 * no other trace in the log. */
-		{ extern void nsk_log(const char *); char b[260];
+		{ char b[260];
 		  snprintf(b, sizeof(b), "LLCREDIR unhandled code=%d %.180s\n",
 			   (int) http_code, nsurl_access(hsts_url)); nsk_log(b); }
 		nsurl_unref(hsts_url);
@@ -2945,7 +2947,7 @@ static nserror llcache_fetch_https_retry(llcache_object *object,
 		return NSERROR_NOT_FOUND;
 	}
 
-	{ extern void nsk_log(const char *); char b[300];
+	{ char b[300];
 	  snprintf(b, sizeof(b), "LLC http-failed, retrying as https: %.240s\n",
 	    nsurl_access(https_url)); nsk_log(b); }
 
@@ -3558,7 +3560,6 @@ write_backing_store(struct llcache_object *object,
 	 * that a TIMECSS zone happened to span. Name the object, so the
 	 * next such mystery reads straight off the log. */
 	if (*elapsed > 200) {
-		extern void nsk_log(const char *);
 		char b[200];
 
 		snprintf(b, sizeof(b), "LLCPERSIST %uK ms=%lu %.120s\n",
@@ -3713,8 +3714,6 @@ static void llcache_persist(void *p)
 	 * this, hand nothing more over. Not at finalise (p != NULL), which
 	 * must write everything. */
 	if (p == NULL) {
-		extern size_t nsk_bs_pending_bytes;
-
 		if (nsk_bs_pending_bytes > (2u * 1024u * 1024u)) {
 			guit->misc->schedule(LLCACHE_PERSIST_DEFER_MS,
 					     llcache_persist, NULL);
@@ -3816,7 +3815,6 @@ static void llcache_persist(void *p)
 	 * many bytes and how long the run blocked the browser thread.
 	 * This is the data for judging writeout stalls on slow media. */
 	if (total_written > 0) {
-		extern void nsk_log(const char *);
 		char b[96];
 
 		snprintf(b, sizeof(b), "PERSIST n=%d wrote=%u ms=%lu\n",
@@ -3969,7 +3967,7 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 			object->fetch.fetch = NULL;
 			llcache_invalidate_cache_control_data(object);
 
-			{ extern void nsk_log(const char *); char b[260];
+			{ char b[260];
 			  snprintf(b, sizeof(b),
 			    "LLC revalidate-failed obj=%p -> stale cand=%p %.150s\n",
 			    (void *) object, (void *) fallback,
@@ -4314,7 +4312,7 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
-				{ extern void nsk_log(const char *); char b[120];
+				{ char b[120];
 				  snprintf(b, sizeof(b),
 				    "LLCNOTIFY abort-at-INIT err=%d user=%p obj=%p\n",
 				    (int) error, (void *) user, (void *) object);
@@ -4329,7 +4327,7 @@ static nserror llcache_object_notify_users(llcache_object *object)
 			handle->state = LLCACHE_FETCH_DATA;
 
 			/* Emit HAD_HEADERS event */
-			{ extern void nsk_log(const char *); char b[300];
+			{ char b[300];
 			  snprintf(b, sizeof(b),
 			    "LLCHDR obj=%p st=%d hdrs=%u %.180s\n",
 			    (void *)object, (int)object->fetch.state,
@@ -4362,7 +4360,7 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
-				{ extern void nsk_log(const char *); char b[120];
+				{ char b[120];
 				  snprintf(b, sizeof(b),
 				    "LLCNOTIFY abort-at-HEADERS err=%d user=%p obj=%p\n",
 				    (int) error, (void *) user, (void *) object);
@@ -4422,7 +4420,7 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
-				{ extern void nsk_log(const char *); char b[120];
+				{ char b[120];
 				  snprintf(b, sizeof(b),
 				    "LLCNOTIFY abort-at-DATA err=%d user=%p obj=%p\n",
 				    (int) error, (void *) user, (void *) object);
@@ -4462,7 +4460,7 @@ static nserror llcache_object_notify_users(llcache_object *object)
 				continue;
 			} else if (error != NSERROR_OK) {
 				user->iterator_target = false;
-				{ extern void nsk_log(const char *); char b[120];
+				{ char b[120];
 				  snprintf(b, sizeof(b),
 				    "LLCNOTIFY abort-at-DONE err=%d user=%p obj=%p\n",
 				    (int) error, (void *) user, (void *) object);
@@ -4672,7 +4670,7 @@ static void llcache_catch_up_all_users(void *ignored)
 	 */
 	llcache->all_caught_up = true;
 
-	{ extern void nsk_log(const char *); char b[80];
+	{ char b[80];
 	  snprintf(b, sizeof(b), "LLCCATCH begin depth=%d\n",
 	    (int) llcache_catch_up_depth); nsk_log(b); }
 	llcache_catch_up_depth++;
@@ -4731,7 +4729,7 @@ static void llcache_catch_up_all_users(void *ignored)
 		object->notify_gen = gen;
 		err = llcache_object_notify_users(object);
 		if (err != NSERROR_OK) {
-			extern void nsk_log(const char *); char b[120];
+			char b[120];
 			snprintf(b, sizeof(b),
 			  "LLCCATCH notify-err=%d obj=%p (users stranded)\n",
 			  (int) err, (void *) object);
@@ -4767,7 +4765,7 @@ static void llcache_catch_up_all_users(void *ignored)
 		object->notify_gen = gen;
 		err = llcache_object_notify_users(object);
 		if (err != NSERROR_OK) {
-			extern void nsk_log(const char *); char b[120];
+			char b[120];
 			snprintf(b, sizeof(b),
 			  "LLCCATCH notify-err=%d unc-obj=%p (users stranded)\n",
 			  (int) err, (void *) object);
@@ -4806,7 +4804,7 @@ static void llcache_catch_up_all_users(void *ignored)
 		llcache_users_not_caught_up();
 	}
 
-	{ extern void nsk_log(const char *); char b[96];
+	{ char b[96];
 	  snprintf(b, sizeof(b), "LLCCATCH end caught_up=%d spent=%d\n",
 	    (int) llcache->all_caught_up, (int) budget_spent); nsk_log(b); }
 }
@@ -4824,7 +4822,7 @@ static void llcache_catch_up_all_users(void *ignored)
 void llcache_sync_catch_up(void)
 {
 	if (llcache_catch_up_depth >= LLCACHE_MAX_CATCH_UP_DEPTH) {
-		{ extern void nsk_log(const char *); char b[80];
+		{ char b[80];
 		  snprintf(b, sizeof(b), "LLCCATCH refused depth=%d\n",
 		    (int) llcache_catch_up_depth); nsk_log(b); }
 		llcache_users_not_caught_up();
@@ -4859,7 +4857,7 @@ static void llcache_users_not_caught_up(void)
 	if (llcache->all_caught_up) {
 		llcache->all_caught_up = false;
 		guit->misc->schedule(0, llcache_catch_up_all_users, NULL);
-		{ extern void nsk_log(const char *); char b[80];
+		{ char b[80];
 		  snprintf(b, sizeof(b), "LLCCATCH armed depth=%d\n",
 		    (int) llcache_catch_up_depth); nsk_log(b); }
 	} else {
@@ -4870,7 +4868,7 @@ static void llcache_users_not_caught_up(void)
 		 * this alone was ~3.6s of the profile's 10.4s "debug log
 		 * write" zone. Hot-path sink: enable nsk_log_hot_enabled when
 		 * actually tracing the catch-up machinery. */
-		{ extern void nsk_log_hot(const char *); char b[80];
+		{ char b[80];
 		  snprintf(b, sizeof(b), "LLCCATCH already-armed depth=%d\n",
 		    (int) llcache_catch_up_depth); nsk_log_hot(b); }
 	}
@@ -5285,7 +5283,6 @@ nserror llcache_peek(nsurl *url, const uint8_t **data, size_t *size,
 	 * per hit, so the next dump settles it instead of another argument. */
 	if (newest->store_state == LLCACHE_STATE_DISC &&
 	    newest->source_data == NULL) {
-		extern uint64_t nsk_clock_now(void);
 		uint64_t t0 = nsk_clock_now();
 		nserror ret = llcache_retrieve_persisted_data(newest);
 		unsigned long us =
@@ -5294,7 +5291,7 @@ nserror llcache_peek(nsurl *url, const uint8_t **data, size_t *size,
 		if (ret != NSERROR_OK)
 			return NSERROR_NOT_FOUND;
 
-		{ extern void nsk_log(const char *); char b[220];
+		{ char b[220];
 		  snprintf(b, sizeof(b),
 		    "LLCPEEK disc=%luus len=%"PRIsizet" %.140s\n",
 		    us, newest->source_len, nsurl_access(url));

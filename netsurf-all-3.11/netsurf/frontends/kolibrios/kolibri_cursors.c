@@ -24,8 +24,8 @@
 
 #include "kolibrios/kolibri_cursors.h"
 #include "kolibrios/kolibri_split.h"
-
-extern char **respaths;           /* <exe dir>/res, from findfile.c */
+#include "kolibrios/findfile.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* Decode a PNG file into an fbtk_bitmap (B,G,R,A order, like the rest of fbtk). */
 static bool kolibri_load_icon_png(const char *path, struct fbtk_bitmap *bmp)
@@ -293,7 +293,6 @@ void kolibri_gui_set_pointer(int shape)
 	 * instead of guessed at; a run of POINT,DEFAULT pairs is the tell.
 	 * Take this back out once it has answered. */
 	{
-		extern void nsk_log(const char *);
 		static int budget = 60;
 		static int last = -1;
 

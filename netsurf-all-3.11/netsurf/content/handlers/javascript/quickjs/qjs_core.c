@@ -27,6 +27,7 @@
 #include "utils/utils.h"
 
 #include "javascript/quickjs/qjs_internal.h"
+#include "kolibrios/kolibri_debug.h"
 
 JSClassID nsq_xclass_id[NSQ_XCLASS__END - NSQ_CLASS__COUNT];
 
@@ -1405,8 +1406,6 @@ static const JSMallocFunctions nsq_mem_funcs = {
 };
 
 #ifdef _KOLIBRIOS
-extern unsigned int nsk_total_ram_kb(void);
-extern uintptr_t nsk_stack_base(void);
 #endif
 
 static void nsq_runtime_limits(JSRuntime *rt)

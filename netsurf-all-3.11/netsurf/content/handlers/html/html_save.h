@@ -27,6 +27,8 @@
 #ifndef NETSURF_HTML_HTML_SAVE_H
 #define NETSURF_HTML_HTML_SAVE_H
 
+#include <dom/dom.h>
+
 #include <stddef.h>
 
 /**

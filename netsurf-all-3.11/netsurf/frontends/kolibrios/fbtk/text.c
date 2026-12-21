@@ -38,9 +38,8 @@
 #include "kolibrios/image_data.h"
 
 #include "widget.h"
-
-/* gui.c: the Ctrl/Shift state as seen by the window-wide key hook. */
-void nsk_key_modifier_state(bool *ctrl, bool *shift);
+#include "kolibrios/clipboard.h"
+#include "kolibrios/kolibri_debug.h"
 
 //#define TEXT_WIDGET_BORDER 3 /**< The pixel border round a text widget. */
 
@@ -56,7 +55,6 @@ void nsk_key_modifier_state(bool *ctrl, bool *shift);
  * the corrupting path can be identified from the log. */
 static void text_sanitize(fbtk_widget_t *w)
 {
-	extern void nsk_log(const char *);
 	int real;
 
 	if (w->u.text.text == NULL) {
@@ -162,12 +160,6 @@ static bool text_del_sel(fbtk_widget_t *w, plot_font_style_t *fs)
 	fb_font_width(fs, w->u.text.text, w->u.text.len, &w->u.text.width);
 	return true;
 }
-
-/* Shared with core textareas/page selections; implemented in clipboard.c
- * against the ColibriOS system clipboard (fn 54). The get()-returned buffer
- * is NOT NUL-terminated — always use the returned length. */
-extern void kolibri_clipboard_set_text(const char *buffer, size_t length);
-extern char *kolibri_clipboard_get_text(size_t *length);
 
 /* Copy the selection to the system clipboard. */
 static void text_clip_copy(fbtk_widget_t *w)

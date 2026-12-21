@@ -31,8 +31,7 @@
 #include "image/video.h"
 #include "image/video_mse.h"
 #include "kolibrios/kolibri_media.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 struct nsvideo_mse_entry {
 	int id;

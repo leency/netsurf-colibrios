@@ -29,8 +29,7 @@
 #include "kolibrios/kolibri_debug.h"
 
 #include "kolibrios/screenshot.h"
-
-extern void nsk_log(const char *str);
+#include "kolibrios/gui.h"
 
 /* Whatever we render into must fit in one RAM allocation of w*h*4 bytes, so a
  * multi-thousand-pixel page is captured from the top down to this height; the
@@ -254,8 +253,6 @@ nserror nsk_screenshot_save(struct browser_window *bw, const char *path)
 
 	clip.x0 = 0; clip.y0 = 0; clip.x1 = cw; clip.y1 = ch;
 	{
-	extern int nsk_in_paint;	/* gui.c */
-
 	/* Bracketed like the screen paint in gui.c: bitmap_render() refuses to
 	 * render a history thumbnail inside a paint (it would swap the surface
 	 * and open a second knockout session over this one, and the

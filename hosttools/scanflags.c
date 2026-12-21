@@ -28,7 +28,6 @@ static const struct { unsigned int flag; const char *name; } flags[] = {
 	{ NSCSS_SCAN_VAR,          "var            (resolve_custom_properties)" },
 	{ NSCSS_SCAN_CUSTOMPROP,   "customprop     (   \"      \"   )" },
 	{ NSCSS_SCAN_INVERT,       "invert         [fused]" },
-	{ NSCSS_SCAN_TRANSLATE,    "translate      [fused]" },
 	{ NSCSS_SCAN_GRADIENT,     "gradient       [fused]" },
 	{ NSCSS_SCAN_LOGICAL,      "logical        [fused]" },
 	{ NSCSS_SCAN_INSET,        "inset          [fused]" },

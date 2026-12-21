@@ -39,6 +39,7 @@
 
 #include "image/image_cache.h"
 #include "image/image.h"
+#include "kolibrios/kolibri_debug.h"
 
 /**
  * Age of an entry within the cache
@@ -923,7 +924,7 @@ bool image_cache_redraw(struct content *c,
 		int full = (c->width > c->height) ? c->width : c->height;
 
 		if ((have < centry->target_dim) && (have < full)) {
-			{ extern void nsk_log(const char *); char b[128];
+			{ char b[128];
 			  snprintf(b, sizeof(b),
 			    "IMGREDEC have=%d want=%d full=%d %s\n",
 			    have, centry->target_dim, full,
@@ -946,7 +947,7 @@ bool image_cache_redraw(struct content *c,
 		} else {
 			image_cache->fail_count++;
 			image_cache->fail_size += centry->bitmap_size;
-			{ extern void nsk_log(const char *); char b[128];
+			{ char b[128];
 			  snprintf(b, sizeof(b),
 			    "IMGFAIL %dx%d size=%lu total=%lu fails=%u\n",
 			    c->width, c->height,

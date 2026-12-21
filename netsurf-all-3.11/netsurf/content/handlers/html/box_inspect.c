@@ -42,6 +42,7 @@
 #include "html/box_manipulate.h"
 #include "html/font.h"
 #include "html/layout_internal.h"
+#include "kolibrios/kolibri_debug.h"
 
 /**
  * Direction to move in a box-tree walk
@@ -769,8 +770,6 @@ static bool box_chain_alive(const struct box *box)
  * every mutation until whoever holds it lets go. */
 static void box_chain_dead_report(const struct box *box)
 {
-	extern void nsk_log(const char *);
-	extern void nsk_log_stack(const char *, int);
 	static int budget = 6;
 	char b[120];
 
@@ -807,8 +806,6 @@ static void box_style_dead_report(const struct box *box,
 		const css_computed_style *style, const void *items,
 		uint32_t count, const char *what)
 {
-	extern void nsk_log(const char *);
-	extern void nsk_log_stack(const char *, int);
 	/* 8 was spent by layout's `baseline` reports long before the paint
 	 * that faulted on the same kind of style (telegram, 2026-09-13). */
 	static int budget = 40;
@@ -913,8 +910,6 @@ bool box_transform_items(const struct box *box,
  */
 static void box_unplaced_float_report(const struct box *box)
 {
-	extern void nsk_log(const char *);
-	extern void nsk_log_stack(const char *, int);
 	static int budget = 6;
 	dom_string *nm = NULL, *cls = NULL;
 	char b[220];

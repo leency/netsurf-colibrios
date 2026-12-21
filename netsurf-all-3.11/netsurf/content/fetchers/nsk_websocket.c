@@ -69,8 +69,7 @@
 #include "content/fetchers/nsk_websocket.h"
 
 #include "kolibrios/kolibri_random.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 /** How often a live connection is asked to make progress, in ms. */
 #define NSK_WS_POLL_MS 10

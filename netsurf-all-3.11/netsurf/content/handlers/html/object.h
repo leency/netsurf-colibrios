@@ -323,4 +323,6 @@ nserror html_object_open_objects(struct html_content *html, struct browser_windo
  */
 nserror html_object_abort_objects(struct html_content *html);
 
+extern int nsk_imgdraw_drawn, nsk_imgdraw_nosize, nsk_imgdraw_noobj;
+
 #endif

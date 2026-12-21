@@ -24,6 +24,8 @@
 #ifndef NETSURF_HTML_DOM_EVENT_H
 #define NETSURF_HTML_DOM_EVENT_H
 
+#include <dom/dom.h>
+
 struct html_content;
 struct dom_node;
 
@@ -316,5 +318,32 @@ void html_style_cache_flush(struct html_content *c);
  */
 void nsk_attr_stats_get(unsigned int out[8]);
 void nsk_attr_stats_reset(void);
+
+extern unsigned int nsk_attr_class_inert;
+extern unsigned int nsk_attr_fresh_skipped;
+extern unsigned int nsk_attr_noop_recheck;
+extern unsigned int nsk_attr_paint;
+extern unsigned int nsk_attr_reach_wide;
+extern unsigned int nsk_attr_rebox;
+extern unsigned int nsk_attr_rebox_diff;
+extern unsigned int nsk_attr_rebox_nobox;
+extern unsigned int nsk_dom_mut_seq;
+extern bool nsk_dom_replacing_same_tag;
+extern int nsk_dom_trace;
+void nsk_dom_trace_always(const char *, const char *);
+extern int nsk_dom_trace_arm;
+extern int nsk_dom_trace_ever;
+extern unsigned int nsk_textpatch_ok, nsk_textpatch_same,
+	nsk_textpatch_width;
+void nsk_dom_trace_node(const char *, dom_node *);
+void nsk_drop_root_trace(struct dom_node *n, const char *via, void *from);
+extern unsigned int nsk_inc_dropped_detached;
+extern const char *nsk_inc_why;
+extern unsigned int nsk_incnote_calls;
+extern unsigned long long nsk_incnote_ns;
+extern unsigned int nsk_js_run_seq;
+extern bool nsk_rebox_from_lca;
+extern bool nsk_rebox_full_active;
+extern unsigned int nsk_rebox_full_sel0;
 
 #endif

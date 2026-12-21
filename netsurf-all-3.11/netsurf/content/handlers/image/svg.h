@@ -47,4 +47,9 @@ nserror svg_init(void);
  */
 struct bitmap *svg_get_raster(struct content *c, int width, int height);
 
+extern unsigned int nsk_svg_stat_direct;
+extern unsigned int nsk_svg_stat_discard_reparse;
+extern unsigned int nsk_svg_stat_discard_size;
+extern unsigned int nsk_svg_stat_fill;
+
 #endif

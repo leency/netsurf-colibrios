@@ -49,8 +49,7 @@
 #include "content/fetchers.h"
 #include "content/fetchers/blob.h"
 #include "image/video_mse.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 struct fetch_blob_context {
 	struct fetch *parent_fetch;

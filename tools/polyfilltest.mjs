@@ -2,7 +2,7 @@
  *
  *   node tools/polyfilltest.mjs
  *
- * polyfill.js is 14k lines of plain ES5 that only wants a `global` to hang
+ * polyfill.js (with its polyfill/*.js sections) only wants a `global` to hang
  * things off, so node can run the whole file -- no ColibriOS, no rebuild,
  * no boot. Two things make that work:
  *
@@ -20,13 +20,9 @@
  */
 import fs from 'fs';
 import path from 'path';
-import url from 'url';
 import vm from 'vm';
 import zlib from 'zlib';
-
-const here = path.dirname(url.fileURLToPath(import.meta.url));
-const SRC = path.join(here, '..', 'netsurf-all-3.11', 'netsurf', 'content',
-		      'handlers', 'javascript', 'quickjs', 'polyfill.js');
+import { runPolyfill } from './polyfillsrc.mjs';
 
 const ABSENT = new Set([
 	'AbortController', 'AbortSignal',
@@ -216,8 +212,7 @@ function loadPolyfill(extraAbsent, extraStore, opts) {
 	store.globalThis = sandbox;
 
 	const ctx = vm.createContext(sandbox);
-	vm.runInContext(fs.readFileSync((opts && opts.src) || SRC, 'utf8'), ctx,
-			{ filename: 'polyfill.js' });
+	runPolyfill(vm, ctx, opts && opts.src && fs.readFileSync(opts.src, 'utf8'));
 	return store;
 }
 

@@ -1983,6 +1983,11 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 				css_unit_len2css_px(parent, unit_ctx,
 					ref_length->value, ref_length->unit) :
 				unit_ctx->font_size_default;
+		/* A cqw term rides in the percentage bucket, but it is a
+		 * slice of the query container, not of the parent's font:
+		 * `clamp(1rem, 4cqw, 3rem)` came out as 4% of 16px. */
+		css_fixed cq_px = (css_unit_cq_basis > 0) ?
+				css_unit_cq_basis : unit_ctx->viewport_width;
 		uint32_t sp = 0;
 		css_fixed v = 0;
 
@@ -1993,7 +1998,9 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 				parent, unit_ctx, &sp, &sp_cqw) == CSS_OK &&
 				sp != 0) {
 			(void) css_unit_calc_resolve((css_fixed) sp,
-					ref_px, &v);
+					sp_cqw ? cq_px : ref_px, &v);
+			if (sp_cqw)
+				css_unit_cq_font_hits++;
 		} else {
 			css_fixed px = 0, pct = 0;
 			bool r_cqw = false;
@@ -2002,7 +2009,10 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 					(uint32_t) size.data.length.value,
 					parent, unit_ctx, &px, &pct,
 					&r_cqw) == CSS_OK)
-				v = px + FDIV(FMUL(pct, ref_px), F_100);
+				v = px + FDIV(FMUL(pct,
+						r_cqw ? cq_px : ref_px), F_100);
+			if (r_cqw)
+				css_unit_cq_font_hits++;
 		}
 
 		size.data.length.value = v;
@@ -2015,6 +2025,21 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 			&size);
 	if (error != CSS_OK)
 		return error;
+
+	/* A plain `Ncqw` (or an em/% child of one) is left alone above and
+	 * read later as vw, which made amazon's card titles 119px. With the
+	 * container's width known it becomes pixels here, so children and
+	 * every em length inherit the right size. */
+	if (size.status == CSS_FONT_SIZE_DIMENSION &&
+			size.data.length.unit == CSS_UNIT_CQW) {
+		css_unit_cq_font_hits++;
+		if (css_unit_cq_basis > 0) {
+			size.data.length.value = FDIV(FMUL(
+					size.data.length.value,
+					css_unit_cq_basis), F_100);
+			size.data.length.unit = CSS_UNIT_PX;
+		}
+	}
 
 	error = set_font_size(style, size.status,
 			size.data.length.value,

@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
 
-./tcc/tcc.exe -o svgcolortest.exe -I$B/libsvgtiny/src \
+${TCC:-./tcc/tcc.exe} -o svgcolortest.exe -I$B/libsvgtiny/src \
 	svgcolortest.c $B/libsvgtiny/src/svgtiny_colourfn.c
 
 echo "built svgcolortest.exe"

@@ -4,35 +4,28 @@
 # Runs the VENDORED quickjs-ng sources on the host, so the two local
 # error-path patches (js_name_not_a_function / JS_ThrowTypeErrorNotAFunction)
 # are tested without a device round trip. tcc miscompiles QuickJS, so this
-# needs a real gcc; NS_HOST_CC if it is present, msys64's otherwise.
+# needs a real gcc: mingw32's (./fetch-mingw.sh), or NAFMSG_CC / HOSTCC.
 set -eu
-cd "$(dirname "$0")/.."
-. ./env.sh
-# env.sh puts the ColibriOS newlib headers on CPATH for the cross build; on the
-# host they collide with mingw's own (select(), _msize, __STRINGIFY) and the
-# compile dies. This harness is a host build only.
+cd "$(dirname "$0")"
+# A shell that sourced ../env.sh has the ColibriOS newlib headers on CPATH; on
+# the host they collide with mingw's own (select(), _msize, __STRINGIFY) and
+# the compile dies. This harness is a host build only.
 unset CPATH
 
-CC="${NAFMSG_CC:-}"
-if [ -z "$CC" ]; then
-	for c in "$NS_HOST_CC" /c/msys64/mingw64/bin/gcc.exe \
-	         /c/msys64/ucrt64/bin/gcc.exe; do
-		if [ -x "$c" ]; then CC="$c"; break; fi
-	done
-fi
-if [ -z "$CC" ]; then
-	echo "no host gcc found; set NAFMSG_CC" >&2
+CC=${NAFMSG_CC:-${HOSTCC:-./mingw32/bin/gcc.exe}}
+if ! $CC --version >/dev/null 2>&1; then
+	echo "$CC missing -- run ./fetch-mingw.sh first." >&2
 	exit 1
 fi
 
-Q="$NS_ROOT/quickjs-ng"
-OUT="$NS_ROOT/hosttools/nafmsg.exe"
+Q=../quickjs-ng
+# fdlibm behind the NSK_FD Math wrappers in quickjs.c (see build-qjstest.sh)
+FD=$(ls "$Q"/fdlibm/*.c | grep -v e_rem_pio2)
 
 echo "  CC  $CC"
-"$CC" -O1 -g -fno-strict-aliasing -D_GNU_SOURCE -I"$Q" \
-	-o "$OUT" "$NS_ROOT/hosttools/nafmsg.c" \
-	"$NS_ROOT/hosttools/host_stubs.c" \
-	"$Q/quickjs.c" "$Q/libregexp.c" "$Q/libunicode.c" "$Q/dtoa.c" \
+$CC -O1 -g -fno-strict-aliasing -D_GNU_SOURCE -I"$Q" \
+	-o nafmsg.exe nafmsg.c host_stubs.c \
+	"$Q/quickjs.c" "$Q/libregexp.c" "$Q/libunicode.c" "$Q/dtoa.c" "$Q/nsk_pow.c" $FD \
 	-lm -lpthread
 
-"$OUT"
+./nafmsg.exe

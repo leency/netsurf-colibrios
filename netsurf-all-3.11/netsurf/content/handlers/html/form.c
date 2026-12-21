@@ -67,6 +67,7 @@
 #include "html/box_inspect.h"
 #include "html/font.h"
 #include "html/form_internal.h"
+#include "kolibrios/kolibri_debug.h"
 
 #define MAX_SELECT_HEIGHT 210
 #define SELECT_LINE_SPACING 0.2
@@ -2650,7 +2651,6 @@ form_submit(nsurl *page_url,
 		/* See nsk_log_navsrc() in Location.bnd: the fetch log alone
 		 * cannot say whether a request came from a form or from a
 		 * script navigating to the same address. */
-		extern void nsk_log(const char *);
 		char b[512];
 
 		snprintf(b, sizeof(b), "NAVSRC form.submit %s\n",

@@ -76,9 +76,11 @@ run "$T/inline-cache.js"
 run -b "$T/inline-cache.js"
 
 # polyfill.js is an IIFE that installs nothing inspectable, so the setup has to
-# run before it and the assertions after it, in the same script.
+# run before it and the assertions after it, in the same script. P is the
+# file with its polyfill/*.js sections, as the browser hands them over.
 echo
-P=../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill.js
+P=.jstest.polyfill.js
+node ../tools/polyfillsrc.mjs > "$P"
 cat "$T/polyfill-report-pre.js" "$P" "$T/polyfill-report-check.js" > "$TMP"
 run "$TMP"
 rm -f "$TMP"
@@ -89,7 +91,7 @@ rm -f "$TMP"
 echo
 cat "$T/svglen-pre.js" "$P" "$T/svglen-check.js" > "$TMP"
 run "$TMP"
-rm -f "$TMP"
+rm -f "$TMP" "$P"
 
 # generics.js installs the interface objects; HTMLDocument is the legacy alias
 # among them. Same concatenation trick as the polyfill test -- the file sets

@@ -49,6 +49,8 @@
 #include "kolibrios/kolibri_prof.h"
 #include "kolibrios/kolibri_split.h"
 #include "kolibrios/offscreen.h"
+#include "kolibrios/kolibri_nsfb.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* netsurf framebuffer library handle */
 static nsfb_t *nsfb;
@@ -1546,8 +1548,6 @@ framebuffer_initialise(const char *fename, int width, int height, int bpp)
 void
 framebuffer_repaint_screen(void)
 {
-    extern void kolibri_fb_redraw(nsfb_t *nsfb);
-
     /* The page process of the split has no window to repaint; fn 0 from
      * here would create one. */
     if (nsk_split_role == NSK_SPLIT_WORKER)
@@ -1616,7 +1616,7 @@ void framebuffer_surface_freeing(nsfb_t *dying)
 	 * allocator wrote there -- korrespondent.net died exactly that way,
 	 * jumping into the heap from libnsfb's ellipse plotter. Put the
 	 * screen back and leave a marker in the log. */
-	{ extern void nsk_log(const char *); char b[80];
+	{ char b[80];
 	  sprintf(b, "FBSURF leak: freeing live surface %p\n", (void *) dying);
 	  nsk_log(b); }
 

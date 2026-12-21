@@ -1,0 +1,5 @@
+# Slow host tests: run by ./run-all.sh -a, or by name. Same format as
+# tests.list.
+
+# libparserutils + libhubbub testcases: ~18 min on a quiet machine
+lib-tests	build-lib-tests.sh	sh ./run-lib-tests.sh

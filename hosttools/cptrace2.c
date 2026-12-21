@@ -21,7 +21,6 @@ char *nscss_flatten_css_nesting(const char *s, size_t l, size_t *o);
 char *nscss_rewrite_color_scheme(const char *s, size_t l, size_t *o);
 char *nscss_rewrite_subgrid(const char *s, size_t l, size_t *o);
 char *nscss_rewrite_filter_invert(const char *s, size_t l, size_t *o);
-char *nscss_rewrite_translate(const char *s, size_t l, size_t *o);
 char *nscss_rewrite_gradients(const char *s, size_t l, size_t *o);
 
 #define VP 997
@@ -47,7 +46,6 @@ static struct { const char *name; rw fn; } passes[] = {
 	{ "aspect_spacers",    nscss_rewrite_aspect_spacers },
 	{ "custom_props",      nscss_resolve_custom_properties },
 	{ "filter_invert",     nscss_rewrite_filter_invert },
-	{ "translate",         nscss_rewrite_translate },
 	/* gradients pass lives in gradient.c with its own deps; irrelevant
 	 * to paint properties, skipped here. */
 	{ "logical_props",     nscss_rewrite_logical_props },

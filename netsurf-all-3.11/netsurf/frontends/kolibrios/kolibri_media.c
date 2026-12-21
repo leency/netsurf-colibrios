@@ -39,8 +39,7 @@
 #include "kolibrios/kolibri_ffmod.h"
 #include "kolibrios/kolibri_pedll.h"
 #include "kolibrios/findfile.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 /** The DLL's function table: NULL until it is loaded, and for good once
  * loading has failed. */

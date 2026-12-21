@@ -173,6 +173,24 @@ void nsk_notify_show(const char *text, const char *keys);
  */
 bool nsk_test_deadline_passed(void);
 
+bool nsk_bw_is_background(struct browser_window *bw);
+int nsk_bw_timer_floor_ms(struct browser_window *bw);
+extern int nsk_in_paint;
+extern int nsk_barprobe_x, nsk_barprobe_y, nsk_barprobe_len,
+	nsk_barprobe_drawn;
+void nsk_js_alert(const char *msg);
+/* The window's status bar, for the in-process downloader. */
+void kolibri_download_status(struct gui_window *gw, const char *text);
+void kolibri_download_status_end(struct gui_window *gw);
+void nsk_key_modifier_state(bool *ctrl, bool *shift);
+void nsk_key_modifier_note(int keycode, bool down);
+void nsk_longnet_act(uint64_t now_ns);
+int nsk_longnet_due(uint64_t now_ns);
+void nsk_longrun_act(uint64_t now_ns);
+int nsk_longrun_due(uint64_t now_ns);
+const char *nsk_prescript_get(size_t *len);
+void nsk_survey_log(const char *);
+
 #endif /* NETSURF_FB_GUI_H */
 
 /*

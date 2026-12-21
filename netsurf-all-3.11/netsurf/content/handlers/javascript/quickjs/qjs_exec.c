@@ -35,7 +35,18 @@
 #include "quickjs/generics.js.inc"
 #include "quickjs/polyfill.js.inc"
 
-extern void nsk_log(const char *);
+/* polyfill/<name>.js: an array each and nsq_section_srcs[] (Makefile) */
+struct nsq_section_src {
+	const char *name;
+	const unsigned char *src;
+	const unsigned int *len;
+};
+#include "quickjs/polyfill_sections.inc"
+#include "content/fetchers/https_kolibri.h"
+#include "html/dom_event.h"
+#include "kolibrios/gui.h"
+#include "kolibrios/kolibri_debug.h"
+#include "kolibrios/kolibri_split.h"
 
 /* the engine's clock hooks (quickjs.c) */
 extern void js__now_script_enter(void);
@@ -122,17 +133,6 @@ void nsq_restart_timeout(JSContext *ctx)
 {
 	nsq_reset_start_time(nsq_heap(ctx));
 }
-
-extern bool nsk_test_deadline_passed(void);
-extern void nsk_net_drain_maybe(void);
-/* frontends/kolibrios/gui.c */
-extern int nsk_longnet_due(uint64_t now_ns);
-extern void nsk_longnet_act(uint64_t now_ns);
-extern int nsk_longrun_due(uint64_t now_ns);
-extern void nsk_longrun_act(uint64_t now_ns);
-#ifdef _KOLIBRIOS
-extern int nsk_split_abort_pending(void); /* kolibri_split.c */
-#endif
 
 /** One excursion into the page from the interrupt handler: a delivery or a
  * paint can run script, and every entry restarts the watchdog budget. The
@@ -505,7 +505,6 @@ void nsq_enter_thread(jsthread *thread)
 {
 	nsq_longtask_enter();
 	if (thread->in_use == 0) {
-		extern unsigned int nsk_js_run_seq;
 		nsq_module_follow(thread);
 		nsq_clock_honesty(thread);
 		nsk_js_run_seq++;
@@ -670,6 +669,60 @@ static bool nsq_run_startup(jsthread *thread, const char *name,
 	return ok;
 }
 
+#define NSQ_SECTIONS_KEY "\x01\x01NSK_sections"
+
+/* Compile polyfill/<name>.js, each file to the function it is, and park
+ * them under a hidden key for polyfill.js to run by name (section()). A
+ * file that does not compile is left out; polyfill.js reports it missing. */
+static void nsq_install_sections(jsthread *thread)
+{
+	JSContext *ctx = thread->ctx;
+	JSValue table = JS_NewObject(ctx);
+	JSValue global;
+	char fname[64];
+	size_t i;
+
+	if (JS_IsException(table)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return;
+	}
+	nsq_reset_start_time(thread->heap);
+	for (i = 0; i < sizeof(nsq_section_srcs) / sizeof(nsq_section_srcs[0]);
+	     i++) {
+		const struct nsq_section_src *s = &nsq_section_srcs[i];
+		JSValue fn;
+
+		snprintf(fname, sizeof(fname), "polyfill/%s.js", s->name);
+		fn = nsq_compile_script(ctx, (const char *)s->src, *s->len,
+					fname);
+		if (!JS_IsException(fn)) {
+			fn = JS_EvalFunction(ctx, fn);
+		}
+		if (JS_IsException(fn)) {
+			nsq_report_exception(ctx, fname);
+			continue;
+		}
+		JS_DefinePropertyValueStr(ctx, table, s->name, fn,
+					  JS_PROP_C_W_E);
+	}
+	global = JS_GetGlobalObject(ctx);
+	JS_DefinePropertyValueStr(ctx, global, NSQ_SECTIONS_KEY, table,
+				  JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+	JS_FreeValue(ctx, global);
+}
+
+/* The key is readable by name from page code: gone before any runs. */
+static void nsq_drop_sections(jsthread *thread)
+{
+	JSContext *ctx = thread->ctx;
+	JSValue global = JS_GetGlobalObject(ctx);
+	JSAtom a = JS_NewAtom(ctx, NSQ_SECTIONS_KEY);
+
+	JS_DeleteProperty(ctx, global, a, 0);
+	JS_FreeAtom(ctx, a);
+	JS_FreeValue(ctx, global);
+}
+
 /* Copy the binding's "__ns" + capital members off Window.prototype onto
  * the global before the Firefox shape (polyfill.js) swaps the prototype
  * for an empty one: plumbing the polyfill reads through the global. */
@@ -772,7 +825,6 @@ static void nsq_take_generics(jsthread *thread)
 
 static void nsq_run_prescript(jsthread *thread)
 {
-	extern const char *nsk_prescript_get(size_t *len);
 	size_t plen = 0;
 	const char *psrc = nsk_prescript_get(&plen);
 	bool ok;
@@ -838,9 +890,15 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
 	nsk_audio_install(t->ctx);
 
 	JS_NskSetRevealHidden(rt, true);
+	nsq_install_sections(t);
 	if (!nsq_run_startup(t, "polyfill.js", (const char *)polyfill_js,
-			     polyfill_js_len) ||
-	    !nsq_run_startup(t, "generics.js", (const char *)generics_js,
+			     polyfill_js_len)) {
+		nsq_drop_sections(t);
+		JS_NskSetRevealHidden(rt, false);
+		goto fail;
+	}
+	nsq_drop_sections(t);
+	if (!nsq_run_startup(t, "generics.js", (const char *)generics_js,
 			     generics_js_len)) {
 		JS_NskSetRevealHidden(rt, false);
 		goto fail;

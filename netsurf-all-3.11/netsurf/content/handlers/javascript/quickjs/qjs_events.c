@@ -31,11 +31,8 @@
 #include "quickjs/private.h"
 
 #include "kolibrios/kolibri_prof.h"
-
-extern void nsk_log(const char *);
-extern bool nsk_click_default_action(struct dom_node *node);
-extern dom_event *nsk_pointer_click_evt;
-extern int nsk_dom_trace_ever;
+#include "html/dom_event.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* ---- listener records ---- */
 

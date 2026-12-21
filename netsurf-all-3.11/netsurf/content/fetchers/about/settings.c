@@ -50,6 +50,7 @@
 
 #include "private.h"
 #include "settings.h"
+#include "kolibrios/gui.h"
 
 /** longest comment block reproduced as a description */
 #define SETTINGS_DESC_LEN 1024
@@ -803,8 +804,6 @@ settings_apply(struct fetch_about_context *ctx,
 	 * next launch. Declared here rather than included: this is core code,
 	 * the same way core css.c reaches nsk_log(). */
 	{
-		extern void nsk_settings_applied(void);
-
 		nsk_settings_applied();
 	}
 

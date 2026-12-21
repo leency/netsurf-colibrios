@@ -67,6 +67,8 @@
 #include "desktop/post_message.h"
 
 #include "kolibrios/kolibri_prof.h"
+#include "javascript/quickjs/qjs.h"
+#include "kolibrios/kolibri_debug.h"
 #ifdef _KOLIBRIOS
 #include "kolibrios/kolibri_adblock.h"
 #endif
@@ -545,7 +547,6 @@ static nserror browser_window_start_throbber(struct browser_window *bw)
  */
 static void browser_window__log_throbbers(struct browser_window *bw, int depth)
 {
-	extern void nsk_log(const char *);
 	int children, index;
 
 	if (bw->throbbing) {
@@ -617,7 +618,6 @@ static int browser_window__abandon_frames(struct browser_window *bw)
 	int children, index, n = 0;
 
 	if (bw->parent != NULL && bw->throbbing) {
-		extern void nsk_log(const char *);
 		hlcache_handle *c = bw->loading_content != NULL ?
 			bw->loading_content : bw->current_content;
 		nsurl *url = c != NULL ? hlcache_handle_get_url(c) : NULL;
@@ -1901,7 +1901,6 @@ browser_window__handle_error(struct browser_window *bw,
 		 * The handle has already been released and the history entry
 		 * abandoned above; all that is left is to stop looking busy. */
 		{
-			extern void nsk_log(const char *);
 			char b[200];
 
 			snprintf(b, sizeof(b),
@@ -1960,7 +1959,6 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 	/* A handle that outlived its window (see browser_window_is_live()).
 	 * Nothing here may touch bw; a GETTHREAD simply gets no thread. */
 	if (!browser_window_is_live(bw)) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 
 		if (budget > 0) {
@@ -2510,8 +2508,6 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 	/* Windows whose closedown hook never ran (a frame torn down while
 	 * still loading) must not keep this bw either. Window.bnd. */
 	{
-		extern void js_window_forget_bw(struct browser_window *);
-
 		js_window_forget_bw(bw);
 	}
 
@@ -3331,7 +3327,6 @@ browser_window_redraw(struct browser_window *bw,
 	paint = browser_window_kos_paint_content(bw);
 	paint_loading = (paint != NULL && paint != bw->current_content);
 	{
-		extern void nsk_log(const char *);
 		static int budget = 60;
 
 		if (paint_loading && budget > 0) {
@@ -4369,16 +4364,12 @@ browser_window_navigate(struct browser_window *bw,
 	/* Navigation trace. Session log only -- the debug board is a small
 	 * shared ring and costs one int-0x40 per character. */
 	{
-		extern void nsk_log(const char *);
 		/* live= is the allocator's own in-use total, which is the only
 		 * honest retention number here: the process footprint (mem=)
 		 * never falls, because dlmalloc hands almost nothing back to
 		 * the kernel. Per navigation is the granularity that matters --
 		 * what a visited page leaves behind is what eventually meets
 		 * `free=4K`. */
-		extern unsigned int nsk_live_kb(void);
-		extern unsigned int nsk_used_ram_kb(void);
-		extern unsigned int nsk_free_ram_kb(void);
 		char b[340];
 		snprintf(b, sizeof(b),
 			 "NSDBG navigate flags=%x live=%uK mem=%uK free=%uK "
@@ -4417,8 +4408,6 @@ browser_window_navigate(struct browser_window *bw,
 		    nsurl_compare(url,
 				  hlcache_handle_get_url(bw->loading_content),
 				  NSURL_COMPLETE)) {
-			extern void nsk_log(const char *);
-
 			nsurl_unref(url);
 			if (referrer != NULL) {
 				nsurl_unref(referrer);
@@ -4488,7 +4477,6 @@ browser_window_navigate(struct browser_window *bw,
 				browser_window_refresh_url_bar(bw);
 			}
 			{
-				extern void nsk_log(const char *);
 				nsk_log("NSDBG same-document, no refetch\n");
 			}
 
@@ -4522,7 +4510,6 @@ browser_window_navigate(struct browser_window *bw,
 	}
 
 	{
-		extern void nsk_log(const char *);
 		nsk_log("NSDBG FULL REFETCH (document reloads)\n");
 	}
 
@@ -5079,7 +5066,6 @@ bool browser_window_nav_blocked(struct browser_window *bw, struct nsurl *url)
 	}
 
 	if (blocked) {
-		extern void nsk_log(const char *);
 		char b[300];
 
 		snprintf(b, sizeof(b), "ADBLOCK nav %.240s\n",
@@ -5290,7 +5276,6 @@ static uint32_t bw_id_next = 1;
 static void bw_id_trace(const char *what, struct browser_window *bw,
 			uint32_t id, uint32_t slot)
 {
-	extern void nsk_log(const char *);
 	static int budget = 60;
 	char b[128];
 

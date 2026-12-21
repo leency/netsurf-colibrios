@@ -61,6 +61,7 @@
 /* The <video> element asks the decoder which media types it can actually
  * play before picking a <source> (box_media_source()). */
 #include "kolibrios/kolibri_media.h"
+#include "kolibrios/kolibri_debug.h"
 
 
 static const content_type image_types = CONTENT_IMAGE;
@@ -1802,7 +1803,6 @@ bool box_img_choose_url(dom_node *n, html_content *content, nsurl **url)
 		 * but chasing images that get a fetch and then no box at all
 		 * (Steam's header logo) needs it on by default -- IMGBOX in
 		 * box_image() below only makes sense paired with this. */
-		extern void nsk_log(const char *);
 		char b[300];
 		dom_string *ss = NULL;
 		bool has_srcset = (dom_element_get_attribute(n,
@@ -1853,7 +1853,6 @@ box_image(dom_node *n,
 
 #define IMGBOX_RET(reason, rv)						\
 	do {								\
-		extern void nsk_log(const char *);			\
 		char lb[160];						\
 		why = (reason);						\
 		snprintf(lb, sizeof lb,					\

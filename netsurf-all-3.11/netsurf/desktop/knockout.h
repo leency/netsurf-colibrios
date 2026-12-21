@@ -51,4 +51,7 @@ bool knockout_plot_sync(const struct redraw_context *ctx);
 
 extern const struct plotter_table knockout_plotters;
 
+extern unsigned int nsk_knockout_flushes;
+extern unsigned int nsk_knockout_visits;
+
 #endif

@@ -35,8 +35,10 @@
  */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ksys.h>
 
 /* mbedTLS 4: low-level crypto lives in mbedtls/private/ behind this */
 #define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
@@ -47,6 +49,8 @@
 
 #include "kolibrios/kolibri_random.h"
 #include "kolibrios/kolibri_time.h"
+#include "kolibrios/kolibri_thread.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* ---- platform samples --------------------------------------------------- */
 
@@ -182,6 +186,187 @@ static int nsk_entropy_poll(void *data, unsigned char *out, size_t len,
 	return 0;
 }
 
+/* ---- the PSA seed ------------------------------------------------------- */
+
+/* PSA seeds its own DRBG through kos_rng.c, from jitterentropy: 2.5-3 s of
+ * CPU under QEMU/TCG, which every new process paid on its first DNS query
+ * or TLS handshake (autotest 2026-12-14: "Download" +61 %). So the profile
+ * keeps a seed. Each start hashes it, with a fresh sample, into this
+ * process's key and into the next file, and rewrites the file before the
+ * key is used. No file yet: jitterentropy runs in a thread while the
+ * browser starts, and the first PSA call waits only if it is not done. */
+
+/* libs/mbedtls-4.1.0/tf-psa-crypto/platform/kos_rng.c */
+void kos_rng_set_source(int (*fn)(unsigned char *out, size_t len));
+int kos_rng_collect(unsigned char *out, size_t len);
+
+#define NSK_SEED_LEN 64
+#define NSK_SEED_STACK (64u * 1024u)
+
+static char nsk_seed_path[300];
+static unsigned char nsk_seed_key[32];
+static uint32_t nsk_seed_ctr;
+/* 0 none, 1 thread running, 2 key ready, -1 thread failed */
+static volatile int nsk_seed_state;
+static volatile uint32_t nsk_seed_thread_cs;
+static int nsk_psa_armed;
+static uint8_t nsk_seed_stack[NSK_SEED_STACK] __attribute__((aligned(16)));
+
+/* SHA-256(label, in, a fresh sample) */
+static int nsk_seed_hash(const char *label, const unsigned char *in,
+			 size_t inlen, uint32_t ctr, unsigned char out[32])
+{
+	struct nsk_entropy_sample *s = malloc(sizeof(*s));
+	mbedtls_sha256_context c;
+	int ret;
+
+	if (s == NULL)
+		return -1;
+	memset(s, 0, sizeof(*s));
+	nsk_entropy_sample(s, ctr);
+
+	mbedtls_sha256_init(&c);
+	ret = mbedtls_sha256_starts(&c, 0);
+	if (ret == 0)
+		ret = mbedtls_sha256_update(&c, (const unsigned char *)label,
+					    strlen(label) + 1);
+	if (ret == 0)
+		ret = mbedtls_sha256_update(&c, in, inlen);
+	if (ret == 0)
+		ret = mbedtls_sha256_update(&c, (const unsigned char *)s,
+					    sizeof(*s));
+	if (ret == 0)
+		ret = mbedtls_sha256_finish(&c, out);
+	mbedtls_sha256_free(&c);
+
+	memset(s, 0, sizeof(*s));
+	free(s);
+	return ret;
+}
+
+/* Seed material -> the next file, then this process's key. Different
+ * labels: the file left on disc says nothing about the key. need_write:
+ * a seed read from the file must not be used unless it was replaced. */
+static int nsk_seed_take(const unsigned char in[NSK_SEED_LEN], int need_write)
+{
+	unsigned char next[NSK_SEED_LEN];
+	int wrote = 0;
+	int ret = -1;
+
+	if (nsk_seed_hash("next0", in, NSK_SEED_LEN, 0, next) == 0 &&
+	    nsk_seed_hash("next1", in, NSK_SEED_LEN, 1, next + 32) == 0 &&
+	    _ksys_file_create(nsk_seed_path).status == 0 &&
+	    _ksys_file_write(nsk_seed_path, 0, NSK_SEED_LEN,
+			     next).status == 0)
+		wrote = 1;
+	if ((wrote || !need_write) &&
+	    nsk_seed_hash("key", in, NSK_SEED_LEN, 2, nsk_seed_key) == 0)
+		ret = 0;
+
+	memset(next, 0, sizeof(next));
+	return ret;
+}
+
+/* kos_rng.c's source once the key is ready */
+static int nsk_seed_source(unsigned char *out, size_t len)
+{
+	unsigned char d[32];
+
+	while (len > 0) {
+		size_t n = len < sizeof(d) ? len : sizeof(d);
+
+		if (nsk_seed_hash("psa", nsk_seed_key, sizeof(nsk_seed_key),
+				  nsk_seed_ctr++, d) != 0)
+			return -1;
+		memcpy(out, d, n);
+		out += n;
+		len -= n;
+	}
+	memset(d, 0, sizeof(d));
+	return 0;
+}
+
+/* No seed file: jitterentropy off the main thread. Raw syscalls for the
+ * file, like the other NetSurf threads. */
+static void nsk_seed_thread(void)
+{
+	unsigned char in[NSK_SEED_LEN];
+	uint32_t t0;
+	int ok;
+
+	nsk_thread_init(nsk_seed_stack, nsk_seed_stack + NSK_SEED_STACK);
+	t0 = nsk_ticks_cs();
+
+	ok = kos_rng_collect(in, sizeof(in)) == 0 &&
+	     nsk_seed_take(in, 0) == 0;
+	memset(in, 0, sizeof(in));
+
+	nsk_seed_thread_cs = nsk_ticks_cs() - t0;
+	nsk_thread_fini();
+	__asm__ __volatile__("" ::: "memory");
+	nsk_seed_state = ok ? 2 : -1;
+	_ksys_exit();
+}
+
+void nsk_random_early(const char *profile_dir)
+{
+	unsigned char in[NSK_SEED_LEN];
+	ksys_file_status_t st;
+
+	if (nsk_psa_armed || nsk_seed_state != 0 || profile_dir == NULL ||
+	    strlen(profile_dir) + sizeof("rngseed.bin") > sizeof(nsk_seed_path))
+		return;
+	strcpy(nsk_seed_path, profile_dir);
+	strcat(nsk_seed_path, "rngseed.bin");
+
+	st = _ksys_file_read(nsk_seed_path, 0, sizeof(in), in);
+	if ((st.status == 0 || st.status == 6) && st.rw_bytes == sizeof(in) &&
+	    nsk_seed_take(in, 1) == 0) {
+		nsk_seed_state = 2;
+		nsk_log("RNGSEED file\n");
+	} else {
+		nsk_seed_state = 1;
+		if (_ksys_create_thread(nsk_seed_thread,
+					nsk_seed_stack + NSK_SEED_STACK) <= 0) {
+			nsk_seed_state = 0;
+			nsk_log("RNGSEED no file, no thread\n");
+		} else {
+			nsk_log("RNGSEED no file, thread\n");
+		}
+	}
+	memset(in, 0, sizeof(in));
+}
+
+int nsk_psa_init(void)
+{
+	if (!nsk_psa_armed) {
+		char b[80];
+
+		nsk_psa_armed = 1;
+		if (nsk_seed_state == 1) {
+			uint32_t t0 = nsk_ticks_cs();
+
+			/* 30 s cap: a thread that died never reports */
+			while (nsk_seed_state == 1 &&
+			       nsk_ticks_cs() - t0 < 3000)
+				_ksys_delay(1);
+			snprintf(b, sizeof(b), "RNGSEED waited %ucs st=%d\n",
+				 (unsigned)(nsk_ticks_cs() - t0),
+				 nsk_seed_state);
+			nsk_log(b);
+		}
+		if (nsk_seed_thread_cs != 0) {
+			snprintf(b, sizeof(b), "RNGSEED thread %ucs st=%d\n",
+				 (unsigned)nsk_seed_thread_cs,
+				 nsk_seed_state);
+			nsk_log(b);
+		}
+		if (nsk_seed_state == 2)
+			kos_rng_set_source(nsk_seed_source);
+	}
+	return psa_crypto_init() == PSA_SUCCESS ? 0 : -1;
+}
+
 /* ---- the generator ------------------------------------------------------ */
 
 static mbedtls_entropy_context g_entropy;
@@ -197,7 +382,7 @@ static int nsk_random_init(void)
 	}
 
 	/* mbedTLS 4 runs CTR_DRBG's AES through PSA */
-	if (psa_crypto_init() != PSA_SUCCESS) {
+	if (nsk_psa_init() != 0) {
 		g_state = -1;
 		return -1;
 	}

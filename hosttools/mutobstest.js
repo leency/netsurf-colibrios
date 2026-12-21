@@ -1,4 +1,5 @@
-/* Unit tests for the MutationObserver implementation in polyfill.js.
+/* Unit tests for the MutationObserver implementation in the polyfill
+ * (polyfill/mutation-observer.js).
  *
  * Run with:  node hosttools/mutobstest.js
  *
@@ -9,7 +10,7 @@
  * proves the C side (MutationEvent's getters, the prototype mapping in
  * dukky.c) actually delivers the events.
  *
- * The implementation is EXTRACTED from polyfill.js rather than copied, so this
+ * The implementation is EXTRACTED from the polyfill rather than copied, so this
  * test cannot drift from the code that ships. The fake DOM below reproduces
  * libdom's dispatch order deliberately, because the observer depends on it:
  *   - DOMNodeInserted fires with the node already linked (siblings readable);
@@ -24,7 +25,7 @@ const fs = require('fs');
 const path = require('path');
 
 const POLYFILL = path.join(__dirname,
-	'../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill.js');
+	'../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill/mutation-observer.js');
 
 /* ---- extract the implementation -------------------------------------- */
 
@@ -32,7 +33,7 @@ function extractBlock(src, needle) {
 	const at = src.indexOf(needle);
 
 	if (at < 0) {
-		throw new Error('cannot find "' + needle + '" in polyfill.js');
+		throw new Error('cannot find "' + needle + '" in ' + POLYFILL);
 	}
 
 	let i = src.indexOf('{', at);

@@ -48,6 +48,7 @@
 #define JPEG_INTERNAL_OPTIONS
 #include "jpeglib.h"
 #include "jpeg.h"
+#include "kolibrios/kolibri_debug.h"
 
 /** absolute minimum size of a jpeg below which it is not even worth
  * trying to read header data
@@ -312,7 +313,7 @@ jpeg_cache_convert_inner(struct content *c)
 
 	/* handler for fatal errors during decompression */
 	if (setjmp(setjmp_buffer)) {
-		{ extern void nsk_log(const char *); char b[160];
+		{ char b[160];
 		  snprintf(b, sizeof(b), "JPEGERR %s (src=%u)\n",
 		    nsjpeg_error_buffer, (unsigned)source_size);
 		  nsk_log(b); }
@@ -400,7 +401,7 @@ jpeg_cache_convert_inner(struct content *c)
 			cinfo.scale_denom = 8;
 		}
 
-		{ extern void nsk_log(const char *); char b[160];
+		{ char b[160];
 		  snprintf(b, sizeof(b),
 		    "JPEGDEC %ux%u scale=%u/8 drawn=%d %s\n",
 		    cinfo.image_width, cinfo.image_height, num, drawn,

@@ -8,10 +8,10 @@ set -eu
 cd "$(dirname "$0")"
 NB=../netsurf-all-3.11/netsurf
 SRC="$NB/content/fs_backing_store.c"
-CC=./mingw32/bin/gcc.exe
+CC=${HOSTCC:-./mingw32/bin/gcc.exe}
 OUT=bsmergetest.c
 
-if [ ! -x "$CC" ]; then
+if ! $CC --version >/dev/null 2>&1; then
 	echo "$CC missing -- run ./fetch-mingw.sh first." >&2
 	exit 1
 fi

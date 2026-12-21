@@ -9,7 +9,7 @@ set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
 T=$B/libcss/test
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 OBJ=obj-libcsstests
 COMMON='-DWITHOUT_ICONV_FILTER -DNDEBUG -DSTMTEXPR=1 -D_ALIGNED= -Ishimh'
 OUTDIR=libcss-tests

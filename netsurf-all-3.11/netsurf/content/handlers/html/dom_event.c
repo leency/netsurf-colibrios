@@ -69,11 +69,12 @@
 #include "utils/talloc.h"
 #include "html/font.h"
 #include "kolibrios/kolibri_prof.h"
+#include "javascript/quickjs/qjs.h"
+#include "kolibrios/kolibri_debug.h"
 
 static void html_kos_schedule_reconvert(html_content *c);
 static void html_kos_schedule_reconvert_noted(html_content *c,
 					      dom_node *affected);
-extern const char *nsk_inc_why;
 static const char *nsk_inc_esc_why = "-";
 /* Set for the duration of one root-child insertion's note path, so the
  * note and request stages say what they did with it (INSROOT lines). */
@@ -195,6 +196,14 @@ bool nsk_dom_replacing_same_tag;
  * DOMSubtreeModified whatever its target. */
 static dom_node *nsk_rm_quiet_parent;
 
+/* The same second event, for the style cache: the removal handler already
+ * ran the bounded invalidation, but the untokenised second event dropped
+ * the parent's whole subtree. A <script> leaving <body> retired every
+ * selection in the document (samsung.com: 31 a load, ~2000 selects each).
+ * Not set when the removed subtree may meet a :has() argument -- that drop
+ * is what re-selects the parent then. Consumed like nsk_rm_quiet_parent. */
+static dom_node *nsk_rm_second_parent;
+
 /* Distinct DOM mutations since the process started; see the increment in
  * html_kos_schedule_reconvert_flavour(). Read by the autotest driver. */
 unsigned int nsk_dom_mut_seq;
@@ -217,12 +226,6 @@ static bool nsk_inval_collect_over;
  * frozen, and every argument about this has had to be conducted in
  * `sel=` for want of a millisecond. */
 static uint64_t nsk_rebox_full_t0;
-
-/* Re-box accounting; defined further down, used by the shared completion
- * tail above their definitions. See REBOXFULL / REBOXINC. */
-extern unsigned int nsk_rebox_full_sel0;
-extern bool nsk_rebox_full_active;
-extern bool nsk_rebox_from_lca;
 
 /* What a mutation whose scope is a DocumentFragment means for rendering.
  *
@@ -326,12 +329,9 @@ uint64_t html_kos_last_pointer_ms = 0;
 unsigned int nsk_user_input_seq = 0;
 
 void nsk_dom_trace_str(const char *what, const char *detail);
-void nsk_dom_trace_always(const char *what, const char *detail);
-void nsk_dom_trace_node(const char *what, dom_node *n);
 
 void nsk_dom_trace_str(const char *what, const char *detail)
 {
-	extern void nsk_log(const char *);
 	char b[256];
 
 	if (nsk_dom_trace <= 0)
@@ -345,7 +345,6 @@ void nsk_dom_trace_str(const char *what, const char *detail)
 
 void nsk_dom_trace_always(const char *what, const char *detail)
 {
-	extern void nsk_log(const char *);
 	char b[256];
 
 	if (nsk_dom_trace_ever == 0)
@@ -1331,7 +1330,7 @@ static bool html_kos_removal_splice_queue(html_content *c, dom_node *node,
 			 * ancestor): with nobody convicted above, this
 			 * removal changes nothing on screen at all. No
 			 * note, no splice. */
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 40;
 			  if (budget > 0) { budget--;
 				nsk_log("REMSPLICE invisible\n"); } }
@@ -1370,7 +1369,6 @@ static bool html_kos_removal_splice_queue(html_content *c, dom_node *node,
 	}
 
 	if (refuse != NULL) {
-		extern void nsk_log(const char *);
 		static int budget = 60;
 
 		if (budget > 0) { budget--;
@@ -1427,7 +1425,7 @@ static bool html_kos_removal_splice_queue(html_content *c, dom_node *node,
 	c->kos_removed_parent[c->kos_removed_n] = recheck_parent; /* the ref */
 	c->kos_removed[c->kos_removed_n++] = dom_node_ref(node);
 
-	{ extern void nsk_log(const char *); static int budget = 80;
+	{ static int budget = 80;
 	  if (budget > 0) { budget--; char lb[104], d[72];
 		nsk_rebox_target_desc(node, d, sizeof(d));
 		snprintf(lb, sizeof(lb), "REMSPLICE queued <%s>\n", d);
@@ -1508,6 +1506,22 @@ dom_default_action_DOMNodeRemoved_cb(struct dom_event *evt, void *pw)
 			htmlc->style_cache_attr_token = parent;
 			htmlc->style_cache_attr_quiet = false;
 			htmlc->style_cache_attr_rebox_quiet = false;
+			nsk_rm_second_parent = parent;
+			if (html_style_features_has(htmlc)) {
+				lwc_string *atoms[NSK_HAS_ATOM_MAX];
+				int na;
+
+				na = html_style_features_has_reach_atoms_get(
+						htmlc, atoms, NSK_HAS_ATOM_MAX);
+				if (na < 0 || (na > 0 && html_kos_subtree_probe(
+						(dom_node *) node, atoms, na)))
+					nsk_rm_second_parent = NULL;
+				na = html_style_features_has_atoms_get(
+						htmlc, atoms, NSK_HAS_ATOM_MAX);
+				if (na < 0 || (na > 0 && html_kos_subtree_probe(
+						(dom_node *) node, atoms, na)))
+					nsk_rm_second_parent = NULL;
+			}
 			dom_node_unref(parent);
 		} else if (dom_node_in_document((dom_node *) node)) {
 			/* No parent AND still in the document: nothing narrower
@@ -1580,7 +1594,7 @@ dom_default_action_DOMNodeRemoved_cb(struct dom_event *evt, void *pw)
 	 * not reaching the schedule.) Debounced, so per-node cost is nil. */
 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE) &&
 	    dom_node_in_document((dom_node *)node)) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--; char b[160];
 			char nd[48], pd[48];
 			dom_node *par = NULL;
@@ -1883,7 +1897,6 @@ void html_style_cache_flush(html_content *c)
 	 * it, and how often: symbolise from= with tools/sym.py. Counted
 	 * always, logged sparsely. */
 	{
-		extern void nsk_log(const char *);
 		static unsigned n;
 		static int budget = 40;
 
@@ -1916,14 +1929,12 @@ void html_style_cache_flush(html_content *c)
  * build omits frame pointers and level 1 comes back as garbage. `#` counts
  * every such drop, so a flood shows even once the lines run out. Symbolise
  * with tools/sym.py against the deployed netsurf311.elf. */
-void nsk_drop_root_trace(dom_node *n, const char *via, void *from);
 void nsk_drop_root_trace(dom_node *n, const char *via, void *from)
 {
 	static unsigned int seen;
 	static int budget = 200;
 	dom_node_type t;
 	dom_html_element_type tt;
-	extern void nsk_log(const char *);
 	char b[88];
 
 	if (n == NULL ||
@@ -2624,8 +2635,6 @@ static void html_style_cache_note_attr_inner(html_content *c,
 		}
 
 		{
-			extern void nsk_log(const char *);
-			extern const char *nsk_inlstyle_why;
 			static int budget = 120;
 			/* The load-time flood spends `budget` on writes that
 			 * a full conversion is about to cover anyway; keep a
@@ -2861,7 +2870,6 @@ static void html_style_cache_note_attr_inner(html_content *c,
 				 * -- `quiet`, since the unreferenced arm below
 				 * only quiets data-/aria- -- no re-box for the
 				 * paired SubtreeModified to schedule. */
-				extern unsigned int nsk_attr_class_inert;
 
 				nsk_attr_class_inert++;
 				quiet = true;
@@ -2972,8 +2980,6 @@ static void html_style_cache_note_attr_inner(html_content *c,
 		if (referenced && !reach && !sib &&
 		    box_for_node((dom_node *) node) == NULL &&
 		    html_style_cache_has_entry((dom_node *) node) == false) {
-			extern unsigned int nsk_attr_fresh_skipped;
-
 			nsk_attr_fresh_skipped++;
 			referenced = false;
 			/* Quiet, so the paired SubtreeModified does not
@@ -2987,7 +2993,6 @@ static void html_style_cache_note_attr_inner(html_content *c,
 			 * and price it. 119 attribute changes cost 6780
 			 * selects on one profile -- WHICH attribute, on what
 			 * element, dropping how much is the whole question. */
-			extern unsigned int nsk_style_cache_dropped;
 			bool noop = false;
 
 			nsk_style_cache_dropped = 0;
@@ -3030,7 +3035,7 @@ static void html_style_cache_note_attr_inner(html_content *c,
 				 * (recheck already retired the entry.) */
 			}
 
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 300;
 			  /* Parse-time attribute sets land here too, with an
 			   * empty cache and drop=0; they are noise. The
@@ -3173,14 +3178,6 @@ static void html_style_cache_note_attr_inner(html_content *c,
 			 * Totals go out with the F12 dump instead, where they
 			 * cannot be starved. */
 			{
-				extern const char *nsk_inlstyle_why;
-				extern unsigned int nsk_attr_reach_wide;
-				extern unsigned int nsk_attr_noop_recheck;
-				extern unsigned int nsk_attr_paint;
-				extern unsigned int nsk_attr_rebox;
-				extern unsigned int nsk_attr_rebox_nobox;
-				extern unsigned int nsk_attr_rebox_diff;
-
 				if (reach) {
 					nsk_attr_reach_wide++;
 				} else if (tried_inplace == false) {
@@ -3207,10 +3204,6 @@ static void html_style_cache_note_attr_inner(html_content *c,
 			    content__get_status(&c->base) ==
 					CONTENT_STATUS_DONE &&
 			    c->kos_dbg_late_n < 400) {
-				extern const char *nsk_hover_diff_prop;
-				extern int nsk_hover_diff_pseudo;
-				extern const char *nsk_inlstyle_why;
-				extern void nsk_log(const char *);
 				dom_string *tag = NULL;
 				char b[200];
 
@@ -3262,7 +3255,7 @@ static void html_style_cache_note_attr_inner(html_content *c,
 					 * root's descendants are the whole
 					 * document: ask for the full re-box
 					 * by name. */
-					{ extern void nsk_log(const char *);
+					{
 					  static int budget = 40;
 					  if (budget > 0) { budget--;
 						char b[120];
@@ -3434,9 +3427,6 @@ dom_default_action_DOMAttrModified_cb_inner(struct dom_event *evt, void *pw)
 			if (dom_html_element_get_tag_type(node, &img_type) ==
 					DOM_NO_ERR &&
 			    img_type == DOM_HTML_ELEMENT_TYPE_IMG) {
-				extern void nsk_image_src_attr_changed(
-						  dom_node *node);
-
 				nsk_image_src_attr_changed((dom_node *) node);
 			}
 		}
@@ -3853,7 +3843,7 @@ dom_default_action_DOMNodeInserted_cb_inner(struct dom_event *evt, void *pw)
 		nsk_t = nsk_prof_begin();
 		/* ColibriOS: nodes inserted after load (createElement +
 		 * appendChild from JS) need a re-box to become visible */
-		{ extern void nsk_log(const char *); static int budget = 200;
+		{ static int budget = 200;
 		  static int done_budget = 60;
 		  /* Same split as SUBMOD: a reserve for insertions that
 		   * arrive after the page is DONE. */
@@ -3951,7 +3941,6 @@ dom_default_action_DOMNodeInserted_cb_inner(struct dom_event *evt, void *pw)
 			if (dom_node_get_parent_node((dom_node *) node, &ip) ==
 					DOM_NO_ERR && ip != NULL) {
 				if (html_kos_is_root_element(ip)) {
-					extern void nsk_log(const char *);
 					static int budget = 400;
 
 					if (budget > 0) {
@@ -4034,6 +4023,7 @@ dom_default_action_DOMNodeInserted_cb_inner(struct dom_event *evt, void *pw)
 						&ptag);
 
 				htmlc->style_cache_attr_token = parent;
+				nsk_rm_second_parent = NULL;
 				htmlc->style_cache_attr_quiet = false;
 				htmlc->style_cache_attr_rebox_quiet =
 					ins_escalate == false &&
@@ -4072,7 +4062,7 @@ dom_default_action_DOMNodeInserted_cb_inner(struct dom_event *evt, void *pw)
 		 * See html_kos_insertion_moves_others() for the rule; the
 		 * answer was taken above, before the style-cache block, so
 		 * both can turn on it. */
-		{ extern void nsk_log(const char *); static int budget = 3000;
+		{ static int budget = 3000;
 		  char d1[72];
 		  nsk_rebox_target_desc((dom_node *) node, d1, sizeof(d1));
 		  if (budget > 0 && (strstr(d1, "icon") != NULL ||
@@ -4203,7 +4193,7 @@ dom_default_action_DOMNodeInserted_cb_inner(struct dom_event *evt, void *pw)
 					 * Parser-time <head>/<body> keep the
 					 * drop: no layout yet, and the initial
 					 * conversion boxes them. */
-					{ extern void nsk_log(const char *);
+					{
 					  static int budget = 20;
 					  if (budget > 0) { budget--;
 						char b[120], d[72];
@@ -4219,8 +4209,6 @@ dom_default_action_DOMNodeInserted_cb_inner(struct dom_event *evt, void *pw)
 					html_kos_schedule_reconvert_noted(htmlc,
 							(dom_node *) node);
 				} else {
-					extern void nsk_log(const char *);
-					extern int nsk_log_hot_enabled;
 					static int budget = 20;
 
 					if (budget > 0 &&
@@ -4323,6 +4311,7 @@ dom_default_action_DOMNodeInserted_cb_inner(struct dom_event *evt, void *pw)
 			html_style_cache_note_child_change(htmlc, parent,
 					(dom_node *) node);
 			htmlc->style_cache_attr_token = parent;
+			nsk_rm_second_parent = NULL;
 			htmlc->style_cache_attr_quiet = false;
 			htmlc->style_cache_attr_rebox_quiet = false;
 			dom_node_unref(parent);
@@ -5112,8 +5101,6 @@ static void html_kos_reconvert_done(html_content *c, bool success)
 	 * base.active never returns to zero. Name the object that owes the
 	 * decrement, and say whether it is boxed or parked in the pool. */
 	if (c->base.active > 0) {
-		extern void nsk_log(const char *);
-		extern int nsk_log_enabled;
 		/* The budget used to be one global counter, which the top
 		 * document burned through long before a late iframe ever got
 		 * stuck -- so the frame that actually owed the completion was
@@ -5395,7 +5382,7 @@ static void html_kos_reconvert_done(html_content *c, bool success)
 
 		/* TEMPORARY (weather.com scroll): how often does the band
 		 * actually clip? */
-		{ extern void nsk_log(const char *); static int budget = 120;
+		{ static int budget = 120;
 		  if (budget > 0) { char b[120];
 			budget--;
 			snprintf(b, sizeof(b),
@@ -5412,9 +5399,7 @@ static void html_kos_reconvert_done(html_content *c, bool success)
 		 * baseline was stamped at REBOX start; an incremental splice
 		 * reports its own `sel=` and leaves the baseline where it is,
 		 * so its line reads 0 here and is ignored. */
-		{ extern void nsk_log(const char *);
-		  extern unsigned int nsk_select_calls;
-		  extern void nsk_selcb_since(char *buf, size_t len);
+		{
 		  static int budget = 120;
 
 		  if (nsk_rebox_full_active) {
@@ -5710,7 +5695,7 @@ static struct box *html_kos_inc_unlink(struct box *b)
 		     parent->type != BOX_FLOAT_RIGHT))
 			break;
 
-		{ extern void nsk_log(const char *);
+		{
 		  static int budget = 20;
 		  if (budget > 0) { budget--;
 			nsk_log("REBOXINC empty float wrapper dropped" "\n"); } }
@@ -5892,7 +5877,7 @@ static void html_kos_drain_dead_boxes(html_content *c)
 		n++;
 	}
 
-	{ extern void nsk_log(const char *); static int budget = 40;
+	{ static int budget = 40;
 	  if (budget > 0) { budget--; char buf[64];
 		snprintf(buf, sizeof(buf), "REBOXDEAD freed=%u\n", n);
 		nsk_log(buf); } }
@@ -6224,7 +6209,7 @@ static bool html_kos_insertion_moves_others(html_content *c, dom_node *node,
 
 	*nextra = 0;
 
-	{ extern void nsk_log(const char *); static int once = 1;
+	{ static int once = 1;
 	  if (once) { char b[160]; once = 0;
 		snprintf(b, sizeof(b),
 			 "INSFEAT pfirst=%d sib=%d empty=%d lastreach=%d "
@@ -6991,7 +6976,6 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 	 * the FIRST time -- which means subtrees are being rebuilt again and
 	 * again. `sel=` is how many selections this splice cost, `repeat=` how
 	 * many of its targets were already rebuilt by a recent one. */
-	extern unsigned int nsk_select_calls;
 	unsigned int sel0 = 0;
 	int repeat = 0;
 	int spliced = 0;
@@ -7016,7 +7000,7 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		 * matters: `all` is a vetoing scheduler, `nonotes` means the
 		 * re-box was asked for by something that never recorded an
 		 * element at all. */
-		{ extern void nsk_log(const char *); static int budget = 150;
+		{ static int budget = 150;
 		  if (budget > 0) { budget--; char b[120];
 			snprintf(b, sizeof(b),
 				 "REBOXINC skip %s (n=%d layout=%d ever=%d "
@@ -7068,7 +7052,7 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 			    html_style_cache_recheck(c, rp) == false) {
 				html_kos_inc_note(c, rp);
 				renote++;
-				{ extern void nsk_log(const char *);
+				{
 				  static int budget = 40;
 				  if (budget > 0) { budget--; char lb[104];
 					char d[72];
@@ -7122,7 +7106,7 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 	if (snap_n == 0 && spliced == 0) {
 		nsu_getmonotonic_ms(&ms1);
 		c->kos_last_reconvert_cost_ms = ms1 - ms0;
-		{ extern void nsk_log(const char *); static int budget = 60;
+		{ static int budget = 60;
 		  if (budget > 0) { budget--;
 			nsk_log("REBOXINC textpatch only\n"); } }
 		return true;
@@ -7160,7 +7144,6 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 				}
 			}
 			if (covered) {
-				extern void nsk_log(const char *);
 				static int budget = 4000;
 
 				if (budget > 0) { budget--; char b[200], d1[72], d2[72];
@@ -7245,7 +7228,6 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		/* Nothing on screen depends on it, now or before: same as
 		 * a detached note, dropped below. */
 		if (fresh == false && html_kos_note_unrendered(c, r)) {
-			extern void nsk_log(const char *);
 			static int budget = 40;
 
 			if (budget > 0) { budget--; char b[120];
@@ -7393,7 +7375,6 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		 * before) was 700-1500 ms of rebuilding for no visible
 		 * change. */
 		if (r == NULL && detached) {
-			extern void nsk_log(const char *);
 			static int budget = 4000;
 
 			if (budget > 0) { budget--; char b[160], d1[72];
@@ -7412,7 +7393,6 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 			 * refused at each level, so the answer is a measured
 			 * reason rather than a guess. Only on failure, and
 			 * budgeted. */
-			extern void nsk_log(const char *);
 			static int budget = 25;
 
 			if (budget > 0) {
@@ -7472,7 +7452,6 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		}
 
 		if (appno_r > 2) {
-			extern void nsk_log(const char *);
 			static int budget = 3000;
 
 			if (budget > 0) { budget--; char b[220], tdesc[72];
@@ -7511,7 +7490,6 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		tgt[tn].oldbox = fresh ? NULL : box_for_node(r);
 		tn++;
 		if (fresh) {
-			extern void nsk_log(const char *);
 			static int budget = 4000;
 
 			if (budget > 0) { budget--; char b[120], d1[72];
@@ -7868,7 +7846,7 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		 * upwards over its own button. */
 		for (i = 0; i < snap_n; i++)
 			dom_node_unref(snap[i]);
-		{ extern void nsk_log(const char *); static int budget = 60;
+		{ static int budget = 60;
 		  if (budget > 0) { budget--; char b[64];
 			snprintf(b, sizeof(b), "REBOXINC noop n=%d\n",
 				 snap_n);
@@ -7897,7 +7875,7 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		 * discards the entire box tree. */
 		c->kos_in_reconvert = false;
 		c->kos_inc_all = true;
-		{ extern void nsk_log(const char *); static int budget = 120;
+		{ static int budget = 120;
 		  if (budget > 0) { budget--; char b[240];
 			{
 				char td[72];
@@ -7937,9 +7915,7 @@ static bool html_kos_reconvert_incremental(html_content *c, bool sync)
 		nsk_rebox_seen_note(tgt[i].node);
 	}
 
-	{ extern void nsk_log(const char *);
-	  extern unsigned int nsk_used_ram_kb(void);
-	  extern unsigned int nsk_free_ram_kb(void);
+	{
 	  static int budget = 300;
 	  bool from_lca = nsk_rebox_from_lca;
 
@@ -8083,7 +8059,7 @@ static void html_kos_reconvert(html_content *c, bool sync)
 	    c->kos_ever_had_layout == false &&
 	    c->kos_provisional_layout == false &&
 	    c->box_conversion_context == NULL) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--;
 			nsk_log("REBOXSKIP not-ready\n"); } }
 		nsk_dom_trace_always("rebox skip", "not-ready");
@@ -8091,7 +8067,7 @@ static void html_kos_reconvert(html_content *c, bool sync)
 	}
 
 	if (c->box_conversion_context != NULL) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--;
 			nsk_log("REBOXSKIP in-flight\n"); } }
 		nsk_dom_trace_always("rebox defer", "in-flight");
@@ -8123,7 +8099,7 @@ static void html_kos_reconvert(html_content *c, bool sync)
 	 * above, which is the case the guard was really written for. */
 
 	if (c->document == NULL || c->reflowing) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--;
 			nsk_log("REBOXSKIP reflowing\n"); } }
 		nsk_dom_trace_always("rebox skip", "reflowing");
@@ -8154,20 +8130,15 @@ static void html_kos_reconvert(html_content *c, bool sync)
 	 * an incremental splice reports. Read back by the REBOXFULL line at
 	 * the end of html_kos_reconvert_done(). */
 	{
-		extern unsigned int nsk_select_calls;
-
 		nsk_rebox_full_sel0 = nsk_select_calls;
 		nsk_rebox_full_active = true;
-		{ extern void nsk_selcb_mark(void); nsk_selcb_mark(); }
+		{ nsk_selcb_mark(); }
 	}
-	{ extern void nsk_log(const char *);
-	  extern unsigned int nsk_used_ram_kb(void);
-	  extern unsigned int nsk_free_ram_kb(void);
+	{
 	  /* What the program is HOLDING, as against what it has taken from
 	   * the kernel: dlmalloc hands segments back almost never, so a
 	   * climbing `mem` is equally a leak and a heap that fragments and
 	   * re-grows. `live` is the number that tells them apart. */
-	  extern unsigned int nsk_live_kb(void);
 	  static int budget = 1000; char b[190];
 	  if (budget > 0) { budget--;
 		/* mem/free: this process's footprint and the system's free RAM,
@@ -8232,7 +8203,7 @@ static void html_kos_reconvert_cb(void *p)
 
 	/* TEMPORARY (bbcfix stale screen): the scheduled re-box never logged
 	 * a start, so trace the callback itself and every early bail. */
-	{ extern void nsk_log(const char *); static int budget = 40;
+	{ static int budget = 40;
 	  if (budget > 0) { budget--; char b[96];
 		snprintf(b, sizeof(b), "REBOXCB status=%d inconv=%d reflow=%d\n",
 			 (int) content__get_status(&c->base),
@@ -8263,8 +8234,6 @@ static void html_kos_reconvert_cb(void *p)
 static void nsk_flushwhy_at(html_content *c, const char *why, uint64_t now)
 {
 	static uint64_t last;
-	extern void nsk_log(const char *);
-	extern unsigned int nsk_js_run_seq;
 	char b[160];
 
 	if (last != 0 && now - last < 100)
@@ -8552,7 +8521,6 @@ void html_kos_nobox_result(html_content *c, struct dom_node *node, bool boxed)
 			c->kos_nobox_proven_fails[i]++;
 			if (c->kos_nobox_proven_fails[i] ==
 			    KOS_NOBOX_FAILS_MAX) {
-				extern void nsk_log(const char *);
 				char b[64];
 
 				snprintf(b, sizeof(b),
@@ -8680,7 +8648,7 @@ bool html_kos_flush_reconvert_nobox(html_content *c)
 			/* Still a measurement answered with a zero -- say so,
 			 * or "the branch never fired" and "the case no longer
 			 * happens" read identically in the log. */
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 20; char b[120];
 			  if (budget > 0) { budget--;
 				snprintf(b, sizeof(b),
@@ -8712,7 +8680,7 @@ bool html_kos_flush_reconvert_nobox(html_content *c)
 		nsu_getmonotonic_ms(&t1);
 		c->kos_nobox_force_ms += (unsigned int) (t1 - t0);
 
-		{ extern void nsk_log(const char *); static int budget = 40;
+		{ static int budget = 40;
 		  if (budget > 0) { budget--; char b[112];
 			snprintf(b, sizeof(b),
 				 "NOBOXFINISH %ums spent=%ums status=%d\n",
@@ -8733,7 +8701,7 @@ bool html_kos_flush_reconvert_nobox(html_content *c)
 	nsu_getmonotonic_ms(&t1);
 	c->kos_nobox_force_ms += (unsigned int) (t1 - t0);
 
-	{ extern void nsk_log(const char *); static int budget = 40;
+	{ static int budget = 40;
 	  if (budget > 0) { budget--; char b[96];
 		snprintf(b, sizeof(b), "NOBOXFORCE %ums spent=%ums\n",
 			 (unsigned) (t1 - t0), c->kos_nobox_force_ms);
@@ -8868,8 +8836,6 @@ static bool nsk_inc_dropped_head;
  * stamps its own level-0 address instead. */
 static void *nsk_incnote_from;
 
-extern unsigned int nsk_inc_dropped_detached;
-
 static void html_kos_inc_note_inner(html_content *c, dom_node *node)
 {
 	dom_node_type type = (dom_node_type) -1;
@@ -8922,8 +8888,7 @@ static void html_kos_inc_note_inner(html_content *c, dom_node *node)
 		 * CONTENT_STATUS_DONE the way REBOXLATE is: a veto set while
 		 * the page is still loading is as interesting as one set
 		 * afterwards, and `st=` is what tells them apart. */
-		{ extern void nsk_log(const char *);
-		  extern int nsk_log_hot_enabled;
+		{
 		  static int budget = 150;
 		  if (budget > 0 && nsk_log_hot_enabled) { budget--;
 			dom_string *nm = NULL;
@@ -8989,8 +8954,6 @@ static void html_kos_inc_note_inner(html_content *c, dom_node *node)
 		if (rp != NULL &&
 		    (dom_node_get_node_type(rp, &rt) != DOM_NO_ERR ||
 		     rt != DOM_ELEMENT_NODE)) {
-			extern void nsk_log(const char *);
-			extern int nsk_log_hot_enabled;
 			static int budget = 40;
 
 			if (budget > 0 && nsk_log_hot_enabled) {
@@ -9148,7 +9111,7 @@ static void html_kos_inc_note_inner(html_content *c, dom_node *node)
 				c->kos_inc_n -= 2;
 				c->kos_inc[c->kos_inc_n++] = lca; /* the ref */
 
-				{ extern void nsk_log(const char *);
+				{
 				  static int budget = 40;
 				  if (budget > 0) { budget--; char b[96];
 					char d[72];
@@ -9283,7 +9246,7 @@ static void html_kos_inc_note_inner(html_content *c, dom_node *node)
 					dom_node_unref(lca);
 				c->kos_inc_all = true;
 			}
-			{ extern void nsk_log(const char *); static int budget = 40;
+			{ static int budget = 40;
 			  if (budget > 0) { budget--; char b[140];
 				char d[72];
 
@@ -9344,7 +9307,6 @@ static void html_kos_schedule_reconvert_flavour(html_content *c, bool urgent,
 	 * single mutation measured twenty-five times. */
 	c->kos_mut_seq++;
 	if (nsk_insroot_trace) {
-		extern void nsk_log(const char *);
 		char b[112];
 
 		snprintf(b, sizeof(b),
@@ -9373,7 +9335,7 @@ static void html_kos_schedule_reconvert_flavour(html_content *c, bool urgent,
 		 * address (symbolize with tools/sym.py) names the scheduler
 		 * responsible. Logged only on the false->true transition,
 		 * so once per re-box cycle at most. */
-		{ extern void nsk_log(const char *); static int budget = 150;
+		{ static int budget = 150;
 		  if (budget > 0) { budget--; char b[64];
 			snprintf(b, sizeof(b), "INCALL from=%p\n",
 				 __builtin_return_address(0));
@@ -9402,7 +9364,6 @@ static void html_kos_schedule_reconvert_flavour(html_content *c, bool urgent,
 	    c->kos_removed_n == 0 &&
 	    content__get_status(&c->base) == CONTENT_STATUS_DONE) {
 		if (c->kos_dbg_late_n < 400) {
-			extern void nsk_log(const char *);
 			char b[112];
 
 			c->kos_dbg_late_n++;
@@ -9423,7 +9384,7 @@ static void html_kos_schedule_reconvert_flavour(html_content *c, bool urgent,
 	 * this trace (and REMOVED below) lie by omission for a whole
 	 * debugging session. */
 	if (content__get_status(&c->base) != CONTENT_STATUS_LOADING) {
-		extern void nsk_log(const char *); static int budget = 200;
+		static int budget = 200;
 		if (budget > 0) { budget--; char b[96];
 			snprintf(b, sizeof(b),
 				 "REBOXREQ status=%d pending=%d layout=%d ever=%d\n",
@@ -9522,7 +9483,6 @@ schedule:
 	 * who. This one is armed by the DONE status, which is exactly the
 	 * window in question. */
 	if (content__get_status(&c->base) == CONTENT_STATUS_DONE) {
-		extern void nsk_log(const char *);
 		static int budget = 60;
 
 		if (budget > 0) {
@@ -9558,7 +9518,6 @@ schedule:
 	 * .text -- for all 60 lines of the first attempt. */
 	if (content__get_status(&c->base) == CONTENT_STATUS_DONE &&
 	    c->kos_dbg_late_n < 400) {
-		extern void nsk_log(const char *);
 		char b[160];
 
 		c->kos_dbg_late_n++;
@@ -9588,7 +9547,7 @@ schedule:
 	/* re-scheduling replaces the pending callback: debounce */
 	c->kos_reconvert_pending = true;
 	guit->misc->schedule(delay, html_kos_reconvert_cb, c);
-	{ extern void nsk_log(const char *); static int budget = 200;
+	{ static int budget = 200;
 	  if (budget > 0) { budget--; char b[64];
 		snprintf(b, sizeof(b), "REBOXSCHED delay=%d\n", delay);
 		nsk_log(b); } }
@@ -9650,7 +9609,6 @@ static void html_kos_schedule_reconvert_noted(html_content *c,
 {
 	/* NOTEWHY: who asks for DIV#contents (63% of youtube's selections). */
 	{
-		extern void nsk_log(const char *);
 		static int budget = 200;
 		dom_string *id = NULL;
 		dom_node_type at;
@@ -9676,7 +9634,6 @@ static void html_kos_schedule_reconvert_noted(html_content *c,
 	html_kos_inc_note(c, affected);
 
 	if (nsk_insroot_trace) {
-		extern void nsk_log(const char *);
 		char b[112];
 
 		snprintf(b, sizeof(b),
@@ -9708,7 +9665,7 @@ static void html_kos_schedule_reconvert_noted(html_content *c,
 	 * here would only push it further out. */
 	if (nsk_inc_dropped_head && c->kos_inc_n == 0 &&
 	    c->kos_inc_all == false) {
-		{ extern void nsk_log(const char *); static int budget = 60;
+		{ static int budget = 60;
 		  if (budget > 0) { budget--; char b[80];
 			snprintf(b, sizeof(b),
 				 "REBOXHEAD dropped why=%.20s\n",
@@ -9767,13 +9724,13 @@ void html_note_element_state_change(html_content *c, dom_node *node)
 				       sizeof(checked_states[0])))) {
 			html_style_cache_flush(c);
 			html_kos_schedule_style_reconvert(c);
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 8;
 			  if (budget > 0) { budget--;
 				nsk_log("HASSTATE checked: document-wide\n"); } }
 			return;
 		}
-		{ extern void nsk_log(const char *); static int budget = 8;
+		{ static int budget = 8;
 		  if (budget > 0) { budget--;
 			nsk_log("HASSTATE checked: scoped (no :has sees it)\n"); } }
 	}
@@ -9880,7 +9837,6 @@ void html_kos_state_change_noted(html_content *c, dom_node *n, bool urgent)
 	 * a form control, <details> -- next to hover.c's HOVERINV lines, so
 	 * the log says which of the two it is. */
 	{
-		extern void nsk_log(const char *);
 		static int budget = 80;
 
 		if (budget > 0) {
@@ -9922,7 +9878,7 @@ void html_kos_state_change_noted(html_content *c, dom_node *n, bool urgent)
 			html_kos_inc_note(c, convicted[k]);
 	}
 
-	{ extern void nsk_log(const char *);
+	{
 	  static int budget = 200;
 
 	  if (budget > 0) { budget--; char b[200], d1[72];
@@ -10100,7 +10056,15 @@ dom_default_action_DOMSubtreeModified_cb_inner(struct dom_event *evt, void *pw)
 			rebox_quiet = true;	/* the removal's second event */
 		if ((dom_node *) node != htmlc->style_cache_attr_token)
 			nsk_rm_quiet_parent = NULL;
-		if ((dom_node *) node == htmlc->style_cache_attr_token) {
+		bool rm_second = (dom_node *) node !=
+				htmlc->style_cache_attr_token &&
+				(dom_node *) node == nsk_rm_second_parent &&
+				frag_scope == NULL;
+		if ((dom_node *) node != htmlc->style_cache_attr_token)
+			nsk_rm_second_parent = NULL;
+		if (rm_second) {
+			/* Covered by the removal handler. */
+		} else if ((dom_node *) node == htmlc->style_cache_attr_token) {
 			bool attr_quiet = htmlc->style_cache_attr_quiet;
 
 			rebox_quiet = htmlc->style_cache_attr_rebox_quiet;
@@ -10235,7 +10199,6 @@ dom_default_action_DOMSubtreeModified_cb_inner(struct dom_event *evt, void *pw)
 					 * any of it still does -- SCFLUSH's
 					 * `from=` cannot tell these apart. */
 					{
-						extern void nsk_log(const char *);
 						static int budget = 12;
 						dom_string *nm = NULL;
 
@@ -10351,7 +10314,7 @@ dom_default_action_DOMSubtreeModified_cb_inner(struct dom_event *evt, void *pw)
 				 * mutating the DOM, and was the mutation made
 				 * by the re-box itself? Bounded so a real page
 				 * cannot flood the log. */
-				{ extern void nsk_log(const char *);
+				{
 				  static int budget = 200;
 				  static int done_budget = 60;
 				  bool is_done = content__get_status(
@@ -10408,7 +10371,7 @@ dom_default_action_DOMSubtreeModified_cb_inner(struct dom_event *evt, void *pw)
 				 * added and removed was the invisible
 				 * <browser-font-size> probe. */
 				if (html_kos_is_root_element((dom_node *) node)) {
-					{ extern void nsk_log(const char *);
+					{
 					  static int budget = 20;
 					  if (budget > 0) { budget--;
 						nsk_log("SUBMODROOT ignored\n");

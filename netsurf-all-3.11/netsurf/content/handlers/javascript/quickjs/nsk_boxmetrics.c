@@ -37,6 +37,7 @@
 #include "content/content.h"
 #include "javascript/quickjs/qjs_internal.h"
 #include "javascript/quickjs/nsk_boxmetrics.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* ColibriOS: viewport scroll offset of the document this node belongs to.
  *
@@ -391,7 +392,6 @@ struct box *nsk_box_for_measure(dom_node *node)
 			 * previous sites had spent. Name the node, whether a
 			 * flush ran at all, and whether its parent is boxed. */
 			if (box == NULL) {
-				extern void nsk_log(const char *);
 				static int budget = 60;
 
 				if (budget > 0) {
@@ -1293,7 +1293,6 @@ static bool nsk_parse_time_style_rect(dom_node *node,
 	/* HUNTING (techpowerup bot wall): prove on the device that the probe
 	 * was answered from here rather than by a real box. */
 	{
-		extern void nsk_log(const char *);
 		static int budget = 8;
 
 		if (budget > 0) {
@@ -1526,7 +1525,6 @@ JSValue nsk_dom_rect(JSContext *ctx, int left, int top, int width, int height)
 static void nsk_rootchild_trace(dom_node *node, const char *what,
 				struct box *box)
 {
-	extern void nsk_log(const char *);
 	static int budget = 400;
 	dom_node *parent = NULL;
 	dom_string *nm = NULL;
@@ -2014,7 +2012,6 @@ void nsk_scroll_to(dom_node *node, bool vertical, int value)
 	 * constraint on, and only the ancestors' used heights say which -- so
 	 * walk them out, once, when a scroll finds nothing to move. */
 	{
-		extern void nsk_log(const char *);
 		struct box *b = box_for_node(node);
 		char s[220];
 

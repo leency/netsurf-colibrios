@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 
 # Dependency order. libnsfb is built last (ColibriOS surface backend added later).
 LIBS="libnslog libwapcaplet libparserutils libutf8proc libhubbub libcss libdom \
-      libnsbmp libnsgif librosprite libnsutils libnspsl libsvgtiny libnsfb"
+      libnsbmp libnsgif libnsutils libnspsl libsvgtiny libnsfb"
 
 # Ensure buildsystem is installed into the prefix (idempotent).
 "$NS_MAKE" -C "$BUNDLE/buildsystem" install PREFIX="$INST" Q= >/dev/null 2>&1

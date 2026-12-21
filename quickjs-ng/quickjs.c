@@ -8571,6 +8571,7 @@ static int nsk_impl_filename(JSContext *ctx, JSAtom a)
         return 0;
     s = JS_AtomGetStr(ctx, buf, sizeof(buf), a);
     return strcmp(s, "polyfill.js") == 0 || strcmp(s, "generics.js") == 0 ||
+           strncmp(s, "polyfill/", 9) == 0 ||
            strcmp(s, "nsk_worker_boot.js") == 0;
 }
 

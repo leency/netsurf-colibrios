@@ -41,6 +41,6 @@ compile "-I$B/libcss/include -I$B/libcss/src -I$B/libwapcaplet/include \
 $CC -O1 -g -w -DWITHOUT_ICONV_FILTER -DSTMTEXPR=1 -D_ALIGNED= -Ishimh \
 	-I$B/libcss/include -I$B/libcss/src -I$B/libwapcaplet/include \
 	-I$B/libparserutils/include \
-	-o mqcrash.exe mqcrash.c nsk_stub.c "$OBJ"/*.o
+	-o mqcrash.exe mqcrash.c nsk_stub.c "$OBJ"/*.o -lm
 
 echo "built mqcrash.exe ($n objects)"

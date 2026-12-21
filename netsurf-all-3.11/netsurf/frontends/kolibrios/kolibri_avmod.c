@@ -31,8 +31,7 @@
 #include "kolibrios/kolibri_avmod.h"
 #include "kolibrios/kolibri_ffmod.h"
 #include "kolibrios/kolibri_pedll.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 static const struct nska_api *nska;
 static bool nska_tried;

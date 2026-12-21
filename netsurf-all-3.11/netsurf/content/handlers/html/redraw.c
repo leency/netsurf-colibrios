@@ -74,9 +74,12 @@
 #include "html/layout.h"
 #include "html/dom_event.h"
 #include "html/css.h"
+#include "html/object.h"
 
 #include "kolibrios/offscreen.h"
 #include "kolibrios/kolibri_prof.h"
+#include "kolibrios/kolibri_debug.h"
+#include "kolibrios/gui.h"
 
 
 bool html_redraw_debug = false;
@@ -3038,7 +3041,6 @@ static bool html_redraw_blended_bg(struct box *box, int mode, int op, int inv,
 		box->blend_bg_rh = sh;
 
 		if (sw != width || sh != height) {
-			extern void nsk_log(const char *);
 			static int budget = 200;
 
 			if (budget > 0) {
@@ -5215,7 +5217,6 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 
 		if (css_computed_background_image(background->style, &bgu) ==
 				CSS_BACKGROUND_IMAGE_IMAGE && bgu != NULL) {
-			extern void nsk_log(const char *);
 			static int bgnone_n;
 
 			if (bgnone_n < 40) {
@@ -8123,7 +8124,6 @@ static bool html_box_clips(const struct box *b)
 int nsk_redraw_clip_trace = 0;
 static int nsk_redraw_clip_budget = 0;
 
-void nsk_redraw_clip_trace_arm(int on);
 void nsk_redraw_clip_trace_arm(int on)
 {
 	nsk_redraw_clip_trace = on;
@@ -8145,7 +8145,6 @@ static const struct box *nsk_stack_paint_root = NULL;
  * box nobody owns. Take both back out once they have answered. */
 static int nsk_stacked_trace = 0;
 
-void nsk_stacked_trace_arm(void);
 void nsk_stacked_trace_arm(void)
 {
 	nsk_stacked_trace = 4000;
@@ -8160,7 +8159,6 @@ void nsk_stacked_trace_arm(void)
  * repro needs no key pressed at the right moment. */
 static void nsk_redraw_clip_lost(const struct box *box, const struct rect *in)
 {
-	extern void nsk_log(const char *);
 	static int budget = 300;
 	const struct box *anc;
 	dom_string *cls = NULL;
@@ -8216,7 +8214,6 @@ static void nsk_redraw_clip_lost(const struct box *box, const struct rect *in)
 static void nsk_redraw_clip_trace_box(const struct box *box,
 		const struct rect *in, const struct rect *out, bool plotted)
 {
-	extern void nsk_log(const char *);
 	dom_string *cls = NULL;
 	char b[256];
 	int self_clips, parent_clips;
@@ -8938,7 +8935,7 @@ static bool html_collect_stacked(const html_content *html, struct box *box,
 					 html_box_fixed_pos(c)) ?
 						NULL : clipacc);
 			(*n)++;
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 200;
 			  if (budget > 0 || nsk_stacked_trace > 0) {
 				char b[160]; dom_string *cls = NULL;
@@ -9335,7 +9332,6 @@ static void html_pin_add(struct box *box, int xp, int yp, float sc,
 }
 
 /* Layout threw the boxes away: nothing recorded describes them. */
-void html_redraw_pins_reset(const html_content *html);
 void html_redraw_pins_reset(const html_content *html)
 {
 	if (nsk_pins.owner == html)
@@ -9754,7 +9750,6 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 	 * clip tighter than this rect is one that escapes them. */
 	if (nsk_redraw_clip_trace != 0 && nstacked > 0 &&
 			nsk_redraw_clip_budget > 0) {
-		extern void nsk_log(const char *);
 		char b[224];
 
 		nsk_redraw_clip_budget--;
@@ -9955,7 +9950,6 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 		if (stacked[i].z < 0)
 			continue;
 		if (nsk_stacked_trace > 0) {
-			extern void nsk_log(const char *);
 			char tb[160];
 
 			nsk_stacked_trace--;
@@ -10062,7 +10056,7 @@ bool nsk_hit_trace = false;
 static struct box *html_hit_children(const html_content *html, struct box *box,
 		int x, int y)
 {
-	{ extern void nsk_log(const char *); static int budget = 200;
+	{ static int budget = 200;
 	  if (nsk_hit_trace && budget > 0) { budget--; char lb[160];
 		snprintf(lb, sizeof lb,
 			"HITCH box=%p stackroot=%d abscont=%d nkids=%p\n",
@@ -10143,7 +10137,7 @@ static struct box *html_hit_children(const html_content *html, struct box *box,
 		stacked[j + 1] = key;
 	}
 
-	{ extern void nsk_log(const char *); static int budget = 200;
+	{ static int budget = 200;
 	  if (nsk_hit_trace && budget > 0 && nstacked > 0) { budget--; char lb[160];
 		snprintf(lb, sizeof lb,
 			"HITST box=%p n=%d oof_only=%d stacking=%d oom=%d\n",
@@ -10156,7 +10150,7 @@ static struct box *html_hit_children(const html_content *html, struct box *box,
 		if (stacked[i].z < 0)
 			continue;
 		r = html_hit_box(html, stacked[i].b, x, y);
-		{ extern void nsk_log(const char *); static int budget = 200;
+		{ static int budget = 200;
 		  if (nsk_hit_trace && budget > 0) { budget--; char lb[160];
 			int ox = 0, oy = 0;
 			box_coords(stacked[i].b, &ox, &oy);
@@ -10359,8 +10353,6 @@ static struct box *html_hit_inline_run(const html_content *html,
 	for (c = last; c != NULL && c != b; c = c->prev) {
 		r = html_hit_box(html, c, x, y);
 		if (r != NULL) {
-			extern bool nsk_hit_trace;
-			extern void nsk_log(const char *);
 			static int budget = 40;
 
 			if (nsk_hit_trace && budget > 0) {
@@ -12018,7 +12010,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 
 		/* Diagnosis for the paypal phone frame: prove on the device
 		 * that this hook actually fires, and with what factor. */
-		{ extern void nsk_log(const char *); static int budget = 8;
+		{ static int budget = 8;
 		  if (budget > 0) { char b[96]; budget--;
 			snprintf(b, sizeof b, "SCALEDRAW k=%.3f box=%p\n",
 				k, (void *) box);
@@ -12221,7 +12213,6 @@ static bool html_redraw_select_listbox(struct box *box, int x, int y,
 	/* TEMPORARY: pairs with LISTPAINT -- reaching here means the box was
 	 * not clipped away and its children are about to be painted. */
 	{
-		extern void nsk_log(const char *);
 		static int budget = 24;
 
 		if (budget > 0) {
@@ -12823,7 +12814,6 @@ static bool html_redraw_box_impl(const html_content *html, struct box *box,
 	 * this box's own rect and the clip handed to it are, and whether the
 	 * test below throws it away. */
 	if (form_control_is_listbox(box->gadget)) {
-		extern void nsk_log(const char *);
 		static int budget = 24;
 
 		if (budget > 0) {
@@ -13766,9 +13756,6 @@ static bool html_redraw_box_impl(const html_content *html, struct box *box,
 	 * lost them all, then showed them again, and nothing in the log
 	 * said which of the three states the boxes were in meanwhile. */
 	if (tag_type == DOM_HTML_ELEMENT_TYPE_IMG) {
-		extern int nsk_imgdraw_drawn, nsk_imgdraw_nosize,
-			nsk_imgdraw_noobj;
-
 		if (box->object == NULL)
 			nsk_imgdraw_noobj++;
 		else if (width == 0 || height == 0)
@@ -13778,7 +13765,6 @@ static bool html_redraw_box_impl(const html_content *html, struct box *box,
 	}
 
 	if (tag_type == DOM_HTML_ELEMENT_TYPE_CANVAS) {
-		extern void nsk_log(const char *);
 		static int budget = 60;
 
 		if (budget > 0) {
@@ -13954,7 +13940,6 @@ static bool html_redraw_box_impl(const html_content *html, struct box *box,
 		 * the map still paints white. Say which bitmap this box
 		 * actually plots, and what is in the middle of it. */
 		{
-			extern void nsk_log(const char *);
 			static int budget = 60;
 
 			if (budget > 0) {
@@ -14279,7 +14264,6 @@ static bool html_redraw_box_impl(const html_content *html, struct box *box,
 		    box->type != BOX_TEXT && box->type != BOX_INLINE_END &&
 		    (box_used_overflow_y(box) == CSS_OVERFLOW_AUTO ||
 		     box_used_overflow_y(box) == CSS_OVERFLOW_SCROLL)) {
-			extern void nsk_log(const char *);
 			static struct {
 				void *node;
 				int st;
@@ -14361,8 +14345,6 @@ static bool html_redraw_box_impl(const html_content *html, struct box *box,
 			 * answer streams): remember where the tallest bar of
 			 * this frame went, so fb_redraw() can read those
 			 * pixels back once the whole frame is down. */
-			extern int nsk_barprobe_x, nsk_barprobe_y,
-				   nsk_barprobe_len, nsk_barprobe_drawn;
 			int blen = box->padding[TOP] + box->height +
 				box->padding[BOTTOM];
 
@@ -14450,8 +14432,6 @@ static bool html_redraw_box_impl(const html_content *html, struct box *box,
 void nsk_redraw_trace_boxes(struct box *box);
 void nsk_redraw_trace_boxes(struct box *box)
 {
-	extern int nsk_dom_trace_ever;
-	extern void nsk_dom_trace_always(const char *, const char *);
 	struct box *child;
 
 	if (box == NULL || nsk_dom_trace_ever == 0)
@@ -14632,8 +14612,6 @@ static bool html_redraw_doc(struct content *c,
 	box = html->layout;
 	assert(box);
 	{
-		extern void nsk_log(const char *);
-		extern unsigned int nsk_paint_boxes;
 		static int budget = 60;
 
 		nsk_paint_boxes = 0;
@@ -14673,12 +14651,7 @@ static bool html_redraw_doc(struct content *c,
 	 * which one draws it in the corner, and what moved between them.
 	 * Budget-gated by the click trace, same as the rest. */
 	{
-		extern int nsk_dom_trace_ever;
-		extern void nsk_redraw_trace_boxes(struct box *);
-
 		if (nsk_dom_trace_ever != 0) {
-			extern void nsk_dom_trace_always(const char *,
-							 const char *);
 			nsk_dom_trace_always("paint", "---");
 			nsk_redraw_trace_boxes(box);
 		}
@@ -14756,8 +14729,6 @@ static bool html_redraw_doc(struct content *c,
 	}
 
 	{
-		extern void nsk_log(const char *);
-		extern unsigned int nsk_paint_boxes;
 		static int budget = 60;
 
 		if (budget > 0 && content__get_status(c) != CONTENT_STATUS_DONE) {

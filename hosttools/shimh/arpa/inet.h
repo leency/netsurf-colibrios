@@ -1,7 +1,10 @@
 /* Minimal <arpa/inet.h> for the host testcases built with tcc.
  * libparserutils' cscodec-utf16 test wants htonl/ntohl and nothing else;
- * the host is little-endian, so a byte swap is the whole story. */
-#ifndef shim_arpa_inet_h_
+ * the host is little-endian, so a byte swap is the whole story. Off Windows
+ * the system header. */
+#ifndef _WIN32
+#include_next <arpa/inet.h>
+#elif !defined(shim_arpa_inet_h_)
 #define shim_arpa_inet_h_
 
 #include <stdint.h>

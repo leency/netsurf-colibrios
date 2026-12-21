@@ -19,6 +19,6 @@ if [ "$lines" -lt 60 ]; then
 	exit 1
 fi
 
-./tcc/tcc.exe -Ishimh -o utf8test.exe utf8test.c
+${TCC:-./tcc/tcc.exe} -Ishimh -o utf8test.exe utf8test.c
 
 echo "built utf8test.exe (extract: $lines lines)"

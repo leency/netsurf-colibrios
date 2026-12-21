@@ -1773,4 +1773,13 @@ extern struct dom_string *html_dom_string_text_javascript;
 extern struct dom_string *html_dom_string_type;
 extern struct dom_string *html_dom_string_src;
 
+void html_redraw_pins_reset(const html_content *html);
+extern bool nsk_hit_trace;
+extern unsigned int nsk_paint_boxes;
+extern unsigned int nsk_paint_boxes_hwm;
+void nsk_redraw_clip_trace_arm(int on);
+void nsk_redraw_trace_boxes(struct box *);
+extern uint32_t nsk_stack_cache_gen;
+void nsk_stacked_trace_arm(void);
+
 #endif

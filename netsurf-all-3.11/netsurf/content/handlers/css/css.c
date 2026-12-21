@@ -42,6 +42,7 @@
 #include "css/hints.h"
 #include "utils/nsoption.h"
 #include "css/internal.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* Define to trace import fetches */
 #undef NSCSS_IMPORT_TRACE
@@ -639,7 +640,7 @@ bool nscss_convert(struct content *c)
 	bool nsk_r = nscss_convert_inner(c);
 	nsk_load_leave(nsk_ph);
 	nsk_prof_end(NSK_PROF_CSS_CONVERT, nsk_t0);
-	{ extern void nsk_log(const char *); char b[160];
+	{ char b[160];
 	  sprintf(b, "TIMECSS convert %u us %.90s\n",
 		(unsigned) ((nsk_prof_now() - nsk_wall) / 1000),
 		nsurl_access(content_get_url(c)));
@@ -767,7 +768,7 @@ static void nscss_destroy_css_data(struct content_css_data *c)
 	}
 
 	if (c->sheet != NULL) {
-		{ extern void nsk_log(const char *); char b[96];
+		{ char b[96];
 		  sprintf(b, "SHEETDESTROY ptr=%p (content)\n",
 			(void *) c->sheet);
 		  nsk_log(b); }
@@ -861,7 +862,7 @@ css_stylesheet *nscss_get_stylesheet(struct hlcache_handle *h)
 		css_stylesheet_data_done(c->data.sheet);
 		nsk_load_leave(nsk_ph);
 		nsk_prof_end(NSK_PROF_CSS_CONVERT, nsk_t0);
-		{ extern void nsk_log(const char *); char b[160];
+		{ char b[160];
 		  sprintf(b, "TIMECSS get-sheet %u us %.90s\n",
 			(unsigned) ((nsk_prof_now() - nsk_wall) / 1000),
 			nsurl_access(content_get_url(&c->base)));

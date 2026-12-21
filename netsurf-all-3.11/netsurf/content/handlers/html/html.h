@@ -610,7 +610,7 @@ struct html_pinned_rect {
  * The pinned areas of an HTML content, as its last paint to the window left
  * them. For a front end that scrolls by moving pixels it already has.
  *
- * eturn how many were written to OUT (at most MAX)
+ * \return how many were written to OUT (at most MAX)
  */
 int html_get_pinned_rects(struct content *c, struct html_pinned_rect *out,
 		int max);
@@ -897,5 +897,9 @@ void html_kos_note_owner_window(struct content *c, struct browser_window *bw);
 eturn the open window, else the one it is loading into, else NULL
  */
 struct browser_window *html_kos_owner_window(struct html_content *c);
+
+bool nsk_clipboard_read_allowed(void);
+void nsk_dump_inline_styles(struct hlcache_handle *h, const char *path);
+extern struct dom_event *nsk_pointer_click_evt;
 
 #endif

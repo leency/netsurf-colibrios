@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 
 rm -f insettest.exe
 $TCC -o insettest.exe -DNDEBUG -D_ALIGNED= -Ishimh \

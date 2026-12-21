@@ -32,6 +32,7 @@
 #include "netsurf/keypress.h"
 #include "netsurf/misc.h"
 #include "desktop/textarea.h"
+#include "html/box_construct.h"
 
 #include "html/private.h"
 #include "html/interaction.h"
@@ -40,6 +41,7 @@
 #include "html/box_textarea.h"
 #include "html/font.h"
 #include "html/form_internal.h"
+#include "kolibrios/kolibri_debug.h"
 
 
 /**
@@ -208,7 +210,7 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
 	if (box == NULL && gadget->node != NULL)
 		box = box_for_node((dom_node *) gadget->node);
 	if (box == NULL) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--; char lb[80];
 			snprintf(lb, sizeof(lb), "TACB nobox msg=%d gadget=%p\n",
 				 (int) msg->type, (void *) gadget);
@@ -402,7 +404,7 @@ static void box_textarea_load_placeholder(struct textarea *ta,
 	/* TEMPORARY: paired with PHCOL -- did the attribute survive the
 	 * shadow-root template, what did it say, and (now that reuse and
 	 * attribute writes come through here too) when did it change. */
-	{ extern void nsk_log(const char *);
+	{
 	  static int phset_n;
 	  if (phset_n < 12) {
 		char b[120];
@@ -451,7 +453,7 @@ static void box_textarea_style_placeholder(struct box *box,
 	 * (textarea.c only paints a styled placeholder while alpha > 0), and
 	 * reddit.com's search field came up blank. Say what the pseudo style
 	 * actually resolved to, once per control. */
-	{ extern void nsk_log(const char *);
+	{
 	  static int phcol_n;
 	  if (phcol_n < 12) {
 		char b[120];

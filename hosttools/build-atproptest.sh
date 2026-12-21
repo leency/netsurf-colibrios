@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
 
-./tcc/tcc.exe -DWITHOUT_ICONV_FILTER -DNDEBUG -Ishimh -I"$B/netsurf" \
+${TCC:-./tcc/tcc.exe} -DWITHOUT_ICONV_FILTER -DNDEBUG -Ishimh -I"$B/netsurf" \
 	-I"$B/libcss/include" -I"$B/libwapcaplet/include" \
 	-o atproptest.exe atproptest.c \
 	"$B/netsurf/content/handlers/css/customprops.c" scopestub.c 2>&1 |

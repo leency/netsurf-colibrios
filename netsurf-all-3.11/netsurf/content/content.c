@@ -66,6 +66,7 @@ const char * const content_status_name[] = {
  */
 #include "kolibrios/kolibri_prof.h"
 #include "kolibrios/kolibri_status.h"
+#include "kolibrios/kolibri_debug.h"
 
 static void content_convert_inner(struct content *c);
 
@@ -588,7 +589,7 @@ bool content_fire_window_event(struct hlcache_handle *h, const char *type,
 	 * KB bigger got its scripts run from process_data, unlocked, and the
 	 * event delivered. A note in the log keeps the case visible. */
 	if (c->locked) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--; char b[80];
 			snprintf(b, sizeof(b), "WEVENT locked type=%s\n",
 				 type);

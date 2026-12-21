@@ -1172,7 +1172,7 @@ char *talloc_strndup(const void *t, const char *p, size_t n)
 	return ret;
 }
 
-#ifndef HAVE_VA_COPY
+#if !defined(HAVE_VA_COPY) && !defined(va_copy)
 #ifdef HAVE___VA_COPY
 #define va_copy(dest, src) __va_copy(dest, src)
 #else

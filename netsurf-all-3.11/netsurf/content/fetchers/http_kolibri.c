@@ -3,6 +3,7 @@
 #include "http_kolibri.h"
 #include "kolibrios/kolibri_http.h"
 #include "kolibrios/kolibri_time.h"
+#include "kolibrios/kolibri_debug.h"
 #include "nsk_cenc.h"
 
 #include "content/fetch.h"
@@ -13,9 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-
-/* Persistent on-disk debug log (frontends/kolibrios/kolibri_debug.c). */
-extern void nsk_log(const char *str);
 
 /* Map the ColibriOS system language (fn 26, subfn 5: 1=en 2=fi 3=de 4=ru)
  * to an Accept-Language header value, so plain-HTTP requests advertise the
@@ -139,25 +137,8 @@ struct kolibri_fetch {
   unsigned int last_progress_cs;
 };
 
-/* Monotonic time in 1/100 s (ColibriOS fn 26.9). Wraps roughly every ~497
-   days, which the unsigned subtraction below tolerates. */
-static unsigned int nsk_now_cs(void)
-{
-  unsigned int t;
-  __asm__ __volatile__("int $0x40" : "=a"(t) : "a"(26), "b"(9));
-  return t;
-}
-
-/* Free RAM in KiB (ColibriOS fn 18.16). Only used for diagnostics: when
-   http_get_asm() refuses to build a request there is no error code to read,
-   so the two candidate causes -- out of memory, or out of sockets/handles --
-   have to be told apart from the outside. */
-static unsigned int nsk_free_ram_kb(void)
-{
-  unsigned int kb;
-  __asm__ __volatile__("int $0x40" : "=a"(kb) : "a"(18), "b"(16));
-  return kb;
-}
+/* Times below are nsk_ticks_cs(): 1/100 s, wraps every ~497 days, which
+   the unsigned subtractions tolerate. */
 
 /* Negative host cache.
  *
@@ -207,7 +188,7 @@ static bool nsk_deadhost_check(const char *url)
 {
   const char *host;
   size_t n = nsk_url_host(url, &host);
-  unsigned int now = nsk_now_cs();
+  unsigned int now = nsk_ticks_cs();
   int i;
 
   if (n == 0 || n >= NSK_DEADHOST_LEN)
@@ -237,14 +218,14 @@ static void nsk_deadhost_note(const char *url)
   for (i = 0; i < NSK_DEADHOST_N; i++) {
     if (nsk_deadhost[i].len == n &&
         memcmp(nsk_deadhost[i].host, host, n) == 0) {
-      nsk_deadhost[i].at_cs = nsk_now_cs();
+      nsk_deadhost[i].at_cs = nsk_ticks_cs();
       return;
     }
   }
   i = nsk_deadhost_next++ % NSK_DEADHOST_N;
   memcpy(nsk_deadhost[i].host, host, n);
   nsk_deadhost[i].len = n;
-  nsk_deadhost[i].at_cs = nsk_now_cs();
+  nsk_deadhost[i].at_cs = nsk_ticks_cs();
 }
 
 /* Live entries in the fetch ring, i.e. how many requests are in flight when a
@@ -283,7 +264,7 @@ static bool nsk_upgrade_seen(const char *rest)
 {
   char host[NSK_UPGRADE_HOST_SZ];
   size_t n = 0;
-  unsigned int now = nsk_now_cs();
+  unsigned int now = nsk_ticks_cs();
   int i;
 
   while (rest[n] != '\0' && rest[n] != '/' && rest[n] != ':' &&
@@ -1045,7 +1026,7 @@ void fetch_http_kolibri_poll(lwc_string *scheme) {
          (NSK_STALL_CS, 30 s) is the better bound, so let it be the authority
          for POSTs and keep the library's timer permanently fresh. */
       if (poller->fetch_type == HTTP_POST)
-        poller->http_handle->timestamp = nsk_now_cs();
+        poller->http_handle->timestamp = nsk_ticks_cs();
 
       int x = http_receive_asm(poller->http_handle);
       (void)x; /* completion is decided by the flags below, not by this return */
@@ -1055,7 +1036,7 @@ void fetch_http_kolibri_poll(lwc_string *scheme) {
          progress for NSK_STALL_CS, treat it as a dead connection and error
          it so the page can finish and the throbber can stop. */
       {
-        unsigned int now = nsk_now_cs();
+        unsigned int now = nsk_ticks_cs();
         if (poller->last_progress_cs == 0 ||
             poller->http_handle->content_received != poller->last_received) {
           poller->last_received = poller->http_handle->content_received;
@@ -1106,7 +1087,7 @@ void fetch_http_kolibri_poll(lwc_string *scheme) {
 	    "XFERR url=%.50s flags=%x elapsed_cs=%u recv=%u status=%u hdrlen=%u\n",
 	    poller->url_string ? poller->url_string : "?",
 	    poller->http_handle->flags,
-	    poller->last_progress_cs ? (nsk_now_cs() - poller->last_progress_cs) : 0,
+	    poller->last_progress_cs ? (nsk_ticks_cs() - poller->last_progress_cs) : 0,
 	    poller->http_handle->content_received,
 	    poller->http_handle->status,
 	    poller->http_handle->header_length); nsk_log(b); }

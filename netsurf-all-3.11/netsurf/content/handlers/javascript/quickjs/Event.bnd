@@ -11,7 +11,13 @@
 
 class Event {
       private dom_event *evt;
+      private unsigned int ts;
 };
+
+prologue Event()
+%{
+#include <time.h>
+%}
 
 init Event (struct dom_event *evt)
 %{
@@ -224,6 +230,13 @@ getter Event::timeStamp()
 
 	if (dom_event_get_timestamp(priv->evt, &t) != DOM_NO_ERR) {
 		t = 0;
+	}
+	/* libdom no longer stamps events (a clock read per mutation event);
+	 * take the time on first read, which is during dispatch. */
+	if (t == 0) {
+		if (priv->ts == 0)
+			priv->ts = (unsigned int) time(NULL);
+		t = priv->ts;
 	}
 	return JS_NewUint32(ctx, t);
 %}

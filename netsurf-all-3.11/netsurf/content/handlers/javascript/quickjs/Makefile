@@ -29,10 +29,29 @@ $(eval $(call qjs_js_inc,generics))
 $(eval $(call qjs_js_inc,polyfill))
 $(eval $(call qjs_js_inc,nsk_worker_boot))
 
+# polyfill/<name>.js, the sections polyfill.js runs by name: one array each
+# and a table naming them (qjs_exec.c). The directory is a prerequisite so
+# that adding or removing a file rebuilds the table. Names: [a-z0-9-].
+QJS_SECTIONS := $(basename $(notdir $(wildcard $(QJS_DIR)/polyfill/*.js)))
+qjs_sec_var = content_handlers_javascript_quickjs_polyfill_$(subst -,_,$(1))_js
+
+$(OBJROOT)/quickjs/polyfill_sections.inc: $(QJS_DIR)/polyfill \
+		$(addprefix $(QJS_DIR)/polyfill/,$(addsuffix .js,$(QJS_SECTIONS))) \
+		$(TOOLROOT)/xxd
+	$(Q)$(MKDIR) -p $(OBJROOT)/quickjs
+	$(VQ)echo "     XXD: $(QJS_DIR)/polyfill/*.js"
+	$(Q)rm -f $@.tmp
+	$(Q)$(foreach n,$(QJS_SECTIONS),$(TOOLROOT)/xxd -i $(QJS_DIR)/polyfill/$(n).js >> $@.tmp &&) true
+	$(Q)echo 'static const struct nsq_section_src nsq_section_srcs[] = {' >> $@.tmp
+	$(Q)$(foreach n,$(QJS_SECTIONS),echo '	{ "$(n)", $(call qjs_sec_var,$(n)), &$(call qjs_sec_var,$(n))_len },' >> $@.tmp &&) true
+	$(Q)echo '};' >> $@.tmp
+	$(Q)mv -f $@.tmp $@
+
 $(QJS_DIR)/qjs_exec.c: \
 	$(OBJROOT)/quickjs/binding.h \
 	$(OBJROOT)/quickjs/generics.js.inc \
-	$(OBJROOT)/quickjs/polyfill.js.inc
+	$(OBJROOT)/quickjs/polyfill.js.inc \
+	$(OBJROOT)/quickjs/polyfill_sections.inc
 
 $(QJS_DIR)/nsk_worker.c: $(OBJROOT)/quickjs/nsk_worker_boot.js.inc
 

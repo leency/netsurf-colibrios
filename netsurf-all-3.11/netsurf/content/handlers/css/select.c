@@ -18,6 +18,7 @@
 
 #include <assert.h>
 #include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -47,6 +48,8 @@
 #include "html/shadow.h"
 #include "javascript/js.h"
 #include "kolibrios/kolibri_prof.h"
+#include "content/fetchers/https_kolibri.h"
+#include "kolibrios/kolibri_debug.h"
 
 static css_error node_name(void *pw, void *node, css_qname *qname);
 static css_error node_classes(void *pw, void *node,
@@ -165,20 +168,27 @@ static unsigned int nsk_selcb_selects;
  * counters above, and a re-box wants a delta across its own conversion. */
 unsigned int nsk_select_calls;
 
+/* libcss's own counters (src/select/select.c), no header there: the
+ * ancestor-filter blooms (a select whose parent had none gets a saturated
+ * one, which rejects nothing), and which hash bucket the candidate rules
+ * came out of. */
+extern unsigned int css_bloom_stat_inherited, css_bloom_stat_saturated;
+extern unsigned int css_bloom_stat_built, css_bloom_stat_built_walk;
+extern unsigned int css_cand_src;
+extern unsigned int css_cand_stat_element, css_cand_stat_class;
+extern unsigned int css_cand_stat_id, css_cand_stat_universal;
+extern unsigned int css_cand_stat_attr;
+
 /* Callbacks, and the same total split by which hash bucket the rule being
  * matched came from -- see css_cand_src. */
-extern unsigned int css_cand_src;
 static unsigned int nsk_selcb_src[6];
 
 #define NSK_SELCB(i) (nsk_selcb[(i)]++, nsk_selcb_src[css_cand_src]++)
 
-/* Called from the F12 dump; see kolibri_prof.c. */
-void nsk_selcb_dump(void);
-void nsk_selcb_reset(void);
+unsigned int nsk_selsrc[5];
 
 void nsk_selcb_dump(void)
 {
-	extern void nsk_log(const char *);
 	unsigned long total = 0;
 	char b[160];
 	int i;
@@ -204,6 +214,39 @@ void nsk_selcb_dump(void)
 					 nsk_selcb_selects : 1));
 		nsk_log(b);
 	}
+
+	/* Where each select's parent bloom came from since the last dump:
+	 * the parent's own, built from the ancestors (the parent's data had
+	 * been dropped), or saturated (rejects nothing -- the explosion). */
+	{
+		static unsigned int inh0, built0, walk0, sat0;
+		static unsigned int src0[5];
+
+		snprintf(b, sizeof(b),
+			 "SELBLOOM inherited=%u built=%u (walked %u) "
+			 "saturated=%u\n",
+			 css_bloom_stat_inherited - inh0,
+			 css_bloom_stat_built - built0,
+			 css_bloom_stat_built_walk - walk0,
+			 css_bloom_stat_saturated - sat0);
+		nsk_log(b);
+		inh0 = css_bloom_stat_inherited;
+		built0 = css_bloom_stat_built;
+		walk0 = css_bloom_stat_built_walk;
+		sat0 = css_bloom_stat_saturated;
+
+		/* Who asked: box construction (initial and re-box alike),
+		 * the style-cache recheck, table columns, an unboxed
+		 * element's style for script, the stale-style answer. */
+		snprintf(b, sizeof(b),
+			 "SELSRC construct=%u recheck=%u table=%u "
+			 "unboxed=%u stale=%u\n",
+			 nsk_selsrc[0] - src0[0], nsk_selsrc[1] - src0[1],
+			 nsk_selsrc[2] - src0[2], nsk_selsrc[3] - src0[3],
+			 nsk_selsrc[4] - src0[4]);
+		nsk_log(b);
+		memcpy(src0, nsk_selsrc, sizeof(src0));
+	}
 }
 
 void nsk_selcb_reset(void)
@@ -225,19 +268,9 @@ void nsk_selcb_reset(void)
  * measure nothing. */
 static unsigned int nsk_selcb_mark_v[NSK_SELCB_MAX];
 static unsigned int nsk_selcb_mark_sel;
-/* libcss's ancestor-filter counters (src/select/select.c), sampled the same
- * way: a select whose parent had no bloom gets a saturated one, which rejects
- * nothing. */
-extern unsigned int css_bloom_stat_saturated;
-extern unsigned int css_bloom_stat_inherited;
+/* libcss's counters above, sampled the same way. */
 static unsigned int nsk_bloom_mark_sat;
 static unsigned int nsk_bloom_mark_inh;
-/* ...and which hash bucket the candidate rules came out of. */
-extern unsigned int css_cand_stat_element;
-extern unsigned int css_cand_stat_class;
-extern unsigned int css_cand_stat_id;
-extern unsigned int css_cand_stat_universal;
-extern unsigned int css_cand_stat_attr;
 static unsigned int nsk_cand_mark[5];
 static unsigned int nsk_selcb_src_mark[6];
 
@@ -249,9 +282,6 @@ static void nsk_cand_now(unsigned int v[5])
 	v[3] = css_cand_stat_universal;
 	v[4] = css_cand_stat_attr;
 }
-
-void nsk_selcb_mark(void);
-void nsk_selcb_since(char *buf, size_t len);
 
 void nsk_selcb_mark(void)
 {
@@ -740,6 +770,75 @@ void nscss_node_data_drop(dom_node *n)
 			NULL, n, NULL, old);
 }
 
+/* --- cqw font-size: container width per element (see select.h) --------- */
+
+unsigned int nscss_cq_records;
+static dom_string *nscss_cq_key;
+
+static void nscss_cq_user_data_handler(dom_node_operation operation,
+		dom_string *key, void *data, struct dom_node *src,
+		struct dom_node *dst)
+{
+	(void) key;
+	(void) src;
+	(void) dst;
+
+	/* A clone measures its own container. */
+	if (operation == DOM_NODE_DELETED && data != NULL) {
+		free(data);
+		nscss_cq_records--;
+	}
+}
+
+static bool nscss_cq_key_ready(void)
+{
+	static const char name[] = "__ns_key_cq_basis_node_data";
+
+	if (nscss_cq_key == NULL &&
+			dom_string_create_interned((const uint8_t *) name,
+				sizeof(name) - 1, &nscss_cq_key) != DOM_NO_ERR)
+		nscss_cq_key = NULL;
+
+	return nscss_cq_key != NULL;
+}
+
+/* exported interface documented in css/select.h */
+struct nscss_cq_basis *nscss_cq_basis_get(dom_node *n)
+{
+	struct nscss_cq_basis *rec = NULL;
+
+	if (nscss_cq_records == 0 || !nscss_cq_key_ready())
+		return NULL;
+
+	if (dom_node_get_user_data(n, nscss_cq_key, (void *) &rec) !=
+			DOM_NO_ERR)
+		return NULL;
+
+	return rec;
+}
+
+static struct nscss_cq_basis *nscss_cq_basis_create(dom_node *n)
+{
+	struct nscss_cq_basis *rec;
+	void *old = NULL;
+
+	if (!nscss_cq_key_ready())
+		return NULL;
+
+	rec = calloc(1, sizeof(*rec));
+	if (rec == NULL)
+		return NULL;
+
+	if (dom_node_set_user_data(n, nscss_cq_key, rec,
+			nscss_cq_user_data_handler, &old) != DOM_NO_ERR) {
+		free(rec);
+		return NULL;
+	}
+	nscss_cq_records++;
+
+	return rec;
+}
+
 /* Selection runs from box construction, i.e. from inside the layout phase, so
  * the status bar's CSS figure only comes out right if the time is taken off
  * whatever phase is current -- which is what nsk_load_enter() does. The four
@@ -835,7 +934,6 @@ static void nsk_hctrace_children(dom_node *parent, char *b, size_t sz,
  * walk will take for it (a shadow child if a root was attached). */
 static void nsk_hctrace_host(dom_node *n)
 {
-	extern void nsk_log(const char *);
 	dom_node *p = NULL, *fc;
 	dom_string *nm = NULL;
 	char b[480];
@@ -883,7 +981,6 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 	 * Every 64th element: the drain's own 30 ms limit does the rest,
 	 * and its clock is a syscall. */
 	{
-		extern void nsk_net_drain_maybe(void);
 		static unsigned int nsk_sel_drain_n;
 
 		if ((++nsk_sel_drain_n & 63u) == 0)
@@ -907,9 +1004,28 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 		for (i = 0; i < NSK_SELCB_MAX; i++)
 			nsk_cb0 += nsk_selcb[i];
 	}
+	/* A cqw font-size resolves against the container width measured on
+	 * the last layout, if there was one (see select.h). Every selection
+	 * comes through here -- box construction, in-place restyle,
+	 * getComputedStyle -- so all of them agree on it. */
+	struct nscss_cq_basis *cq = nscss_cq_basis_get(n);
+	css_fixed cq_saved = css_unit_cq_basis;
+	uint32_t cq_hits = css_unit_cq_font_hits;
+
+	css_unit_cq_basis = (cq != NULL) ? cq->basis : 0;
 	css_select_results *r = nscss_get_style_inner(ctx, n, media,
 						      unit_len_ctx,
 						      inline_style);
+	css_unit_cq_basis = cq_saved;
+
+	if (r != NULL && css_unit_cq_font_hits != cq_hits) {
+		if (cq == NULL)
+			cq = nscss_cq_basis_create(n);
+		if (cq != NULL)
+			cq->depends = true;
+	} else if (r != NULL && cq != NULL) {
+		cq->depends = false;
+	}
 	nsk_alloc_since(NSK_PROF_SELECT, nsk_am);
 
 	/* TEMPORARY (airbnb re-select cost): the census says a hydration
@@ -925,7 +1041,6 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 			cb1 += nsk_selcb[i];
 
 		if (cb1 - nsk_cb0 >= 2000 && budget > 0) {
-			extern void nsk_log(const char *);
 			dom_string *nm = NULL;
 			dom_string *cls = NULL;
 			int depth = 0;
@@ -983,7 +1098,6 @@ static css_select_results *nscss_get_style_inner(nscss_select_ctx *ctx,
 
 		if (budget > 0 && nsk_hctrace_target(n)) {
 			nsk_hctrace_host(n);
-			extern void nsk_log(const char *);
 			uint32_t nsheets = 0;
 			char b[160];
 
@@ -1004,7 +1118,6 @@ static css_select_results *nscss_get_style_inner(nscss_select_ctx *ctx,
 			&selection_handler, ctx, &styles);
 
 	if (nsk_hctrace) {
-		extern void nsk_log(const char *);
 		char b[120];
 
 		nsk_hctrace = 0;
@@ -1412,7 +1525,6 @@ css_error named_parent_node(void *pw, void *node,
 	}
 
 	if (nsk_hctrace) {
-		extern void nsk_log(const char *);
 		char b[160];
 
 		snprintf(b, sizeof(b), "HCTRACE parent? of=%p want=%.40s "
@@ -1935,7 +2047,6 @@ css_error node_has_attribute_equal(void *pw, void *node,
 	*match = nscss_attr_value_isequal(qname, atr_val, value);
 
 	if (nsk_hctrace) {
-		extern void nsk_log(const char *);
 		char b[160];
 
 		snprintf(b, sizeof(b), "HCTRACE attr= of=%p [%.20s=%.30s] "
@@ -4490,7 +4601,6 @@ css_error node_is_state(void *pw, void *node, uint32_t state, bool *match)
 			dom_string_unref(nm);
 		}
 		if (nsk_hctrace) {
-			extern void nsk_log(const char *);
 			char b[96];
 
 			snprintf(b, sizeof(b), "HCTRACE defined? of=%p -> %d\n",

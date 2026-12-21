@@ -37,6 +37,8 @@
 #include "kolibrios/font.h"
 #include "kolibrios/kolibri_ctxmenu.h"
 #include "kolibrios/kolibri_debug.h"	/* nsk_log */
+#include "kolibrios/clipboard.h"
+#include "kolibrios/kolibri_nsfb.h"
 
 #include <nsutils/time.h>
 
@@ -44,14 +46,6 @@
  * time rather than accumulating files on the ram disk. */
 #define CTX_SOURCE_PATH "/tmp0/1/page.htm"
 #define CTX_EDITOR_PATH "/sys/develop/cedit"
-
-/* Implemented in gui.c: writes to the window's status bar. */
-extern void kolibri_download_status(struct gui_window *gw, const char *text);
-/* Implemented in clipboard.c. */
-extern void kolibri_clipboard_set_text(const char *buffer, size_t length);
-/* Implemented in libnsfb's ColibriOS surface: how long the last button
- * transition sat between being sampled and being delivered. */
-extern unsigned nsk_btn_lag_ms;
 
 #define CTX_ITEM_H	22	/* height of one item              */
 #define CTX_SEP_H	5	/* separator strip: 2px rule, padded */

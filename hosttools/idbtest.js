@@ -1,13 +1,10 @@
-/* Host harness for the IndexedDB polyfill: runs the block extracted from
- * polyfill.js against a localStorage stub, so the spec behaviour can be
- * checked without booting ColibriOS. */
+/* Host harness for the IndexedDB polyfill: runs polyfill/indexeddb.js
+ * against a localStorage stub, so the spec behaviour can be checked
+ * without booting ColibriOS. */
 const fs = require('fs');
+const vm = require('vm');
 
-const poly = fs.readFileSync(process.argv[2], 'utf8');
-const start = poly.indexOf('  /* ---- IndexedDB ---');
-const end = poly.indexOf('  /* IntersectionObserver reports every observed');
-if (start < 0 || end < 0) { throw new Error('IDB block not found'); }
-const src = poly.slice(start, end);
+const src = fs.readFileSync(process.argv[2], 'utf8');
 
 const store = new Map();
 const localStorage = {
@@ -48,8 +45,9 @@ function drain() {
   }
 }
 
-new Function('global', 'def', 'needsCtor', 'tick', 'nsSetTimeout', src)(
-  global_, def, needsCtor, tick, nsSetTimeout);
+/* The file is (function (global, nsk) {...}), as the browser runs it. */
+vm.runInThisContext(src, { filename: 'polyfill/indexeddb.js' })(
+  global_, { def, needsCtor, tick, nsSetTimeout });
 
 let fails = 0;
 function check(what, got, want) {

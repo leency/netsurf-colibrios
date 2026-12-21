@@ -7,7 +7,7 @@
 set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11/netsurf
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 
 # _KOLIBRIOS selects the same branch of utils/inet.h the device build takes,
 # so the host does not go looking for winsock2.h for a harness that does no

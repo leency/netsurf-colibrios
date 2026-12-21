@@ -7,7 +7,7 @@
 set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 COMMON='-DWITHOUT_ICONV_FILTER -DNDEBUG -DSTMTEXPR=1 -D_ALIGNED= -Ishimh'
 
 PU="-I$B/libparserutils/include -I$B/libparserutils/src"

@@ -26,6 +26,7 @@
 
 #include "kolibrios/schedule.h"
 #include "kolibrios/kolibri_time.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* content/fetchers/https_kolibri.h; declared here rather than included so
  * the frontend does not grow a dependency on the fetcher's include chain. */
@@ -85,10 +86,6 @@ static int nsk_stk_depth;
 static void nsk_stk_skew(const char *what, const void *fn,
 		unsigned int have, unsigned int want)
 {
-	extern void nsk_log(const char *);
-	extern void nsk_log_flush(void);
-	extern void nsk_log_stack(const char *, int);
-	extern void debug_board_force_str(const char *);
 	char b[120];
 
 	snprintf(b, sizeof(b),
@@ -273,7 +270,6 @@ static void nsk_sched_win_note(void (*fn)(void *), unsigned int ms)
  * start a new window. Symbolize fn= with tools/sym.py. */
 void nsk_sched_win_dump(int emit)
 {
-	extern void nsk_log(const char *);
 	char b[120];
 	int k, i;
 
@@ -309,7 +305,6 @@ void nsk_sched_win_dump(int emit)
  * WHAT is (or is not) in it. Symbolize fn= with tools/sym.py. */
 void nsk_sched_queue_dump(void)
 {
-	extern void nsk_log(const char *);
 	struct nscallback *cb;
 	struct timeval now;
 	char b[120];
@@ -331,7 +326,6 @@ void nsk_sched_queue_dump(void)
 
 void nsk_sched_top_dump(void)
 {
-	extern void nsk_log(const char *);
 	char b[120];
 	int i;
 
@@ -528,7 +522,6 @@ int schedule_run(void)
 			 * the worst overdue, which is how long the loop was
 			 * away and therefore how long the network waited. */
 			{
-				extern void nsk_log(const char *);
 				static int budget = 40;
 
 				if (budget > 0) {

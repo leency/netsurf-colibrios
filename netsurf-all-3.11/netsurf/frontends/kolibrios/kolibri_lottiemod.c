@@ -28,8 +28,7 @@
 #include "kolibrios/kolibri_lottiemod.h"
 #include "kolibrios/kolibri_ffmod.h"
 #include "kolibrios/kolibri_pedll.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 static const struct nskl_api *nskl;
 static bool nskl_tried;

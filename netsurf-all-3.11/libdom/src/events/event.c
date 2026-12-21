@@ -320,7 +320,9 @@ dom_exception _dom_event_init(dom_event *evt, dom_string *type,
 	evt->cancelable = cancelable;
 	evt->is_initialised = true;
 
-	evt->timestamp = time(NULL);
+	/* No clock read here: a page load creates ~100k mutation events and a
+	 * clock read costs ~9us under QEMU. Event.timeStamp fills it lazily. */
+	evt->timestamp = 0;
 
 	return DOM_NO_ERR;
 }

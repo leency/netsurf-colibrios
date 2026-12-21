@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 # Remove first: a swallowed build failure would otherwise leave a STALE
 # scopetest.exe running and reporting "ok".
 rm -f scopetest.exe

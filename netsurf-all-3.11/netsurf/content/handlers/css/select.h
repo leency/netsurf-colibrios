@@ -107,6 +107,26 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 void nscss_node_data_drop(dom_node *n);
 
 /**
+ * Query container width for an element whose font-size is in cqw/cqi.
+ *
+ * Selection runs before layout, so the first pass resolves such a font
+ * against the viewport. After layout the container's width is stored on the
+ * element here, and the next selection of that element uses it.
+ */
+struct nscss_cq_basis {
+	css_fixed basis;	/**< container width in CSS px; 0 = none yet */
+	css_fixed viewport;	/**< viewport width the basis was taken at */
+	unsigned int rebases;	/**< re-bases at that viewport width */
+	bool depends;		/**< last selection's font-size used cqw */
+};
+
+/** Live records; 0 lets a page without cqw fonts skip every lookup. */
+extern unsigned int nscss_cq_records;
+
+/** The element's record, or NULL. */
+struct nscss_cq_basis *nscss_cq_basis_get(dom_node *n);
+
+/**
  * What this node's last selection depended on (see libcss
  * css_libcss_node_data_get_taints; structure is CSS_STRUCTURE_DEP_* bits).
  * A node that was never selected, or whose data cannot be read, reports
@@ -139,5 +159,12 @@ css_error node_is_visited(void *pw, void *node, bool *match);
  * \return the state bits; equal values mean nothing selectable changed
  */
 unsigned int nscss_value_state_signature(dom_node *n);
+
+void nsk_selcb_dump(void);
+void nsk_selcb_reset(void);
+void nsk_selcb_since(char *buf, size_t len);
+void nsk_selcb_mark(void);
+extern unsigned int nsk_select_calls;
+extern unsigned int nsk_selsrc[5];
 
 #endif

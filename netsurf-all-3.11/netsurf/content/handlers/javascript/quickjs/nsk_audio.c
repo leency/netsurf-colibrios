@@ -24,8 +24,7 @@
 
 #include "javascript/quickjs/qjs.h"
 #include "javascript/quickjs/nsk_audio.h"
-
-extern void nsk_log(const char *);
+#include "kolibrios/kolibri_debug.h"
 
 /* The one format the stream is created with: 48 kHz, stereo, s16. The
  * polyfill's AudioContext reports sampleRate 48000, so the page (SDL, a

@@ -424,4 +424,11 @@ bool fetch_poll_active(void);
 bool nsk_fetch_host_multiplexes(const char *host, size_t hostlen);
 #endif
 
+extern unsigned int nsk_fetch_arm_calls;
+extern unsigned int nsk_fetch_arm_skips;
+extern unsigned long long nsk_fetch_hop_ms;
+extern unsigned int nsk_fetch_hop_n;
+extern unsigned int nsk_fetch_poll_calls;
+extern unsigned int nsk_fetch_poll_fires;
+
 #endif

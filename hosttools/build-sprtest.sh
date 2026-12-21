@@ -4,6 +4,6 @@
 set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
-./tcc/tcc.exe -o sprtest.exe -I"$B/netsurf/content/handlers" -Ishimh \
+${TCC:-./tcc/tcc.exe} -o sprtest.exe -I"$B/netsurf/content/handlers" -Ishimh \
 	sprtest.c "$B/netsurf/content/handlers/image/svg_sprite.c"
 echo "built sprtest.exe"

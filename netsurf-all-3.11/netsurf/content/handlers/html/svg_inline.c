@@ -34,6 +34,7 @@
 #include "html/interaction.h"
 #include "html/dom_event.h"
 #include "html/css.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* Don't attempt to serialise absurdly large inline SVGs.
  *
@@ -464,6 +465,76 @@ static void svg_mark_declared_dims(struct box *box)
 	}
 }
 
+/* Is \a n an out-of-flow or zero-size <svg> whose element children are all
+ * never rendered (a sprite)? samsung.com's 1776-node symbol sprite
+ * (position:absolute, 0x0) was serialised on every <BODY> re-box: an
+ * 838 KB data: URL and a style selection per node, doubling the
+ * selections of each rebuild -- for a picture with nothing in it. */
+static bool svg_is_invisible_sprite(dom_node *n, const struct box *box)
+{
+	static const char *const quiet[] = {
+		"defs", "symbol", "title", "desc", "metadata", "style",
+		"script", "linearGradient", "radialGradient", "pattern",
+		"clipPath", "mask", "filter", "marker"
+	};
+	dom_node *child = NULL;
+	bool any = false;
+
+	if (box->style == NULL)
+		return false;
+	{
+		css_fixed w = 0, h = 0;
+		css_unit wu = CSS_UNIT_PX, hu = CSS_UNIT_PX;
+		uint8_t pos = css_computed_position(box->style);
+		bool zero =
+			css_computed_width(box->style, &w, &wu) ==
+				CSS_WIDTH_SET && w == 0 &&
+			css_computed_height(box->style, &h, &hu) ==
+				CSS_HEIGHT_SET && h == 0;
+
+		if (zero == false && pos != CSS_POSITION_ABSOLUTE &&
+		    pos != CSS_POSITION_FIXED)
+			return false;
+	}
+
+	if (dom_node_get_first_child(n, &child) != DOM_NO_ERR)
+		return false;
+	while (child != NULL) {
+		dom_node *next = NULL;
+		dom_node_type t;
+
+		if (dom_node_get_node_type(child, &t) == DOM_NO_ERR &&
+		    t == DOM_ELEMENT_NODE) {
+			dom_string *nm = NULL;
+			bool ok = false;
+			size_t i;
+
+			if (dom_node_get_node_name(child, &nm) == DOM_NO_ERR &&
+			    nm != NULL) {
+				for (i = 0; i < sizeof(quiet) / sizeof(*quiet);
+						i++) {
+					if (strcasecmp(dom_string_data(nm),
+						       quiet[i]) == 0) {
+						ok = true;
+						break;
+					}
+				}
+				dom_string_unref(nm);
+			}
+			if (ok == false) {
+				dom_node_unref(child);
+				return false;
+			}
+			any = true;
+		}
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(child);
+		child = next;
+	}
+	return any;
+}
+
 static bool svg_fetch_sprite(html_content *content, struct box *box,
 		dom_string *href, const char *fgcolor, dom_string *viewbox,
 		dom_string *rootfill)
@@ -529,7 +600,7 @@ static bool svg_fetch_sprite(html_content *content, struct box *box,
 	}
 	free(rel);
 
-	{ extern void nsk_log(const char *); char b[160];
+	{ char b[160];
 	  snprintf(b, sizeof(b), "SPRITE %.140s\n", nsurl_access(url));
 	  nsk_log(b); }
 
@@ -1513,7 +1584,7 @@ void nsk_svg_use_pending(html_content *c, dom_node *svg)
 		 * come back on the retry and the rest never do -- is
 		 * otherwise indistinguishable from a sprite that never
 		 * arrived. */
-		{ extern void nsk_log(const char *);
+		{
 		  static int said = 0;
 		  if (said == 0) { said = 1;
 			nsk_log("SVGUSE cap reached, further icons dropped\n");
@@ -1523,7 +1594,7 @@ void nsk_svg_use_pending(html_content *c, dom_node *svg)
 
 	c->kos_svg_use[c->kos_svg_use_n++] = dom_node_ref(svg);
 
-	{ extern void nsk_log(const char *);
+	{
 	  static int budget = 40;
 	  if (budget > 0) { budget--; char b[80];
 		snprintf(b, sizeof(b), "SVGUSE pending n=%d\n",
@@ -1616,7 +1687,7 @@ void nsk_svg_use_symbols_arrived(html_content *c, dom_node *inserted)
 		c->kos_svg_use[i] = NULL;
 	}
 
-	{ extern void nsk_log(const char *);
+	{
 	  static int say = 20;
 	  if (say > 0) { say--; char b[80];
 		snprintf(b, sizeof(b), "SVGUSE retry n=%d %s\n", n,
@@ -1641,6 +1712,11 @@ bool nsk_box_svg(dom_node *n, html_content *content, struct box *box,
 
 	if (box->style != NULL &&
 	    ns_computed_display(box->style, false) == CSS_DISPLAY_NONE)
+		return true;
+
+	/* Nothing to draw: leave a bare box, as the empty case below does.
+	 * <use> elsewhere reads the symbols from the DOM, not from this. */
+	if (svg_is_invisible_sprite(n, box))
 		return true;
 
 	/* Resolve currentColor to the box's CSS colour (libcss 0x00RRGGBB). */
@@ -1705,7 +1781,7 @@ bool nsk_box_svg(dom_node *n, html_content *content, struct box *box,
 		 * lottie player appends its <svg> to the page empty and then
 		 * builds the drawing inside it, and the box that came out was
 		 * `<svg> INLINE` with no object at all. */
-		{ extern void nsk_log(const char *); static int budget = 200;
+		{ static int budget = 200;
 		  if (budget > 0) { budget--;
 			char blog[160];
 			dom_string *cls = svg_get_attr(n, "class");
@@ -1773,7 +1849,7 @@ bool nsk_box_svg(dom_node *n, html_content *content, struct box *box,
 	 * <svg> can be seen happening (or not happening) at all. Only the big
 	 * ones -- every icon on every page would drown the log, and the
 	 * question is always about the ones near the cap. */
-	{ extern void nsk_log(const char *); static int budget = 60;
+	{ static int budget = 60;
 	  if (budget > 0 && b.len > 64u * 1024u) { budget--;
 		char blog[160];
 		dom_string *cls = svg_get_attr(n, "class");

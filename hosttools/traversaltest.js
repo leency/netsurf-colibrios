@@ -9,6 +9,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 /* ---------------- mini-DOM ---------------- */
 let docCounter = 0;
@@ -136,36 +137,28 @@ function newTestDocument() {
 /* clones for chardata in the polyfill use cloneNode(false) then .data=... */
 
 /* ---------------- load the polyfill section ---------------- */
-const polyfill = fs.readFileSync(path.join(__dirname,
-  '../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill.js'),
-  'utf8');
-const startMark = '/* ---- DOM Traversal and DOM Range';
-/* Cut at the NEXT section banner, not at the end of the file. The
- * old end mark was the file's closing `}(this));`, so every section
- * added after this one came along for the ride and the harness died
- * in whichever of them referenced a helper defined elsewhere
- * (`needsCtor is not defined`, from the DOMMatrix section). */
-const start = polyfill.indexOf(startMark);
-let end = polyfill.indexOf('\n  /* ---- ', start + 10);
-if (end < 0) end = polyfill.indexOf('\n}(this));', start);
-if (start < 0 || end < 0) throw new Error('section markers not found');
-const sectionSrc = polyfill.slice(start, end);
+/* polyfill/traversal-range.js is (function (global, nsk) {...}); the
+ * helpers it takes from polyfill.js come in on nsk. */
+const SECTION = path.join(__dirname,
+  '../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill/traversal-range.js');
+const sectionSrc = fs.readFileSync(SECTION, 'utf8');
 
 const globalObj = { document: newTestDocument() };
 globalObj.Document = Document;
 const defs = {};
 function runSection() {
-  const fn = new Function('section', 'defOn', 'def', 'warn', 'describe',
-                          'global', 'Document', sectionSrc);
-  fn(function section(f) { f(); },
-     function defOn(obj, name, value) {
-       Object.defineProperty(obj, name, { value, writable: true, configurable: true });
-       return true;
-     },
-     function def(name, value) { defs[name] = value; globalObj[name] = value; },
-     function warn(m) { console.log('WARN:', m); },
-     function describe(e) { return String(e); },
-     globalObj, Document);
+  /* The file reads Document as a global, as it does in the browser. */
+  globalThis.Document = Document;
+  vm.runInThisContext(sectionSrc, { filename: 'polyfill/traversal-range.js' })(
+    globalObj, {
+      defOn(obj, name, value) {
+        Object.defineProperty(obj, name, { value, writable: true, configurable: true });
+        return true;
+      },
+      def(name, value) { defs[name] = value; globalObj[name] = value; },
+      warn(m) { console.log('WARN:', m); },
+      describe(e) { return String(e); }
+    });
 }
 runSection();
 

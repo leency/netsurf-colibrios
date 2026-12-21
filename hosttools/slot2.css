@@ -1,4 +1,0 @@
-.wrap ::slotted(a){color:red}
-.wrap > ::slotted(a){color:red}
-::slotted(*)::after{content:"x"}
-slot::slotted(p){color:red}

@@ -126,4 +126,6 @@ struct gui_llcache_table {
 extern struct gui_llcache_table* null_llcache_table;
 extern struct gui_llcache_table* filesystem_llcache_table;
 
+extern size_t nsk_bs_pending_bytes;
+
 #endif

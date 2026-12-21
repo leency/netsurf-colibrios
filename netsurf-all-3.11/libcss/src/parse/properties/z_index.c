@@ -209,3 +209,34 @@ css_error css__parse_z_index(css_language *c,
 
 	return error;
 }
+
+/**
+ * Parse order, with calc().
+ *
+ * The generated css__parse_order() takes IDENT | NUMBER only. rozetka.com.ua
+ * places its listing banners with `order: var(--order)`, where --order is a
+ * calc() -- dropped, the banners kept order 0 and jumped to the first row.
+ */
+css_error css__parse_order_calc(css_language *c,
+		const parserutils_vector *vector, int32_t *ctx,
+		css_style *result)
+{
+	int32_t orig_ctx = *ctx;
+	css_error error;
+	css_fixed num = 0;
+
+	if (css__parse_calc_number(c, vector, ctx, &num) != CSS_OK)
+		return css__parse_order(c, vector, ctx, result);
+
+	/* stored as a css_fixed integer, like the generated parser */
+	num = INTTOFIX(FIXTOINT(num + (num < 0 ? -F_0_5 : F_0_5)));
+
+	error = css__stylesheet_style_appendOPV(result, CSS_PROP_ORDER, 0,
+			ORDER_SET);
+	if (error == CSS_OK)
+		error = css__stylesheet_style_append(result, num);
+	if (error != CSS_OK)
+		*ctx = orig_ctx;
+
+	return error;
+}

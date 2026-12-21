@@ -77,6 +77,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "kolibrios/kolibri_debug.h"
 
 /**
  * Is this a character that can appear inside a JS identifier?
@@ -639,7 +640,7 @@ static nserror module_fetch(html_content *c, nsurl *url)
 		entry->scanned = true;
 		NSLOG(netsurf, INFO, "module fetch failed with error %d",
 		      error);
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { char b[200]; budget--;
 			snprintf(b, sizeof(b), "MODFETCH err=%d %.140s\n",
 				 (int) error, nsurl_access(url));
@@ -893,7 +894,6 @@ nserror html_import_map_take(html_content *c, const char *json, size_t len)
 	}
 
 	{
-		extern void nsk_log(const char *);
 		char b[96];
 
 		snprintf(b, sizeof(b), "IMPORTMAP entries=%u\n",

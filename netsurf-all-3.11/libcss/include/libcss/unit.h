@@ -184,6 +184,18 @@ css_error css_unit_calc_parts(css_fixed value, css_fixed *px, css_fixed *pct);
 css_error css_unit_calc_resolve(css_fixed value, css_fixed basis,
 		css_fixed *result);
 
+/**
+ * Query container inline size, in CSS px, for the element being composed.
+ *
+ * A font-size in cqw/cqi resolves against it. 0 means unknown: a plain
+ * `Ncqw` then stays in the style and reads as vw, a calc() uses the viewport.
+ * The client sets it around one element's selection and restores it after.
+ */
+extern css_fixed css_unit_cq_basis;
+
+/** Bumped each time a computed font-size depended on cqw/cqi. */
+extern uint32_t css_unit_cq_font_hits;
+
 #ifdef __cplusplus
 }
 #endif

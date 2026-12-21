@@ -23,6 +23,7 @@
 #include "utils/nsurl.h"
 
 #include "css/internal.h"
+#include "kolibrios/kolibri_debug.h"
 
 /* exported interface documented in content/handlers/css/internal.h */
 css_error nscss_resolve_url(void *pw, const char *base,
@@ -43,7 +44,7 @@ css_error nscss_resolve_url(void *pw, const char *base,
 	/* Resolve URI */
 	error = nsurl_join(nsbase, lwc_string_data(rel), &nsabs);
 	if (error != NSERROR_OK) {
-		{ extern void nsk_log(const char *); const char *rd =
+		{ const char *rd =
 		    lwc_string_data(rel); if (rd && rd[0]=='x' && rd[1]=='-'
 		    && rd[2]=='g') { char b[160]; sprintf(b,
 		    "GRESOLVE-FAIL base=%.50s rel=%.40s\n", base, rd);
@@ -52,7 +53,7 @@ css_error nscss_resolve_url(void *pw, const char *base,
 		return error == NSERROR_NOMEM ? CSS_NOMEM : CSS_INVALID;
 	}
 
-	{ extern void nsk_log(const char *); const char *rd =
+	{ const char *rd =
 	    lwc_string_data(rel); if (rd && rd[0]=='x' && rd[1]=='-'
 	    && rd[2]=='g') { char b[200]; sprintf(b,
 	    "GRESOLVE base=%.50s rel=%.30s -> %.70s\n", base, rd,

@@ -34,7 +34,7 @@ static char *readall(const char *path, size_t *n)
 	return b;
 }
 
-#define NS_CSS_VAR_ADDS (NSCSS_SCAN_INVERT | NSCSS_SCAN_TRANSLATE |	\
+#define NS_CSS_VAR_ADDS (NSCSS_SCAN_INVERT |				\
 		NSCSS_SCAN_GRADIENT | NSCSS_SCAN_LOGICAL |		\
 		NSCSS_SCAN_INSET | NSCSS_SCAN_INTRINSIC |		\
 		NSCSS_SCAN_HIDDEN)
@@ -113,7 +113,7 @@ static char *pipeline(const char *src, size_t srclen, size_t *out_len)
 			NSCSS_SCAN_ASPECT | NSCSS_SCAN_TEXTFILL |
 			NSCSS_SCAN_ATPROPERTY | NSCSS_SCAN_VAR, 0,
 		nscss_rewrite_prevar(base, blen, scan, &nlen));
-	STEP(NSCSS_SCAN_INVERT | NSCSS_SCAN_TRANSLATE |
+	STEP(NSCSS_SCAN_INVERT |
 			NSCSS_SCAN_GRADIENT | NSCSS_SCAN_LOGICAL |
 			NSCSS_SCAN_INSET | NSCSS_SCAN_INTRINSIC |
 			NSCSS_SCAN_HIDDEN, 0,

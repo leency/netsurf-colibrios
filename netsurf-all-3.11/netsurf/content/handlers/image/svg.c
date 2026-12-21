@@ -46,6 +46,7 @@
 #include "desktop/gui_internal.h"
 #include "netsurf/bitmap.h"
 #include "kolibrios/offscreen.h"
+#include "kolibrios/kolibri_debug.h"
 
 typedef struct svg_content {
 	struct content base;
@@ -501,7 +502,7 @@ static bool svg_convert(struct content *c)
 		/* TEMPORARY: what svgtiny made of this file. A parse that fails
 		 * leaves width/height at 0, which silently turns into "nothing
 		 * drawn" at every use site, with no other trace. */
-		{ extern void nsk_log(const char *);
+		{
 		  char b[300];
 		  char fills[80];
 		  unsigned i, n = svg->diagram->shape_count;
@@ -1101,7 +1102,6 @@ svg_redraw_internal(struct content *c,
 				 * memory, or nsk_offscreen_raster_ss() found it
 				 * a solid block. Say what the diagram looked
 				 * like at that moment. */
-				extern void nsk_log(const char *);
 				static int budget = 30;
 
 				if (budget > 0) {

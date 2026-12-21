@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 # gradient.c includes "html/gradient.h" and pulls in talloc: without the
 # handlers dir on the include path the build failed, and because the failure
 # was swallowed the harness silently kept running a STALE tfctest.exe.

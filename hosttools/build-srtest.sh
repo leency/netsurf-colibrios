@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")"
 B=../netsurf-all-3.11
 rm -f srtest.exe
-./tcc/tcc.exe -DNDEBUG -D_ALIGNED= -Ishimh \
+${TCC:-./tcc/tcc.exe} -DNDEBUG -D_ALIGNED= -Ishimh \
 	-I"$B/netsurf" -I"$B/netsurf/include" -I"$B/netsurf/content/handlers" \
 	-I"$B/libcss/include" -I"$B/libwapcaplet/include" \
 	-o srtest.exe srtest.c \

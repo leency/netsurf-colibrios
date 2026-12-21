@@ -40,6 +40,7 @@
 #include "kolibrios/fbtk.h"
 #include "kolibrios/framebuffer.h"
 #include "kolibrios/bitmap.h"
+#include "kolibrios/kolibri_debug.h"
 
 
 /**
@@ -50,7 +51,6 @@
  * \param  state   a flag word indicating the initial state
  * \return an opaque struct bitmap, or NULL on memory exhaustion
  */
-extern void nsk_log(const char *);
 
 /* Bitmap creation is not a rare event: a page is hundreds of images, an
  * animated GIF is one per frame, and every one used to cost two nsk_log()
@@ -233,8 +233,6 @@ static int bitmap_get_height(void *bitmap)
  * \param content content structure to render
  * \return true on success and bitmap updated else false
  */
-/* Set for the duration of a page paint; see fb_redraw() in gui.c. */
-extern int nsk_in_paint;
 
 static nserror
 bitmap_render(struct bitmap *bitmap,
@@ -267,7 +265,7 @@ bitmap_render(struct bitmap *bitmap,
 	if (nsk_in_paint) {
 		unsigned char *buf = NULL;
 		int stride = 0;
-		{ extern void nsk_log(const char *);
+		{
 		  nsk_log("THUMB skip (re-entrant paint)\n"); }
 		nsfb_get_buffer(tbm, &buf, &stride);
 		if (buf != NULL) {

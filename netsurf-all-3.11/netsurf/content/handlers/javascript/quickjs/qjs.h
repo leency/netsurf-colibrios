@@ -28,6 +28,7 @@
 #include <libwapcaplet/libwapcaplet.h>
 
 #include "javascript/js.h"
+#include "kolibrios/kolibri_debug.h"
 
 struct browser_window;
 struct html_content;
@@ -98,9 +99,6 @@ JSValue nsq_dataset(JSContext *ctx, JSValue *slot, struct dom_node *node);
 JSValue nsq_promise_resolved(JSContext *ctx, JSValue v);
 JSValue nsq_promise_rejected_dom(JSContext *ctx, const char *name,
 				 const char *msg);
-
-/** One line into the port's log (NSDBG.TXT). */
-void nsk_log(const char *msg);
 
 /* ---- realm and heap ---- */
 
@@ -327,5 +325,20 @@ void nsq_register_event_listener_for(JSContext *ctx, struct dom_element *ele,
 uint64_t nsq_all_longtask_ms(void);
 /** ms of other documents' long tasks, as ctx's document sees them */
 uint64_t nsq_foreign_longtask_ms(JSContext *ctx);
+
+void js_window_forget_bw(struct browser_window *);
+void nsk_image_src_attr_changed(dom_node *node);
+extern char nsk_inline_doc_url[400];
+extern int nsk_inline_line;
+extern char nsk_jsbc_inline_origin[300];
+void nsk_jsevent_dump(void);
+void nsk_jsevent_reset(void);
+void nsk_jsprof_dump(void);
+void nsk_jsprof_reset(void);
+void nsk_jstimer_dump(void);
+void nsk_jstimer_reset(void);
+void nsk_qsa_census(const char *sel, size_t sel_len, int first_only,
+	unsigned int hits);
+void nsk_qsa_census_dump(void (*emit)(const char *));
 
 #endif

@@ -38,6 +38,7 @@
 #include "utils/log.h"
 #include "utils/utils.h"
 #include "utils/corestrings.h"
+#include "netsurf/content.h"
 
 #include "html/box.h"
 #include "html/html.h"

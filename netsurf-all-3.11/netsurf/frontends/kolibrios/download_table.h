@@ -23,10 +23,6 @@
    the size instead of running the whole sentence off the notification. */
 #define KOLIBRI_DL_NAME_WRAP 35
 
-/* Implemented in kolibrios/fb/gui.c (has access to the window's status bar). */
-extern void kolibri_download_status(struct gui_window *gw, const char *text);
-extern void kolibri_download_status_end(struct gui_window *gw);
-
 struct gui_download_window {
 	FILE *fp;
 	struct gui_window *parent;

@@ -39,6 +39,7 @@
 
 #include "desktop/browser_private.h"
 #include "desktop/post_message.h"
+#include "kolibrios/kolibri_debug.h"
 
 /** One queued message. */
 struct post_message {
@@ -340,7 +341,6 @@ static void
 post_message_trace(const char *what, struct post_message *msg,
 		   const char *why)
 {
-	extern void nsk_log(const char *);
 	static int budget = 60;
 	char b[460];
 	char ports[80];
@@ -386,7 +386,6 @@ post_message_trace(const char *what, struct post_message *msg,
 static void post_message_port_trace(const char *what, uint32_t link,
 				    uint32_t home, uint32_t away)
 {
-	extern void nsk_log(const char *);
 	static int budget = 40;
 	char b[120];
 

@@ -126,7 +126,6 @@ static inline size_t nsk_chunk_usable(const void *mem)
 
 /* The live total is the allocator's own (kolibri_dlmalloc.c, NSK-LIVE): it
  * sees every block, newlib's included, in both builds. */
-extern size_t nsk_dl_inuse;
 
 unsigned int nsk_live_kb(void)
 {
@@ -1040,8 +1039,6 @@ unsigned int nsk_heap_guard_check_all(const char *where)
 #define NSK_TOP_SLOTS 512u
 #define NSK_TOP_SHOW  8u
 
-void nsk_heap_top_sites(const char *where);
-
 void nsk_heap_top_sites(const char *where)
 {
 	static struct nsk_top_ent {
@@ -1518,8 +1515,6 @@ unsigned int nsk_heap_guard_check_all(const char *where)
 	(void) where;
 	return 0;
 }
-
-void nsk_heap_top_sites(const char *where);
 
 void nsk_heap_top_sites(const char *where)
 {

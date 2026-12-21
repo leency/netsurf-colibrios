@@ -38,8 +38,7 @@
 
 #include "javascript/quickjs/qjs.h"
 #include "javascript/quickjs/qjs_internal.h"
-
-extern unsigned int nsk_dom_mut_seq;	/* html/dom_event.c */
+#include "html/dom_event.h"
 
 #define NSQ_NAMED_MISS_MAX 4096
 

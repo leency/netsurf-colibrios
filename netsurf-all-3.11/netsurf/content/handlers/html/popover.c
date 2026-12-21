@@ -33,9 +33,8 @@
 #include "html/private.h"
 #include "html/dom_event.h"
 #include "html/popover.h"
+#include "kolibrios/kolibri_debug.h"
 
-/* The session log (LOGS/NSDBG.TXT). NSLOG at INFO never reaches it. */
-extern void nsk_log(const char *);
 
 /** Marker stored as user data: the address is the value, nothing is read
  * through it, and it is never freed. */

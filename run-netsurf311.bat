@@ -16,8 +16,8 @@ REM                             guest instructions are ~10x cheaper than TCG.
 REM                             If ColibriOS does not boot under it, drop the arg.
 
 set QEMU=C:\Program Files\qemu\qemu-system-i386w.exe
-set IMG=C:\Users\Leency\Desktop\kolibri.img
-set ISO=C:\Users\Leency\Desktop\kolibri.iso
+set IMG=C:\Users\Leency\Desktop\colibri.img
+set ISO=C:\Users\Leency\Desktop\colibri.iso
 set DATA=C:\ports\leency\netsurf-3.11X\netsurf311.img
 
 REM Timing. DEFAULT IS REAL TIME -- "Done 18.4s" then means 18.4 seconds by

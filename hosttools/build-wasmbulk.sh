@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")"
 
-TCC=./tcc/tcc.exe
+TCC=${TCC:-./tcc/tcc.exe}
 W=../wasm3/source
 WORK=obj-wasmbulk
 

@@ -26,10 +26,6 @@
 #include "css/customprops.h"
 #include "html/gradient.h"
 
-/* Pre-blend a translucent NetSurf colour over an opaque one (defined in
- * redraw.c). NetSurf colours are 0xAABBGGRR with an *inverse* alpha byte. */
-extern colour nsk_blend_bg(colour fg, colour bg);
-
 #define NSK_GRAD_MAX_STOPS 8
 
 enum nsk_grad_dir {

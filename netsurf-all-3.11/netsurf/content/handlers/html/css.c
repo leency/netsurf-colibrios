@@ -58,14 +58,13 @@
 #include "html/css.h"
 #include "html/dom_event.h"
 
-/* The debug log's master switch (frontends/kolibrios/kolibri_debug.c).
+/* nsk_log_enabled, the debug log's master switch (kolibri_debug.h).
  *
  * nsk_log() checks it itself, but every call site here formats its line into
  * a local buffer FIRST, so the sprintf ran whether or not anything would
  * read it -- once per sheet per document on the SHEETOWN/SHEETKEY paths, and
  * ibm.com reaches 78 live sheets. The blocks below test it before they
  * format. */
-extern int nsk_log_enabled;
 
 /* box_construct.h needs types this file has no other business with; the one
  * thing the late-sheet delta wants from it is the entry drop. */
@@ -76,6 +75,8 @@ static bool html_css_node_in_document(dom_node *node);
 #include "html/gradient.h"
 #include "html/style_features.h"
 #include "html/webfont.h"
+#include "content/fetchers/https_kolibri.h"
+#include "kolibrios/kolibri_debug.h"
 
 /** Hard ceiling on stylesheets attached to one document. */
 /* 4096, not 1024: a Lit page with no adoptedStyleSheets (this port) puts one
@@ -530,7 +531,7 @@ static void html_css_fire_load(struct html_stylesheet *s, bool ok)
 	 * the CSSERR/CSSHTTPERR paths had fired -- so either the load event
 	 * did not reach the <link>, or it did and the page rejected what it
 	 * found. One line per slot, once, says which. */
-	if (nsk_log_enabled) { extern void nsk_log(const char *); char b[64];
+	if (nsk_log_enabled) { char b[64];
 	  snprintf(b, sizeof b, "LINKEV ok=%d node=%d fired=%d\n",
 		   (int) ok, s->node != NULL, (int) s->load_event_fired);
 	  nsk_log(b); }
@@ -664,7 +665,7 @@ static bool html_css_late_drop_scoped(html_content *c)
 	 * already been accounted for. */
 	c->style_cache_attr_token = NULL;
 
-	if (nsk_log_enabled) { extern void nsk_log(const char *); char b[80];
+	if (nsk_log_enabled) { char b[80];
 	  snprintf(b, sizeof(b),
 		   "CSSLATE scoped-drop slots=%u hosts=%u\n",
 		   c->kos_changed_slot_n, hosts);
@@ -684,7 +685,6 @@ static void html_css_late_trace_sheet_scopes(html_content *c)
 	 * names the sheet against the RESSHEET/SHEETAPPEND lines just
 	 * above it in the log. */
 	if (c->kos_changed_all_scoped == false) {
-		extern void nsk_log(const char *);
 		static int budget = 20;
 
 		if (budget > 0) {
@@ -725,7 +725,7 @@ static void html_css_late_trace_sheet_scopes(html_content *c)
 		hosts++;
 	}
 
-	if (nsk_log_enabled) { extern void nsk_log(const char *); char b[80];
+	if (nsk_log_enabled) { char b[80];
 	  snprintf(b, sizeof(b),
 		   "CSSLATE scoped-hosts changed=%u hosts=%u (trace only)\n",
 		   c->kos_changed_slot_n, hosts);
@@ -830,7 +830,7 @@ static void html_css_late_sheet_cb(void *pw)
 				nsk_sheet_delta_clear(delta);
 			if (added != NULL)
 				nsk_sheet_delta_clear(added);
-			{ extern void nsk_log(const char *);
+			{
 			  nsk_log("CSSLATE append-safe delta wide -> flush\n"); }
 			html_kos_schedule_style_reconvert(c);
 			return;
@@ -839,7 +839,7 @@ static void html_css_late_sheet_cb(void *pw)
 			dropped = nsk_sheet_delta_drop(c, added, true);
 		}
 
-		{ extern void nsk_log(const char *); char b[96];
+		{ char b[96];
 		  snprintf(b, sizeof(b),
 			   "CSSLATE rebuilt (append-safe) added=%u dropped=%u\n",
 			   added_n, dropped);
@@ -863,7 +863,7 @@ static void html_css_late_sheet_cb(void *pw)
 		unsigned int dropped = (delta->n > 0) ?
 				nsk_sheet_delta_drop(c, delta, false) : 0;
 
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+		if (nsk_log_enabled) { char b[96];
 		  snprintf(b, sizeof(b),
 			   "CSSLATE scoped keys=%u dropped=%u\n",
 			   delta->n, dropped);
@@ -924,7 +924,7 @@ static void html_css_late_sheet_cb(void *pw)
 				html_css_late_drop_scoped(c) == false)
 			html_style_cache_flush(c);
 
-		if (nsk_log_enabled) { extern void nsk_log(const char *);
+		if (nsk_log_enabled) {
 		  nsk_log("CSSLATE selection context rebuilt\n"); }
 		c->kos_prov_sheet_gen = c->kos_sheet_generation;
 		if (delta != NULL)
@@ -981,7 +981,7 @@ html_convert_css_callback(hlcache_handle *css,
 		      nsurl_access(hlcache_handle_get_url(css)));
 		parent->base.active--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[64];
+		if (nsk_log_enabled) { char b[64];
 		  sprintf(b, "CSSDONE slot=%u active=%d\n", i,
 		    parent->base.active); nsk_log(b); }
 
@@ -995,7 +995,7 @@ html_convert_css_callback(hlcache_handle *css,
 			 * Drop it the way an errored sheet is dropped; no
 			 * retry, the status is deterministic. Same rule as
 			 * html_object_callback() uses for images. */
-			{ extern void nsk_log(const char *); char b[240];
+			{ char b[240];
 			  snprintf(b, sizeof b,
 			    "CSSHTTPERR slot=%u code=%ld url=%.180s\n", i,
 			    content_get_http_code(css),
@@ -1052,7 +1052,7 @@ html_convert_css_callback(hlcache_handle *css,
 					&child, CONTENT_CSS, &again);
 			nsurl_unref(url);
 
-			if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+			if (nsk_log_enabled) { char b[96];
 			  sprintf(b, "CSSRETRY slot=%u err=%d\n", i,
 			    (int) err); nsk_log(b); }
 
@@ -1077,7 +1077,7 @@ html_convert_css_callback(hlcache_handle *css,
 
 		parent->base.active--;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+		if (nsk_log_enabled) { char b[96];
 		  sprintf(b, "CSSERR slot=%u active=%d msg=%.32s\n", i,
 		    parent->base.active, event->data.errordata.errormsg
 		      ? event->data.errordata.errormsg : "?"); nsk_log(b); }
@@ -1095,7 +1095,7 @@ html_convert_css_callback(hlcache_handle *css,
 		 * Nothing about the FETCH changed -- base.active is not
 		 * touched, and no load event is due; the sheet fired its one
 		 * when it completed. */
-		if (nsk_log_enabled) { extern void nsk_log(const char *);
+		if (nsk_log_enabled) {
 		  char b[64];
 		  sprintf(b, "CSSIMPORT slot=%u\n", i); nsk_log(b); }
 
@@ -1120,7 +1120,7 @@ html_convert_css_callback(hlcache_handle *css,
 		 * below can append further <link>s and reallocate the slot
 		 * array. */
 		if (html_css_new_sheet_append_safe(s)) {
-			if (nsk_log_enabled) { extern void nsk_log(const char *);
+			if (nsk_log_enabled) {
 			  nsk_log("CSSDONE append-safe\n"); }
 			html_css_note_sheets_appended(parent);
 		} else {
@@ -1590,7 +1590,6 @@ html_stylesheet_from_domnode(html_content *c,
 			 * <style> that is in a shadow tree by the flat-tree
 			 * walk but got no scope here is a sheet whose rules
 			 * will never reach its tree. Name it. */
-			extern void nsk_log(const char *);
 			static int budget = 40;
 
 			if (budget > 0 && html_shadow_connected(node) &&
@@ -1636,7 +1635,7 @@ html_stylesheet_from_domnode(html_content *c,
 
 	error = nsurl_create(urlbuf, &url);
 	if (error != NSERROR_OK) {
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+		if (nsk_log_enabled) { char b[96];
 		  sprintf(b, "CSSURL err=%d buf=%.40s\n", (int)error, urlbuf);
 		  nsk_log(b); }
 		return error;
@@ -1647,7 +1646,7 @@ html_stylesheet_from_domnode(html_content *c,
 			html_convert_css_callback, c, &child, CONTENT_CSS,
 			sheet);
 	if (error != NSERROR_OK) {
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+		if (nsk_log_enabled) { char b[96];
 		  sprintf(b, "CSSRETR err=%d buf=%.40s\n", (int)error, urlbuf);
 		  nsk_log(b); }
 		nsurl_unref(url);
@@ -1717,7 +1716,6 @@ html_create_style_element(html_content *c, dom_node *style)
 			 * 2026-09-04 sweep, 295 from microsoft.com alone, all
 			 * saying the same thing. A few plus a running count
 			 * carries the same information. */
-			extern void nsk_log(const char *);
 			static unsigned int detached;
 			char b[64];
 
@@ -1764,7 +1762,7 @@ html_create_style_element(html_content *c, dom_node *style)
 	if (c->stylesheet_count >= HTML_MAX_STYLESHEETS ||
 	    (c->parse_completed && in_shadow == false &&
 	     c->script_stylesheet_count >= HTML_MAX_SCRIPT_STYLESHEETS)) {
-		{ extern void nsk_log(const char *); char b[160];
+		{ char b[160];
 		  dom_node *par = NULL;
 		  dom_string *pn = NULL;
 		  if (dom_node_get_parent_node(style, &par) == DOM_NO_ERR &&
@@ -2225,7 +2223,7 @@ html_css_slot_change_append_safe(struct html_stylesheet *s,
 	 * emotion slot was rewritten seven times a load, each judged unsafe
 	 * -- `CSSLATE wide scoped=0 doc=1:76` -- at 6-10 s per verdict
 	 * (2026-09-07). The rule that failed the slice is quoted. */
-	if (nsk_log_enabled) { extern void nsk_log(const char *);
+	if (nsk_log_enabled) {
 		static int budget = 60;
 
 		if (budget > 0) {
@@ -2340,7 +2338,7 @@ html_css_process_modified_style(html_content *c, struct html_stylesheet *s)
 		 * loop kept this sheet 'modified' forever, so
 		 * html_can_begin_conversion never allowed the real page to
 		 * convert. Drop the sheet and render without it instead. */
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[64];
+		if (nsk_log_enabled) { char b[64];
 		  sprintf(b, "STYLEFAIL err=%d\n", (int)error); nsk_log(b); }
 		NSLOG(netsurf, INFO, "Failed to update sheet");
 		s->modified = false;
@@ -2353,7 +2351,7 @@ html_css_process_modified_style(html_content *c, struct html_stylesheet *s)
 		NSLOG(netsurf, INFO, "Updating sheet %p with %p", s->sheet,
 		      sheet);
 
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+		if (nsk_log_enabled) { char b[96];
 		  sprintf(b, "STYLEMOD old=%p new=%p resolved=%d ctx=%d\n",
 			(void *) s->sheet, (void *) sheet,
 			s->resolved != NULL, c->select_ctx != NULL);
@@ -2707,7 +2705,7 @@ bool html_css_inline_sheet_inflight(html_content *c)
 			/* Waited enough: the flush goes ahead as it always
 			 * did. Logged so a slot that never settles is
 			 * visible, not silent. */
-			if (nsk_log_enabled) { extern void nsk_log(const char *);
+			if (nsk_log_enabled) {
 			  static int budget = 40;
 			  if (budget > 0) { budget--; char b[80];
 				snprintf(b, sizeof(b),
@@ -2717,7 +2715,7 @@ bool html_css_inline_sheet_inflight(html_content *c)
 			continue;
 		}
 
-		if (nsk_log_enabled) { extern void nsk_log(const char *); static int budget = 200;
+		if (nsk_log_enabled) { static int budget = 200;
 		  if (budget > 0) { budget--; char b[96];
 			snprintf(b, sizeof(b),
 				 "SHEETVETO i=%u age=%ums modified=%d\n",
@@ -2887,7 +2885,7 @@ bool html_css_complete_local_sheets(html_content *c, const char *why,
 		html_css_flush_pending_styles(c);
 	busy = false;
 
-	{ extern void nsk_log(const char *);
+	{
 	  static int budget = 80;
 	  if (budget > 0) { budget--;
 		char b[160];
@@ -3130,7 +3128,7 @@ bool html_css_note_sheet_removed(html_content *c, dom_node *node)
 		s->modified = false;
 		html_css_release_script_slot(c, s);
 
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[64];
+		if (nsk_log_enabled) { char b[64];
 		  sprintf(b, "CSSREMOVED slot=%u\n", i); nsk_log(b); }
 
 		retired = true;
@@ -3222,7 +3220,6 @@ bool html_css_foreign_style_element(dom_node *n)
 	 * nothing in the log to name it. Capped -- a sprite sheet can carry
 	 * one of these per icon. */
 	if (is_style && nsk_log_enabled) {
-		extern void nsk_log(const char *);
 		static unsigned int seen;
 
 		if (++seen <= 8) {
@@ -3323,7 +3320,7 @@ bool html_css_process_style(html_content *c, dom_node *node)
 	}
 
 	if (revived && s->unused == false) {
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[64];
+		if (nsk_log_enabled) { char b[64];
 		  sprintf(b, "CSSREVIVE slot=%u\n", i); nsk_log(b); }
 
 		/* A slot that was retired BEFORE its 0ms recompile ran was
@@ -3613,7 +3610,7 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 	 * or a cache-busting href on a timer, grew the array (and the O(n^2)
 	 * duplicate scan above it) without bound. */
 	if (htmlc->stylesheet_count >= HTML_MAX_STYLESHEETS) {
-		if (nsk_log_enabled) { extern void nsk_log(const char *);
+		if (nsk_log_enabled) {
 		  nsk_log("CSSLINK slot cap reached, link ignored\n"); }
 		return true;
 	}
@@ -3772,7 +3769,7 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 		 * slot quietly and let the page live without the sheet;
 		 * only allocation failure still kills the conversion. */
 		if (ns_error != NSERROR_NOMEM) {
-			if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+			if (nsk_log_enabled) { char b[96];
 			  sprintf(b, "LINKSKIP err=%d\n", (int)ns_error);
 			  nsk_log(b); }
 			dom_node_unref(
@@ -3789,7 +3786,7 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 	htmlc->base.active++;
 	NSLOG(netsurf, INFO, "%d fetches active", htmlc->base.active);
 
-	if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+	if (nsk_log_enabled) { char b[96];
 	  sprintf(b, "LINK+ n=%u active=%d\n",
 	    htmlc->stylesheet_count, htmlc->base.active); nsk_log(b); }
 
@@ -4075,7 +4072,6 @@ static uint64_t html_css_grad_palette_key(uint64_t shash,
 		grad_args_cache[k].used = true;
 
 		if (nsk_log_enabled) {
-			extern void nsk_log(const char *);
 			char b[80];
 
 			sprintf(b, "GRADARGS src=%u args=%u us=%u\n",
@@ -4146,7 +4142,7 @@ static void sheet_cache_reclaim(size_t want)
 		*lp = victim->next;
 		sheet_cache_total -= victim->size;
 		css_stylesheet_destroy(victim->sheet);
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+		if (nsk_log_enabled) { char b[96];
 		  sprintf(b, "SHEETCACHE evict ptr=%p sz=%u total=%u\n",
 			(void *) victim->sheet,
 			(unsigned) victim->size,
@@ -4244,7 +4240,7 @@ static void sheet_cache_release(css_stylesheet *sheet)
 		if (e->sheet == sheet) {
 			assert(e->refs > 0);
 			e->refs--;
-			{ extern void nsk_log(const char *);
+			{
 			  char b[96];
 			  if (nsk_log_enabled) {
 				sprintf(b, "SHEETOWN unref ptr=%p refs=%u\n",
@@ -4257,7 +4253,7 @@ static void sheet_cache_release(css_stylesheet *sheet)
 		}
 	}
 
-	if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+	if (nsk_log_enabled) { char b[96];
 	  sprintf(b, "SHEETOWN destroy-uncached ptr=%p\n", (void *) sheet);
 	  nsk_log(b); }
 	css_stylesheet_destroy(sheet);
@@ -4302,7 +4298,7 @@ static void html_css_retire_sheet(html_content *c, css_stylesheet *sheet)
 	c->retired_sheets = grown;
 	c->retired_sheets[c->retired_sheet_count++] = sheet;
 
-	if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+	if (nsk_log_enabled) { char b[96];
 	  sprintf(b, "SHEETOWN retire ptr=%p pending=%u\n",
 		(void *) sheet, c->retired_sheet_count);
 	  nsk_log(b); }
@@ -4338,7 +4334,7 @@ static void html_css_retire_handle(html_content *c, hlcache_handle *h)
 	c->retired_handles = grown;
 	c->retired_handles[c->retired_handle_count++] = h;
 
-	if (nsk_log_enabled) { extern void nsk_log(const char *); char b[96];
+	if (nsk_log_enabled) { char b[96];
 	  sprintf(b, "SHEETOWN retire-handle ptr=%p pending=%u\n",
 		(void *) h, c->retired_handle_count);
 	  nsk_log(b); }
@@ -4355,7 +4351,7 @@ static void html_css_drain_retired_sheets(html_content *c)
 	unsigned int i;
 
 	if (c->retired_sheet_count != 0) {
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[64];
+		if (nsk_log_enabled) { char b[64];
 		  sprintf(b, "SHEETOWN drain n=%u\n", c->retired_sheet_count);
 		  nsk_log(b); }
 
@@ -4370,7 +4366,7 @@ static void html_css_drain_retired_sheets(html_content *c)
 	}
 
 	if (c->retired_handle_count != 0) {
-		if (nsk_log_enabled) { extern void nsk_log(const char *); char b[64];
+		if (nsk_log_enabled) { char b[64];
 		  sprintf(b, "SHEETOWN drain-handles n=%u\n",
 			c->retired_handle_count);
 		  nsk_log(b); }
@@ -4619,7 +4615,6 @@ static char *html_css_rewrite_sheet_inner(html_content *c,
 static void nsk_timecss_pass(const char *what, uint64_t t0,
 		size_t inlen, size_t outlen, int changed)
 {
-	extern void nsk_log(const char *);
 	unsigned us = (unsigned) ((nsk_prof_now() - t0) / 1000);
 	char b[128];
 
@@ -4651,7 +4646,6 @@ static void nsk_css_rw_profile(const char *what, const char *base, size_t blen,
 		unsigned int scan, const struct nsk_rw_probe *probe,
 		char *(*fn)(const char *, size_t, unsigned int, size_t *))
 {
-	extern void nsk_log(const char *);
 	unsigned int armed = 0;
 	uint64_t t0;
 	unsigned base_us;
@@ -4750,7 +4744,6 @@ static char *html_css_rewrite_sheet_inner(html_content *c,
 
 	nsk_timecss_pass("prescan", nsk_s0, srclen, srclen, 1);
 	if (srclen >= 256 * 1024) if (nsk_log_enabled) {
-		extern void nsk_log(const char *);
 		char b[64];
 		sprintf(b, "CSSPASS scan=0x%x\n", scan);
 		nsk_log(b);
@@ -5206,7 +5199,6 @@ static css_stylesheet *html_css_rebuild_import(struct hlcache_handle *child,
 					c->css_rewrite_scope != 0);
 			sheet = sheet_cache_lookup(ckey);
 			if (sheet != NULL) {
-				extern void nsk_log(const char *);
 				char b[96];
 
 				if (nsk_log_enabled) {
@@ -5255,7 +5247,7 @@ static css_stylesheet *html_css_rebuild_import(struct hlcache_handle *child,
 
 	if (cacheable && sheet != NULL) {
 		sheet_cache_insert(ckey, sheet);
-		if (nsk_log_enabled) { extern void nsk_log(const char *);
+		if (nsk_log_enabled) {
 		  char b[96];
 		  sprintf(b, "SHEETCACHE store child total=%u\n",
 			(unsigned) sheet_cache_total);
@@ -5736,7 +5728,7 @@ static void html_css_merge_close(html_content *c, uint8_t *role,
 		sheet = sheet_cache_lookup(key);
 		how = "cache-hit";
 		if (sheet == NULL && off > KOS_MERGE_MAX_BUILD) {
-			{ extern void nsk_log(const char *);
+			{
 			  char b[96];
 			  if (nsk_log_enabled) {
 				snprintf(b, sizeof(b),
@@ -5785,7 +5777,7 @@ static void html_css_merge_close(html_content *c, uint8_t *role,
 	role[head] = 1;
 	keep[head] = true;
 
-	{ extern void nsk_log(const char *);
+	{
 	  char b[128];
 	  if (nsk_log_enabled) {
 		snprintf(b, sizeof(b),
@@ -5868,7 +5860,6 @@ static void html_css_merge_runs(html_content *c, uint8_t *role,
 
 static void nsk_timecss(const char *what, uint64_t t0)
 {
-	extern void nsk_log(const char *);
 	char b[96];
 
 	sprintf(b, "TIMECSS %-12s %u us\n", what,
@@ -6034,7 +6025,7 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 			bool cls_changed = html_css_push_root_classes(c);
 
 			if (doc != c->kos_cp_doc_scheme || cls_changed) {
-				if (nsk_log_enabled) { extern void nsk_log(const char *);
+				if (nsk_log_enabled) {
 				  char b[64];
 				  snprintf(b, sizeof(b),
 					   "DOCSCHEME %s -> %s%s\n",
@@ -6221,7 +6212,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 					c->stylesheets[i].cp_collected = true;
 			}
 			if (nsk_log_enabled) {
-				extern void nsk_log(const char *);
 				char b[64];
 
 				sprintf(b, "CPSCAN scanned=%u skipped=%u "
@@ -6312,7 +6302,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 				nlive++;
 		}
 		if (nsk_log_enabled) {
-			extern void nsk_log(const char *);
 			char m[96];
 
 			sprintf(m, "SELCTX author=%u dup-dropped=%u live=%u\n",
@@ -6384,7 +6373,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 		 * next rebuild, which picks it up finished. */
 		if (hsheet->sheet != NULL &&
 		    content_get_status(hsheet->sheet) != CONTENT_STATUS_DONE) {
-			extern void nsk_log(const char *);
 			char b[64];
 
 			if (nsk_log_enabled) {
@@ -6555,7 +6543,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 						/* Key and the inputs it is made of, so a cache
 						 * that never hits can be told from one whose
 						 * key is wrong. */
-						extern void nsk_log(const char *);
 						char kb[240];
 					
 						sprintf(kb, "SHEETKEY i=%d %s key=%08x%08x src=%u q=%d w=%d pal=%08x%08x gpal=%08x%08x base=%.50s\n",
@@ -6579,7 +6566,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 						 * this one has an else, and
 						 * a guard around it would
 						 * take the else with it. */
-						extern void nsk_log(const char *);
 						char b[96];
 
 						if (nsk_log_enabled) {
@@ -6599,7 +6585,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 					    !truncated &&
 					    c->stylesheets[i].kos_rw_nil_key ==
 							ckey) {
-						extern void nsk_log(const char *);
 						char b[64];
 
 						if (nsk_log_enabled) {
@@ -6623,8 +6608,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 					 * pass per 30 ms, so asking once per REWRITTEN
 					 * sheet costs a clock read. */
 					{
-						extern void nsk_net_drain_maybe(void);
-
 						nsk_net_drain_maybe();
 					}
 
@@ -6708,9 +6691,6 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 								hsheet->sheet);
 
 						{
-							extern void
-							nsk_net_drain_maybe(void);
-
 							nsk_net_drain_maybe();
 						}
 
@@ -6730,7 +6710,7 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 						 * all being dropped (unparsable
 						 * selectors) shows a tiny size
 						 * for a huge input. */
-						{ extern void nsk_log(const char *);
+						{
 						  size_t ssz = 0;
 						  char b[120];
 						  if (c->stylesheets[i].resolved != NULL)
@@ -6749,7 +6729,7 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
 					    c->stylesheets[i].resolved != NULL) {
 						sheet_cache_insert(ckey,
 							c->stylesheets[i].resolved);
-						if (nsk_log_enabled) { extern void nsk_log(const char *);
+						if (nsk_log_enabled) {
 						  char b[96];
 						  sprintf(b, "SHEETCACHE store i=%d total=%u\n",
 							(int) i,
@@ -6767,7 +6747,7 @@ rewrite_done:
 				c->stylesheets[i].resolved :
 				nscss_get_stylesheet(hsheet->sheet);
 			nsk_timecss("get-orig", nsk_t);
-			{ extern void nsk_log(const char *);
+			{
 			  struct content *dsc = hlcache_handle_get_content(
 				hsheet->sheet);
 			  const char *surl = dsc ? nsurl_access(
@@ -6785,7 +6765,6 @@ rewrite_done:
 		 * ships 37) lose whole components that way, so name the slot
 		 * -- it lines up with the LINK+ / "linked stylesheet i" logs. */
 		if (sheet == NULL) if (nsk_log_enabled) {
-			extern void nsk_log(const char *);
 			char b[96];
 
 			/* mod=1: a <style> a script inserted whose 0ms
@@ -6815,7 +6794,7 @@ rewrite_done:
 		}
 
 		if (sheet != NULL) {
-			if (nsk_log_enabled) { extern void nsk_log(const char *); char b[128];
+			if (nsk_log_enabled) { char b[128];
 			  sprintf(b, "SHEETAPPEND i=%d ptr=%p resolved=%d "
 				"scope=%u merged=%u\n",
 				(int) i, (void *) sheet,
@@ -6928,7 +6907,6 @@ rewrite_done:
 	 * `<style>` reported as 1.29s -- the real work was 552KB of author CSS
 	 * rewritten and re-parsed here. Report it under its own name. */
 	{
-		extern void nsk_log(const char *);
 		char b[192];
 
 		free(role);

@@ -25,7 +25,6 @@ static double now_ms(void)
 
 static const struct { const char *name; unsigned int flag; } RW[] = {
 	{ "filter:invert",   NSCSS_SCAN_INVERT    },
-	{ "translate",       NSCSS_SCAN_TRANSLATE },
 	{ "gradients",       NSCSS_SCAN_GRADIENT  },
 	{ "logical props",   NSCSS_SCAN_LOGICAL   },
 	{ "inset",           NSCSS_SCAN_INSET     },

@@ -90,11 +90,14 @@ static css_error parent_style(void *pw, void *n,
 {
 	(void) pw; (void) n; *style = NULL; return CSS_OK;
 }
+/* Node 2 is the ancestor: libcss builds a parent's ancestor filter from
+ * these three, so they must describe it, not the element. */
 static css_error node_name(void *pw, void *n, css_qname *qname)
 {
-	(void) pw; (void) n;
+	const char *tag = (n == (void *) 2) ? anc_tag : e_tag;
+	(void) pw;
 	qname->ns = NULL;
-	lwc_intern_string(e_tag, strlen(e_tag), &qname->name);
+	lwc_intern_string(tag, strlen(tag), &qname->name);
 	return CSS_OK;
 }
 static css_error node_classes(void *pw, void *n,
@@ -102,8 +105,19 @@ static css_error node_classes(void *pw, void *n,
 {
 	lwc_string **c;
 	int i;
-	(void) pw; (void) n;
+	(void) pw;
 
+	if (n == (void *) 2) {
+		*classes = NULL;
+		*n_classes = 0;
+		if (anc_cls != NULL) {
+			c = malloc(sizeof(*c));
+			lwc_intern_string(anc_cls, strlen(anc_cls), &c[0]);
+			*classes = c;
+			*n_classes = 1;
+		}
+		return CSS_OK;
+	}
 	if (e_ncls == 0) {
 		*classes = NULL;
 		*n_classes = 0;
@@ -120,8 +134,12 @@ static css_error node_id(void *pw, void *n, lwc_string **id)
 {
 	const char *v;
 	css_qname q;
-	(void) pw; (void) n;
+	(void) pw;
 
+	if (n == (void *) 2) {
+		*id = NULL;
+		return CSS_OK;
+	}
 	lwc_intern_string("id", 2, &q.name);
 	v = attr_lookup(&q);
 	lwc_string_unref(q.name);

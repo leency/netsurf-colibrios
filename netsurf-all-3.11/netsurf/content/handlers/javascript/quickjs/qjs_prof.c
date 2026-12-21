@@ -24,6 +24,10 @@
 #include "quickjs.h"
 
 #include "javascript/quickjs/qjs_internal.h"
+#include "kolibrios/kolibri_debug.h"
+#ifdef _KOLIBRIOS
+#include <sys/ksys.h>
+#endif
 
 extern uint64_t JS_NSK_call_total, JS_NSK_call_empty;	/* quickjs.c */
 
@@ -35,11 +39,7 @@ int nsq_prof_enabled = 0;
 uint64_t nsq_now_ns(void)
 {
 #ifdef _KOLIBRIOS
-	uint32_t lo, hi;
-	__asm__ __volatile__ ("int $0x40"
-			      : "=a"(lo), "=d"(hi)
-			      : "a"(26), "b"(10));
-	return ((uint64_t)hi << 32) | lo;
+	return _ksys_get_ns_count();
 #else
 	return 0;	/* host builds; see nsk_gc_clock */
 #endif
@@ -61,6 +61,10 @@ uint64_t nsq_now_ns(void)
 static struct {
 	char site[72];		/* filename tail + :line */
 	unsigned int n;
+	/* Source of the frame, kept per slot: the JSPROFSRC budget ran out
+	 * on amazon before its hot VM ops were ever sampled. */
+	char src[200];
+	bool src_logged;
 } nsk_jsprof[NSK_JSPROF_TOP];
 static unsigned int nsk_jsprof_samples;
 static unsigned int nsk_jsprof_nojs;
@@ -144,6 +148,18 @@ void nsk_jsprof_dump(void)
 				"[overflow: everything past the named sites]" :
 				nsk_jsprof[i].site);
 		nsk_log(b);
+	}
+
+	/* Sources the per-load JSPROFSRC budget did not print. */
+	for (i = 0; i < NSK_JSPROF_TOP - 1; i++) {
+		char sb[300];
+
+		if (nsk_jsprof[i].n == 0 || nsk_jsprof[i].src_logged ||
+				nsk_jsprof[i].src[0] == '\0')
+			continue;
+		snprintf(sb, sizeof sb, "JSPROFSRC %s  %s\n",
+			 nsk_jsprof[i].site, nsk_jsprof[i].src);
+		nsk_log(sb);
 	}
 
 	{
@@ -280,14 +296,19 @@ void nsk_jsprof_since(const unsigned int *snap, const char *tag, int top)
  * the profile named the freeze without naming the code. The source does.
  * At most NSK_JSPROF_TOP lines per load, off the sampling path after the
  * first hit on each bucket. */
-static void nsk_jsprof_source(JSRuntime *rt, const char *site)
+static void nsk_jsprof_source(JSRuntime *rt, int slot)
 {
-	char src[128];
-	char b[240];
+	char b[300];
 
-	if (!JS_SampleCurrentSource(rt, src, sizeof(src)))
+	if (!JS_SampleCurrentSource(rt, nsk_jsprof[slot].src,
+				sizeof(nsk_jsprof[slot].src)))
+		nsk_jsprof[slot].src[0] = '\0';
+	if (nsk_jsprof[slot].src[0] == '\0' || nsk_jsprof_srcs >= 64)
 		return;
-	snprintf(b, sizeof b, "JSPROFSRC %s  %s\n", site, src);
+	nsk_jsprof_srcs++;
+	nsk_jsprof[slot].src_logged = true;
+	snprintf(b, sizeof b, "JSPROFSRC %s  %s\n",
+		 nsk_jsprof[slot].site, nsk_jsprof[slot].src);
 	nsk_log(b);
 }
 
@@ -415,12 +436,10 @@ void nsk_jsprof_note(JSRuntime *rt)
 	snprintf(nsk_jsprof[freei].site, sizeof(nsk_jsprof[freei].site),
 		 "%s", site);
 	nsk_jsprof[freei].n = 1;
-	/* Budgeted: with decay a churning page can claim slots hundreds of
-	 * times over, and each source line is 240 bytes of log. */
-	if (nsk_jsprof_srcs < 64) {
-		nsk_jsprof_srcs++;
-		nsk_jsprof_source(rt, site);
-	}
+	nsk_jsprof[freei].src_logged = false;
+	/* Log budgeted: with decay a churning page can claim slots hundreds
+	 * of times over. The slot keeps its source for the F12 dump anyway. */
+	nsk_jsprof_source(rt, freei);
 }
 
 
@@ -866,8 +885,6 @@ static JSValue nsk_jsbc_load(JSContext *jctx, const char *url,
  * The same 8 MiB margin nsk_ram_refuses() keeps, doubled: this side knows
  * it is about to make two copies of the block, not one. */
 #define NSK_JSBC_FREE_MIN_KB (16u * 1024u)
-
-extern unsigned int nsk_free_ram_kb(void);
 
 /* The per-URL index: which content entry each URL last compiled to. It is
  * what keeps a content-addressed cache from growing without bound -- when a
@@ -1537,9 +1554,18 @@ void nsq_jsbc_module_store(JSContext *jctx, const char *url,
 /* Keyed on the SOURCE POINTER: both bundles are static arrays, so the  */
 /* address is stable and unique for the life of the process. The length */
 /* is checked too, so nothing can match on a recycled address.          */
+/*                                                                      */
+/* Stored WITHOUT function sources: quickjs keeps every function's text, */
+/* nested ones again inside their parents -- 3.6 MB for polyfill.js,     */
+/* +4.2 MB of heap per document vs 1.25 MB stripped. Nothing reads it:  */
+/* toString() of these functions answers native anyway.                 */
+/*                                                                      */
+/* polyfill.js's sections (polyfill/<name>.js) are bundles too, one    */
+/* entry each: ~100 files, so the table has room for more. A full table */
+/* is not an error, but every bundle past it compiles per document.     */
 /* ------------------------------------------------------------------ */
 
-#define NSK_BCMEM_MAX 4
+#define NSK_BCMEM_MAX 192
 
 static struct nsk_bcmem_entry {
 	const char *src;	/* identity only, never dereferenced */
@@ -1566,7 +1592,7 @@ void nsq_bcmem_drop(void)
 	}
 }
 
-/* Worth serialising? Only the two bundles every thread pays for. Matching on
+/* Worth serialising? Only the bundles every thread pays for. Matching on
  * the filename rather than the size keeps a page script that happens to be
  * large out of a table with no eviction. */
 static bool nsk_bcmem_wanted(const char *filename)
@@ -1575,7 +1601,8 @@ static bool nsk_bcmem_wanted(const char *filename)
 		return false;
 	}
 	return strcmp(filename, "polyfill.js") == 0 ||
-	       strcmp(filename, "generics.js") == 0;
+	       strcmp(filename, "generics.js") == 0 ||
+	       strncmp(filename, "polyfill/", 9) == 0;
 }
 
 static JSValue nsk_bcmem_load(JSContext *jctx, const char *src, size_t len)
@@ -1619,10 +1646,11 @@ static void nsk_bcmem_store(JSContext *jctx, const char *filename,
 		}
 	}
 	if (i == NSK_BCMEM_MAX) {
-		return;		/* full: two bundles, so this never fires */
+		return;		/* full: sized for the bundles, never fires */
 	}
 
-	bc = JS_WriteObject(jctx, &bclen, fn, JS_WRITE_OBJ_BYTECODE);
+	bc = JS_WriteObject(jctx, &bclen, fn,
+			    JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
 	if (bc == NULL || bclen == 0) {
 		JS_FreeValue(jctx, JS_GetException(jctx));
 		return;
@@ -1755,7 +1783,15 @@ JSValue nsq_compile_script(JSContext *ctx, const char *src, size_t len,
 		nsk_jsbc_store(ctx, cache_url, src, len, fn);
 	}
 	if (bcmem) {
+		JSValue lean;
+
 		nsk_bcmem_store(ctx, filename, src, len, fn);
+		/* the first document too gets the copy without sources */
+		lean = nsk_bcmem_load(ctx, src, len);
+		if (!JS_IsUndefined(lean)) {
+			JS_FreeValue(ctx, fn);
+			fn = lean;
+		}
 	}
 	return fn;
 }

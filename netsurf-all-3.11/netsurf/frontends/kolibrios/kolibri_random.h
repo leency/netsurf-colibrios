@@ -24,4 +24,16 @@
  */
 int nsk_random_bytes(void *out, size_t len);
 
+/**
+ * Start seeding PSA from profile_dir/rngseed.bin, or, without one, from
+ * jitterentropy in a thread. Early in main(), once per process.
+ */
+void nsk_random_early(const char *profile_dir);
+
+/**
+ * psa_crypto_init() after the seed above is ready. Use it instead of
+ * psa_crypto_init(). 0 = ok.
+ */
+int nsk_psa_init(void);
+
 #endif /* KOLIBRI_RANDOM_H */

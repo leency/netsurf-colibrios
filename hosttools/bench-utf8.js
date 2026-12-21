@@ -2,8 +2,7 @@
  * the win the binding buys is on the record. Host figures; the guest is an
  * order of magnitude slower but the RATIO is the interesting part. */
 const fs = require('fs'), vm = require('vm'), path = require('path');
-const src = fs.readFileSync(path.join(__dirname,
-  '../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill.js'), 'utf8');
+const { runPolyfill } = require('../tools/polyfillsrc.mjs');
 
 function sandbox(withBindings) {
   const s = {};
@@ -29,7 +28,7 @@ function sandbox(withBindings) {
         ? dec.decode(b) : null;
   }
   vm.createContext(s);
-  vm.runInContext(src, s, { filename: 'polyfill.js' });
+  runPolyfill(vm, s);
   return s;
 }
 

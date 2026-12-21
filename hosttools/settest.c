@@ -418,7 +418,7 @@ int main(int argc, char **argv)
 	 * rest, each named after the option it edits */
 	want("every key got exactly one control",
 	     count("type=\"checkbox\"") + count("type=\"text\"") == keys);
-	want("bools became checkboxes", count("type=\"checkbox\"") == 23);
+	want("bools became checkboxes", count("type=\"checkbox\"") == 24);
 	want("every checkbox has its hidden off partner",
 	     count("type=\"hidden\"") == count("type=\"checkbox\""));
 	want("the rest became text fields", count("type=\"text\"") == 8);

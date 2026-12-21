@@ -31,6 +31,7 @@
 
 #include "javascript/quickjs/nsk_boxmetrics.h"
 #include "javascript/quickjs/nsk_range.h"
+#include "kolibrios/kolibri_debug.h"
 
 /** deepest tree this will reason about; a boundary below it compares equal */
 #define NSK_RANGE_MAX_DEPTH 256
@@ -439,7 +440,6 @@ static void nsk_range_run_log(const char *why, const struct box *b,
 			      size_t sb, size_t eb, size_t fs, size_t fe,
 			      int x, int w)
 {
-	extern void nsk_log(const char *);
 	static int budget = 60;
 	char t[24];
 	char buf[176];
@@ -508,7 +508,6 @@ static void nsk_text_run_rects(dom_node *node, uint32_t from, uint32_t to,
 		 * fix: no box at all, the wrong box kind, or a box from a
 		 * superseded generation. */
 		{
-			extern void nsk_log(const char *);
 			static int budget = 20;
 
 			if (budget > 0) {

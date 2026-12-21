@@ -24,6 +24,8 @@
 #ifndef NETSURF_HTML_CSS_H
 #define NETSURF_HTML_CSS_H
 
+#include <dom/dom.h>
+
 /**
  * Initialise html content css handling.
  *
@@ -345,5 +347,7 @@ void html_css_sheet_delta_fini(struct html_content *c);
 bool html_css_media_applies(dom_node *node);
 
 
+
+extern uint64_t nsk_pend_mod_cy, nsk_pend_spin_cy, nsk_pend_late_cy;
 
 #endif

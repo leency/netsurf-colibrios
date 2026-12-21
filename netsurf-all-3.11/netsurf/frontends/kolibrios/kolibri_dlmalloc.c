@@ -1808,9 +1808,9 @@ void* memalign(size_t alignment, size_t bytes)
  * kills the process from INSIDE the kernel (it cannot push the exception
  * frame), so no CRASH line and a log cut mid-word -- steampowered.com,
  * 2026-09-21. Nearly every deep path allocates or frees; name it once. */
+extern void nsk_stack_low_note(uintptr_t room);	/* kolibri_debug.c */
 static inline void nsk_stack_sentry(void)
 {
-  extern void nsk_stack_low_note(uintptr_t room);
   uintptr_t sp_ = (uintptr_t) __builtin_frame_address(0);
   uintptr_t base_;
 

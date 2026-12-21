@@ -12,6 +12,8 @@ class Node {
 	private dom_node *node;
 	private JSValue child_nodes;
 	prologue %{
+#include "html/dom_event.h"
+
 /* nodeValue / textContent on a Text or Comment is "replace data": it has
  * to go through dom_characterdata_set_data(), which dispatches
  * DOMCharacterDataModified. libdom's own setters swap the string silently,
@@ -563,7 +565,6 @@ method Node::appendChild()
 
 method Node::replaceChild()
 %{
-	extern bool nsk_dom_replacing_same_tag;
 	dom_node *child, *old, *spare = NULL;
 	dom_string *nn = NULL, *on = NULL;
 	dom_exception err;

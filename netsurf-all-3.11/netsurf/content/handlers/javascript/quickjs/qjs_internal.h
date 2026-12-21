@@ -209,4 +209,6 @@ void nsq_run_jobs(jsthread *thread);
 /* Window.bnd: the browsing context is being discarded */
 void nsq_window_closedown(window_private_t *priv);
 
+bool nsk_click_default_action(struct dom_node *node);
+
 #endif

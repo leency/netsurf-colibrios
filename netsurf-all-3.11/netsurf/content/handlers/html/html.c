@@ -91,6 +91,10 @@
 #include "html/layout.h"
 #include "html/textselection.h"
 #include "html/shadow.h"
+#include "javascript/quickjs/nsk_boxmetrics.h"
+#include "javascript/quickjs/qjs_internal.h"
+#include "kolibrios/gui.h"
+#include "kolibrios/kolibri_debug.h"
 #ifdef WITH_VIDEO
 #include "image/video_mse.h"
 #endif
@@ -186,7 +190,7 @@ void html_iframe_fire_load_event(hlcache_handle *parent,
 			 * before it submits anything into it, so when such a
 			 * flow stalls the first question is whether the event
 			 * went out at all and against which frame. */
-			{ extern void nsk_log(const char *); char b[300];
+			{ char b[300];
 			  snprintf(b, sizeof(b),
 			    "IFRAMELOAD fire name=[%.40s] url=%.180s\n",
 			    cur->name != NULL ? cur->name : "-",
@@ -199,7 +203,7 @@ void html_iframe_fire_load_event(hlcache_handle *parent,
 		}
 	}
 
-	{ extern void nsk_log(const char *);
+	{
 	  nsk_log("IFRAMELOAD miss (no descriptor for this window)\n"); }
 }
 
@@ -241,7 +245,7 @@ static void html_fire_scroll_cb(void *pw)
 		return;
 	}
 
-	{ extern void nsk_log(const char *); static int budget = 40;
+	{ static int budget = 40;
 	  if (budget > 0) { int sx = 0, sy = 0; char b[64];
 		budget--;
 		if (htmlc->bw != NULL)
@@ -315,8 +319,6 @@ static void html_fire_elem_scroll_cb(void *pw)
 		 * now sits, so "the event never fired" and "the listener ran
 		 * and asked for nothing" are distinguishable in the log. */
 		{
-			extern void nsk_log(const char *);
-			extern int nsk_scroll_offset(struct dom_node *, bool);
 			static int budget = 80;
 			dom_string *name = NULL;
 			char b[120];
@@ -500,7 +502,7 @@ void html_note_custom_element_defined(struct content *c,
 		n = HTML_CE_SCOPED_MAX + 1;
 	}
 
-	{ extern void nsk_log(const char *); static int budget = 20;
+	{ static int budget = 20;
 	  if (budget > 0) { char b[120]; budget--;
 		snprintf(b, sizeof(b), "CEDEFINED <%.40s> n=%u scoped=%d\n",
 			 name, (unsigned) n, n <= HTML_CE_SCOPED_MAX);
@@ -677,7 +679,7 @@ static bool html_wheel_event_at_point(html_content *html, int x, int y,
 		exc = dom_event_target_dispatch_event(target, (dom_event *)evt,
 				&result);
 		if (exc != DOM_NO_ERR) {
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 10;
 			  if (budget > 0) { budget--; char b[80];
 				snprintf(b, sizeof(b),
@@ -847,8 +849,6 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 	 * them -- therefore never submitted, and the unhandled Return fell
 	 * through to the textarea's default action and opened a second line. */
 	{
-		extern void nsk_key_modifier_state(bool *ctrl, bool *shift);
-
 		nsk_key_modifier_state(&ctrl, &shift);
 	}
 
@@ -1057,7 +1057,6 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 	 * carries.  `key=[]` means the code fell through the switch above and
 	 * nothing testing e.key can ever match. */
 	{
-		extern void nsk_log(const char *);
 		dom_string *k = NULL;
 		dom_string *c = NULL;
 		char b[192];
@@ -1167,8 +1166,6 @@ static bool html_iframes_loading(html_content *htmlc)
  * cache flush uses -- no timer, no magic number. */
 static void html_persist_hold(html_content *html)
 {
-	extern void llcache_persist_hold(int delta);
-
 	if (!html->nsk_persist_hold) {
 		html->nsk_persist_hold = true;
 		llcache_persist_hold(1);
@@ -1177,8 +1174,6 @@ static void html_persist_hold(html_content *html)
 
 static void html_persist_release(html_content *html)
 {
-	extern void llcache_persist_hold(int delta);
-
 	if (html->nsk_persist_hold) {
 		html->nsk_persist_hold = false;
 		llcache_persist_hold(-1);
@@ -1245,7 +1240,7 @@ static void html_fire_load_cb(void *p)
 	/* Diagnosing load-order races (bing above) needs this visible: the
 	 * window-side dispatch never crosses libdom, so nothing else in the
 	 * log says when -- or whether -- the page got its load event. */
-	{ extern void nsk_log(const char *); char b[80];
+	{ char b[80];
 	  snprintf(b, sizeof(b), "WINLOAD fired waits=%u active=%d\n",
 		   htmlc->jsload_res_waits, (int) htmlc->base.active);
 	  nsk_log(b); }
@@ -1274,8 +1269,6 @@ static void html_fire_load_cb(void *p)
 	 * point of anchoring it here is that it does not start EARLIER,
 	 * competing with the load's own fetches and layout. */
 	{
-		extern void nsq_jsbc_flush(void);
-
 		nsq_jsbc_flush();
 	}
 }
@@ -1329,7 +1322,7 @@ void html_kos_document_written(dom_node *doc)
 	c->jsload_res_waits = 0;
 	c->jsload_quiet_ticks = 0;
 
-	{ extern void nsk_log(const char *); static int budget = 20; char b[80];
+	{ static int budget = 20; char b[80];
 	  if (budget > 0) { budget--;
 		snprintf(b, sizeof(b), "DOCWRITTEN arm load c=%p active=%d\n",
 			 (void *) c, (int) c->base.active);
@@ -1403,7 +1396,7 @@ static void html_settle_cached_objects(html_content *c)
 	}
 
 	nsu_getmonotonic_ms(&ms_now);
-	{ extern void nsk_log(const char *); char b[140];
+	{ char b[140];
 	  snprintf(b, sizeof(b),
 	    "OBJSETTLE passes=%d active %d->%d in %ums\n",
 	    pass, active_before, c->base.active,
@@ -1448,7 +1441,7 @@ static void html_box_convert_done(html_content *c, bool success)
 	 * deliberately and is handled the same way. */
 	if (content__get_status(&c->base) != CONTENT_STATUS_LOADING ||
 	    content__is_locked(&c->base) == false) {
-		{ extern void nsk_log(const char *); char b[96];
+		{ char b[96];
 		  snprintf(b, sizeof(b),
 			   "BOXCONV done-on-dead c=%p status=%d locked=%d "
 			   "success=%d\n",
@@ -1604,7 +1597,7 @@ bool html_get_dimensions(html_content *htmlc)
 
 	content_broadcast(&htmlc->base, CONTENT_MSG_GETDIMS, &msg_data);
 
-	if (w < 0 || h < 0) {
+	if ((int) w < 0 || (int) h < 0) {
 		/* No responder: assume a modest viewport instead of garbage. */
 		w = 800;
 		h = 600;
@@ -1711,7 +1704,6 @@ bool html_kos_provisional_layout(html_content *c)
 	 * one it was -- once per reason per content, since the caller is on
 	 * the path of thousands of reads. */
 #define PROV_BAIL(why) do {						\
-		extern void nsk_log(const char *);			\
 		static int budget = 12;					\
 		if (budget > 0) { budget--; nsk_log("PROVSKIP " why "\n"); } \
 		return false;						\
@@ -1830,7 +1822,7 @@ bool html_kos_provisional_layout(html_content *c)
 	 * document is past needing it. */
 	if (c->reflowing || c->box_conversion_context != NULL ||
 	    c->select_ctx != NULL || c->aborted) {
-		{ extern void nsk_log(const char *); static int budget = 12;
+		{ static int budget = 12;
 		  if (budget > 0) { budget--;
 			nsk_log("PROVSKIP busy-after-flush\n"); } }
 		return false;
@@ -1852,7 +1844,7 @@ bool html_kos_provisional_layout(html_content *c)
 	 * would drop the conversion's on the floor. */
 	if (c->reflowing || c->box_conversion_context != NULL ||
 	    c->select_ctx != NULL || c->aborted) {
-		{ extern void nsk_log(const char *); static int budget = 12;
+		{ static int budget = 12;
 		  if (budget > 0) { budget--;
 			nsk_log("PROVSKIP busy-after-build\n"); } }
 		css_select_ctx_destroy(ctx);
@@ -1876,7 +1868,6 @@ bool html_kos_provisional_layout(html_content *c)
 	nsu_getmonotonic_ms(&t1);
 
 	{
-		extern void nsk_log(const char *);
 		char b[160];
 		const char *u = nsurl_access(llcache_handle_get_url(
 					c->base.llcache));
@@ -2041,7 +2032,6 @@ bool html_kos_ensure_layout(struct hlcache_handle *h)
 bool html_kos_finish_conversion_now(html_content *c)
 {
 #define FIN_BAIL(why) do {						\
-		extern void nsk_log(const char *);			\
 		static int budget = 12;					\
 		if (budget > 0) { budget--; nsk_log("FINCONV skip " why "\n"); } \
 		return false;						\
@@ -2075,7 +2065,6 @@ bool html_kos_finish_conversion_now(html_content *c)
 #undef FIN_BAIL
 
 	{
-		extern void nsk_log(const char *);
 		uint64_t t0 = 0, t1 = 0;
 		char b[112];
 
@@ -2168,7 +2157,7 @@ void html_finish_conversion(html_content *htmlc)
 				html_kos_reconvert_now(htmlc);
 			if (htmlc->box_conversion_context == NULL &&
 			    htmlc->layout != NULL) {
-				{ extern void nsk_log(const char *); char b[96];
+				{ char b[96];
 				  snprintf(b, sizeof(b),
 					   "CONVADOPT gen=%u boxes=%p\n",
 					   htmlc->kos_sheet_generation,
@@ -2180,7 +2169,7 @@ void html_finish_conversion(html_content *htmlc)
 				return;
 			}
 		}
-		{ extern void nsk_log(const char *); char b[128];
+		{ char b[128];
 		  snprintf(b, sizeof(b),
 			   "CONVREDO layout=%d ever=%d inconv=%d late=%d "
 			   "gen=%u/%u probe=%d\n",
@@ -2308,9 +2297,7 @@ void html_finish_conversion(html_content *htmlc)
 	 * parser can finish from under one of that walker's own object
 	 * fetches, i.e. with the walker on the stack. */
 	if (htmlc->box_conversion_context != NULL) {
-		extern bool nsk_rebox_full_active;
-
-		{ extern void nsk_log(const char *); char b[80];
+		{ char b[80];
 		  snprintf(b, sizeof(b), "CONVORPHAN rebox ctx=%p inrebox=%d\n",
 			   htmlc->box_conversion_context,
 			   (int) htmlc->kos_in_reconvert);
@@ -2338,7 +2325,7 @@ void html_finish_conversion(html_content *htmlc)
 					&htmlc->box_conversion_context);
 		nsu_getmonotonic_ms(&t1);
 
-		{ extern void nsk_log(const char *); char b[64];
+		{ char b[64];
 		  snprintf(b, sizeof(b), "CONVSYNC %ums\n",
 			   (unsigned) (t1 - t0));
 		  nsk_log(b); }
@@ -2604,7 +2591,6 @@ static unsigned nsk_html_made;
 
 static void nsk_html_census(const char *what, void *p, const char *url)
 {
-	extern void nsk_log(const char *);
 	char b[200];
 
 	sprintf(b, "DOCLIFE %-7s ptr=%p live=%u made=%u %.90s\n", what, p,
@@ -2670,8 +2656,6 @@ html_create(const content_handler *handler,
 	 * document is a new subject, so it starts untraced; mutations within a
 	 * page still log, which is what the trace was for. */
 	{
-		extern int nsk_dom_trace;
-
 		nsk_dom_trace = 0;
 	}
 
@@ -2983,7 +2967,6 @@ static bool html_convert(struct content *c)
  */
 static void html__debt_line(html_content *htmlc, const char *tag)
 {
-	extern void nsk_log(const char *);
 	struct content_html_object *o;
 	char b[460];
 	size_t n;
@@ -3304,7 +3287,6 @@ html_begin_conversion_inner(html_content *htmlc)
 		 * lands back here. A listener that saw "loading" during this
 		 * very event re-armed itself on find-searcher.com. */
 		{
-			extern void nsk_log(const char *);
 			html_content *ud = NULL;
 			char b[160];
 
@@ -3516,7 +3498,7 @@ static void html_kos_remeasure_cb(void *pw)
 {
 	html_content *htmlc = pw;
 
-	{ extern void nsk_log(const char *);
+	{
 	  nsk_log("PREMEASURE re-firing resize after first layout\n"); }
 
 	html_fire_resize_event(&htmlc->base);
@@ -3583,7 +3565,6 @@ static void html_reformat_inner(struct content *c, int width, int height)
 	 * available_width/height, and a 0 there is a 0 for every vh unit
 	 * and every fixed box on the page. */
 	if (c->status != CONTENT_STATUS_DONE) {
-		extern void nsk_log(const char *);
 		static int budget = 200;
 
 		if (budget > 0) {
@@ -3608,6 +3589,10 @@ static void html_reformat_inner(struct content *c, int width, int height)
 
 	layout_document(htmlc, width, height);
 	layout = htmlc->layout;
+
+	/* cqw font-sizes were selected before any width was known; now that
+	 * the containers are measured, re-select the ones sized wrongly. */
+	html_cq_font_check(htmlc);
 
 	/* width and height are at least margin box of document */
 	c->width = layout->x + layout->padding[LEFT] + layout->width +
@@ -3668,7 +3653,6 @@ static void html_reformat_inner(struct content *c, int width, int height)
 	 * out by a pixel or two -- so below 2x use a plain "past the right
 	 * edge" test instead of the far-right heuristics. */
 	if (c->width > width && layout != NULL) {
-		extern void nsk_log(const char *);
 		const bool narrow = (c->width <= width * 2);
 		struct {
 			struct box *b;   /* next sibling to visit */
@@ -3763,8 +3747,6 @@ static void html_reformat_inner(struct content *c, int width, int height)
 	 * design-system idiom. geo/synth: geometry reads with no box, and how
 	 * many nsk_parse_time_style_rect() could still answer. */
 	if (htmlc->kos_ever_had_layout == false) {
-		extern void nsk_log(const char *);
-		extern void nsk_survey_log(const char *);
 		const char *u = nsurl_access(llcache_handle_get_url(
 					htmlc->base.llcache));
 		char b[260];
@@ -3810,8 +3792,7 @@ static void html_reformat_inner(struct content *c, int width, int height)
 	/* TEMPORARY (bbc stale screen): prove the reformat tail runs.
 	 * `ms` because a popover toggle reformats the whole document and
 	 * nothing said what that cost. */
-	{ extern void nsk_log(const char *);
-	  extern int nsk_log_hot_enabled;
+	{
 	  static int budget = 10;
 	  if (budget > 0 || nsk_log_hot_enabled) {
 		char b[80];
@@ -4171,7 +4152,7 @@ html_iframe_read_attributes(html_content *content,
 			if (id != 0) {
 				fetch_about_srcdoc_release(iframe->srcdoc_id);
 				iframe->srcdoc_id = id;
-				{ extern void nsk_log(const char *);
+				{
 				  char b[120];
 				  snprintf(b, sizeof(b),
 					   "SRCDOC park id=%u bytes=%u\n",
@@ -4430,7 +4411,6 @@ static void html_destroy(struct content *c)
 
 	NSLOG(netsurf, INFO, "content %p", c);
 	{
-		extern void html_redraw_pins_reset(const html_content *html);
 		html_redraw_pins_reset(html);
 	}
 	html_persist_release(html);
@@ -5010,7 +4990,6 @@ html_get_contextual_content(struct content *c, int x, int y,
  * Name the boxes a notch walks past and what each one did. */
 static void nsk_wheel_note(struct box *box, int moved)
 {
-	extern void nsk_log(const char *);
 	static int budget = 60;
 	char tag[16] = "?";
 	char cls[48] = "";
@@ -5075,14 +5054,14 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 	 * sat still while the document scrolled underneath it.  The event is
 	 * cancelable and preventDefault() means "I handled the scroll", so a
 	 * cancelled event consumes the gesture without scrolling. */
-	{ extern void nsk_log(const char *); static int budget = 40;
+	{ static int budget = 40;
 	  if (budget > 0) { budget--; char b[80];
 		snprintf(b, sizeof(b), "WHEEL dy=%d dx=%d at=%d,%d\n",
 			 scry, scrx, x, y);
 		nsk_log(b); } }
 
 	if (html_wheel_event_at_point(html, x, y, scrx, scry) == false) {
-		{ extern void nsk_log(const char *); static int budget = 20;
+		{ static int budget = 20;
 		  if (budget > 0) { budget--;
 			nsk_log("WHEEL cancelled by the page\n"); } }
 		return true;
@@ -5585,9 +5564,6 @@ struct box *html_get_box_tree(hlcache_handle *h)
 
 	return c->layout;
 }
-
-/* Persistent on-disk debug log (frontends/kolibrios/kolibri_debug.c). */
-extern void nsk_log(const char *str);
 
 /**
  * One line per interesting box: how its declared width compares with the
@@ -6626,6 +6602,7 @@ html_unboxed_style_for_element(html_content *c, dom_node *node, int depth)
 		dom_node_unref(doc);
 	}
 
+	{ nsk_selsrc[3]++; }
 	styles = html_select_element_style(c, node, select_ctx,
 			parent_style, root_style);
 	if (styles == NULL)
@@ -6855,6 +6832,7 @@ static const css_computed_style *html_stale_style_for_node(html_content *c,
 	}
 
 	html_stale_style_forget(c);
+	{ nsk_selsrc[4]++; }
 	c->kos_stale_style_results = html_select_element_style(c, node,
 			select_ctx, parent_style,
 			c->unit_len_ctx.root_style);
@@ -9515,9 +9493,24 @@ bool html_computed_style_text(struct dom_node *node, const char *property,
 			if (strcmp(property, p->name) != 0)
 				continue;
 
-			if (p->get(style, &value, &unit) == p->set)
+			if (p->get(style, &value, &unit) == p->set) {
+				/* libcss keeps em/rem/vw as written; read
+				 * back in px like line-height below. amazon's
+				 * a-truncate took `2.6em` max-height as 3px
+				 * and cut every title down to "…". */
+				html_content *lh = html_content_for_node(node);
+
+				if (unit != CSS_UNIT_PX &&
+				    unit != CSS_UNIT_PCT && lh != NULL) {
+					snprintf(buf, buflen, "%gpx",
+						 FIXTOFLT(css_unit_len2device_px(
+							style, &lh->unit_len_ctx,
+							value, unit)));
+					return true;
+				}
 				return html_css_length_text(value, unit,
 							    buf, buflen);
+			}
 
 			if (strlen(p->other) >= buflen)
 				return false;

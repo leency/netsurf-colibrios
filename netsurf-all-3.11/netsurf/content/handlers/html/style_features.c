@@ -44,6 +44,7 @@
 
 #include "html/private.h"
 #include "html/style_features.h"
+#include "kolibrios/kolibri_debug.h"
 
 struct nsk_lwc_set {
 	lwc_string **slot;	/**< referenced entries, NULL = empty */
@@ -816,7 +817,6 @@ void html_style_features_end(html_content *c)
 	}
 
 	{
-		extern void nsk_log(const char *);
 		char b[96];
 
 		snprintf(b, sizeof(b),
@@ -903,7 +903,6 @@ static void features_scan_raw(html_content *c, css_stylesheet *sheet)
 		 * enough to close the removal-splice gate for the whole
 		 * document, so name it. */
 		if (!unb0 && c->style_features->has_reach_atoms_unbounded) {
-			extern void nsk_log(const char *);
 			static int budget = 10;
 
 			if (budget > 0) { budget--;

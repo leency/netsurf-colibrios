@@ -350,4 +350,6 @@ const char *llcache_handle_get_header(const llcache_handle *handle,
 bool llcache_handle_references_same_object(const llcache_handle *a,
 		const llcache_handle *b);
 
+void llcache_persist_hold(int delta);
+
 #endif

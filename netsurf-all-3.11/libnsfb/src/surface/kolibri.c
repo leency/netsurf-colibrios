@@ -1121,7 +1121,7 @@ void kolibri_fb_redraw(nsfb_t *nsfb)
 		   window, our tab strip, as its caption; see
 		   kolibri_set_caption_holes() */
 		0x800000FF,
-		"NetSurf 5.3 Vori");
+		"NetSurf 5.4 Harmondale");
 	if (kolibri_borderless)
 		caption_holes_define();
 

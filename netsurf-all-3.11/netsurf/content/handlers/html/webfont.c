@@ -77,6 +77,7 @@
 #include "html/box.h"
 #include "html/private.h"
 #include "html/webfont.h"
+#include "kolibrios/kolibri_debug.h"
 
 /** Registered faces per document. Eight weights of two families is already
  * more than any page really uses; the cap is a runaway stop, not a policy. */
@@ -657,7 +658,6 @@ void html_webfont_scan(html_content *c, css_select_ctx *select_ctx)
 	css_select_font_faces_results_destroy(results);
 
 	if (wf->n_faces > 0) {
-		extern void nsk_log(const char *);
 		char b[96];
 
 		snprintf(b, sizeof(b), "WEBFONT %u face(s) declared\n",
@@ -852,7 +852,6 @@ static void webfont_try_next(html_content *c, struct webfont_face *face)
 		/* Named, because "the page did not get its font" is otherwise
 		 * only visible as an HLCBAD or a fetch error a long way from
 		 * anything that says which family it belonged to. */
-		extern void nsk_log(const char *);
 		char b[128];
 
 		snprintf(b, sizeof(b), "WEBFONT gave up on %.48s w=%u-%u%s\n",
@@ -929,7 +928,6 @@ static nserror webfont_callback(hlcache_handle *handle,
 		webfont_release(wf, face);
 
 		{
-			extern void nsk_log(const char *);
 			char b[160];
 
 			snprintf(b, sizeof(b),
@@ -1200,7 +1198,6 @@ static bool webfont_ask_is_new(struct html_webfonts *wf, lwc_string *family,
 	 * is declared and never fetched (udemy.com: "17 face(s) declared" and
 	 * not one load) leaves no trace of what the styles wanted instead. */
 	if (wf->n_asked <= 32) {
-		extern void nsk_log(const char *);
 		char b[128];
 
 		snprintf(b, sizeof(b), "WEBFONT ask %.64s w=%d%s\n",

@@ -524,6 +524,10 @@ extern int nsk_load_running;		/* a load is being measured */
 extern int nsk_load_cur;		/* current phase */
 extern uint64_t nsk_load_cycles[NSK_LOAD_COUNT];
 
+/* Opportunistic-drain time by the load phase it interrupted (DRAINPH line):
+ * a drain inside CSS selection is network work charged to CSS. */
+extern uint64_t nsk_drain_phase_ns[NSK_LOAD_COUNT];
+
 /* Turns of the main event loop, and the total wait schedule_run() asked for
  * across them. Bumped by framebuffer_run(); reported per load by NETIDLE
  * alongside the fetcher poll count. See the comment at the increment. */

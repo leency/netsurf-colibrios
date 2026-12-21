@@ -57,4 +57,14 @@ enum nsk_netcpu_bucket {
 void nsk_netcpu_counters(unsigned long long out[/*NSK_NETCPU_COUNT*/],
 			 unsigned int *hs_n);
 
+void nsk_fetch_timing_counters(unsigned int *n, unsigned int *pooled,
+	unsigned long *connect, unsigned long *tls, unsigned long *wait,
+	unsigned long *body);
+void nsk_fetch_timing_reset(void);
+void nsk_fetch_traffic_dump(void);
+void nsk_fetch_traffic_reset(void);
+void nsk_tls_recv_counters(unsigned int *calls, unsigned int *empty,
+	unsigned long long *bytes);
+void nsk_tls_recv_reset(void);
+
 #endif

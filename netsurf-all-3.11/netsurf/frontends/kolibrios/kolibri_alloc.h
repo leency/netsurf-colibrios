@@ -41,4 +41,10 @@ extern unsigned int nsk_heap_guard_sweep_every;
 /** Damaged blocks seen so far, over the life of the process. */
 extern unsigned int nsk_heap_guard_errors;
 
+extern size_t nsk_dl_inuse;
+int nsk_heap_guard_query(void *ptr, uint32_t *seq, uint32_t *site,
+	uint32_t *free_site);
+void nsk_heap_top_sites(const char *where);
+extern volatile int nsk_lowmem_pending;
+
 #endif /* KOLIBRI_ALLOC_H */

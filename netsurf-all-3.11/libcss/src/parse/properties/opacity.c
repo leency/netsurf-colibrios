@@ -34,28 +34,46 @@ css_error css__parse_opacity(css_language *c,
 	css_error error;
 	const css_token *token;
 	enum flag_value flag_value;
+	css_fixed num = 0;
+	bool have_num = false;
 
-	token = parserutils_vector_iterate(vector, ctx);
-	if ((token == NULL) || ((token->type != CSS_TOKEN_IDENT) && (token->type != CSS_TOKEN_NUMBER))) {
-		*ctx = orig_ctx;
-		return CSS_INVALID;
+	/* calc(): adobe.com dims a black parallax overlay with
+	 * `opacity: calc(var(--parallax-dim-max) * 0)`; dropped as invalid,
+	 * it painted opaque over the hero. */
+	if (css__parse_calc_number(c, vector, ctx, &num) == CSS_OK) {
+		have_num = true;
+		token = NULL;
+		flag_value = FLAG_VALUE__NONE;
+	} else {
+		token = parserutils_vector_iterate(vector, ctx);
+		if ((token == NULL) || ((token->type != CSS_TOKEN_IDENT) &&
+				(token->type != CSS_TOKEN_NUMBER) &&
+				(token->type != CSS_TOKEN_PERCENTAGE))) {
+			*ctx = orig_ctx;
+			return CSS_INVALID;
+		}
+		flag_value = get_css_flag_value(c, token);
 	}
-
-	flag_value = get_css_flag_value(c, token);
 
 	if (flag_value != FLAG_VALUE__NONE) {
 		error = css_stylesheet_style_flag_value(result, flag_value,
 				CSS_PROP_OPACITY);
 
-	} else if (token->type == CSS_TOKEN_NUMBER) {
-		css_fixed num = 0;
+	} else if (have_num || token->type == CSS_TOKEN_NUMBER ||
+			token->type == CSS_TOKEN_PERCENTAGE) {
 		size_t consumed = 0;
 
-		num = css__number_from_lwc_string(token->idata, false, &consumed);
-		/* Invalid if there are trailing characters */
-		if (consumed != lwc_string_length(token->idata)) {
-			*ctx = orig_ctx;
-			return CSS_INVALID;
+		if (!have_num) {
+			num = css__number_from_lwc_string(token->idata, false,
+					&consumed);
+			/* Invalid if there are trailing characters */
+			if (consumed != lwc_string_length(token->idata)) {
+				*ctx = orig_ctx;
+				return CSS_INVALID;
+			}
+			/* `opacity: 50%` (CSS Color 4) */
+			if (token->type == CSS_TOKEN_PERCENTAGE)
+				num = FDIV(num, INTTOFIX(100));
 		}
 
 		/* Clamp to range [0,1] */

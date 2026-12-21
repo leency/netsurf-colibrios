@@ -570,4 +570,7 @@ typedef nserror (*browser_window_query_callback)(bool proceed, void *pw);
  */
 nserror browser_window__reload_current_parameters(struct browser_window *bw);
 
+bool browser_window_give_up_throbber(struct browser_window *);
+void browser_window_log_throbbers(struct browser_window *);
+
 #endif

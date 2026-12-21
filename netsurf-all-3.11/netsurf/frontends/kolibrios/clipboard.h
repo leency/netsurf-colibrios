@@ -21,4 +21,10 @@
 
 extern struct gui_clipboard_table *framebuffer_clipboard_table;
 
+/* The ColibriOS system clipboard (fn 54), shared with core textareas and
+ * page selections. The get()-returned buffer is NOT NUL-terminated: always
+ * use the returned length. */
+char *kolibri_clipboard_get_text(size_t *length);
+void kolibri_clipboard_set_text(const char *buffer, size_t length);
+
 #endif

@@ -223,4 +223,7 @@ bool image_cache_is_opaque(struct content *c);
 
 content_type image_cache_content_type(void);
 
+void nsk_image_cache_counters(int *hit, int *miss, int *extra,
+	unsigned int *bytes);
+
 #endif

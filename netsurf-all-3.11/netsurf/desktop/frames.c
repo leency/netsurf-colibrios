@@ -44,6 +44,7 @@
 #include "desktop/browser_private.h"
 #include "desktop/frames.h"
 #include "desktop/scrollbar.h"
+#include "kolibrios/kolibri_debug.h"
 
 /** maximum frame resize margin */
 #define FRAME_RESIZE 6
@@ -154,7 +155,6 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
 		  (scroll_y != (bw->scroll_y != NULL));
 
 	if (changed) {
-		extern void nsk_log(const char *);
 		char b[192];
 
 		snprintf(b, sizeof b,
@@ -470,7 +470,6 @@ static bool browser_window_iframe_destroy_one(struct browser_window *window)
 
 
 #ifdef _KOLIBRIOS
-extern void nsk_log(const char *);
 
 /**
  * Hold back a Cloudflare Turnstile challenge nested two frames deep.

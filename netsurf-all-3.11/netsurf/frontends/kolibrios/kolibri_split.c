@@ -32,20 +32,10 @@
 #include "kolibrios/kolibri_chrome.h"
 #include "kolibrios/kolibri_split.h"
 #include "kolibrios/kolibri_time.h"
+#include "kolibrios/kolibri_debug.h"
+#include "kolibrios/kolibri_nsfb.h"
 
 struct nsfb_surface_rtns_s;
-extern void _nsfb_register_surface(int type,
-		const struct nsfb_surface_rtns_s *rtns, const char *name);
-extern const struct nsfb_surface_rtns_s extmem_rtns;
-extern void nsk_log(const char *str);
-extern int kolibri_win_x, kolibri_win_y;	/* libnsfb kolibri.c */
-extern int kolibri_last_scancode;		/* libnsfb kolibri.c */
-extern int kolibri_lmb_press_was_double;	/* libnsfb kolibri.c */
-extern void kolibri_set_wanted_events(uint32_t ev);	/* libnsfb kolibri.c */
-extern void kolibri_updates_begin(void);
-extern void kolibri_updates_end(nsfb_t *nsfb);
-extern void kolibri_canvas_dtext(int x, int y, unsigned int font,
-				 uint32_t colour, const char *text);
 
 int nsk_split_role = NSK_SPLIT_SINGLE;
 struct nsk_split_hdr *nsk_split = NULL;
@@ -760,9 +750,6 @@ static void sh_drop_scroll(void)
 }
 
 /* Chrome. */
-/* gui.c: the Ctrl/Shift state the address bar reads back. */
-void nsk_key_modifier_note(int keycode, bool down);
-void nsk_key_modifier_state(bool *ctrl, bool *shift);
 
 /* Window-wide shortcuts (gui.c nsk_global_input()): the worker handles them,
  * even while the address bar here holds the keys. */
@@ -1730,7 +1717,6 @@ static void sh_hover_check_outside(void)
 /* Tabs, '+' and the window buttons: the kernel must not drag by them. */
 static void sh_caption_holes(int tabs_end, int width)
 {
-	extern void kolibri_set_caption_holes(const short (*r)[4], int n);
 	short r[2][4];
 	int n = 0, bx = width - 3 * SPLIT_WINBTN_W;
 
@@ -2459,7 +2445,6 @@ static void sh_edge_pointer(void)
  * and scrollbars use the palette too. The tab strip is rebuilt anyway. */
 static void sh_check_syscolours(void)
 {
-	extern int kolibri_syscolours_changed;
 	struct nsk_syscolours old;
 
 	if (!kolibri_syscolours_changed)

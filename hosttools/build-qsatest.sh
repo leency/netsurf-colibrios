@@ -19,6 +19,6 @@ if [ "$lines" -lt 100 ]; then
 	exit 1
 fi
 
-./tcc/tcc.exe -Ishimh -o qsatest.exe qsatest.c
+${TCC:-./tcc/tcc.exe} -Ishimh -o qsatest.exe qsatest.c
 
 echo "built qsatest.exe (extract: $lines lines)"

@@ -61,6 +61,10 @@ uint32_t css_select_active_scope = CSS_SELECT_SCOPE_NONE;
  * per re-box and say whether that is the cause. */
 unsigned int css_bloom_stat_saturated;
 unsigned int css_bloom_stat_inherited;
+/* Parent blooms css__build_parent_bloom() made from the ancestors instead,
+ * and how many ancestors that walked. */
+unsigned int css_bloom_stat_built;
+unsigned int css_bloom_stat_built_walk;
 
 /* Candidate rules pulled out of each hash bucket and handed to
  * match_selector_chain(), by which bucket they came from.
@@ -816,6 +820,156 @@ css_error css_select_default_style(css_select_ctx *ctx,
 
 
 /**
+ * Add a node's own name, id and classes to a bloom filter -- what
+ * css__create_node_bloom() adds for a selected node, through the same
+ * handler calls.
+ */
+static css_error css__bloom_add_node(void *node, css_select_handler *handler,
+		void *pw, css_bloom bloom[CSS_BLOOM_SIZE])
+{
+	css_qname name = { NULL, NULL };
+	lwc_string *id = NULL;
+	lwc_string **classes = NULL;
+	uint32_t n_classes = 0, i;
+	lwc_hash hash;
+	css_error error;
+
+	error = handler->node_name(pw, node, &name);
+	if (error != CSS_OK)
+		return error;
+	if (name.name != NULL &&
+	    lwc_string_caseless_hash_value(name.name, &hash) == lwc_error_ok)
+		css_bloom_add_hash(bloom, hash);
+	if (name.ns != NULL)
+		lwc_string_unref(name.ns);
+	if (name.name != NULL)
+		lwc_string_unref(name.name);
+
+	error = handler->node_id(pw, node, &id);
+	if (error != CSS_OK)
+		return error;
+	if (id != NULL) {
+		if (lwc_string_caseless_hash_value(id, &hash) == lwc_error_ok)
+			css_bloom_add_hash(bloom, hash);
+		lwc_string_unref(id);
+	}
+
+	error = handler->node_classes(pw, node, &classes, &n_classes);
+	if (error != CSS_OK)
+		return error;
+	for (i = 0; i < n_classes; i++) {
+		if (lwc_string_caseless_hash_value(classes[i], &hash) ==
+				lwc_error_ok)
+			css_bloom_add_hash(bloom, hash);
+		lwc_string_unref(classes[i]);
+	}
+
+	return CSS_OK;
+}
+
+/** Deepest ancestor walk css__build_parent_bloom() takes on. */
+#define CSS_BLOOM_BUILD_MAX 512
+
+/**
+ * Give \a parent, which carries no bloom, the bloom its own selection would
+ * have left: walk up to the nearest ancestor that has one (or past the
+ * root), then come back down filling each node in, hanging a stub
+ * css_node_data on every node that has none -- as the saturated fallback
+ * below does for the parent alone.
+ *
+ * The saturated filter it replaces rejects nothing, and it is inherited:
+ * every node selected beneath that parent merges it into its own bloom, so
+ * the whole subtree loses the ancestor test. A node whose data the client
+ * dropped (a DOM change) gets new children selected under it before it is
+ * re-selected itself; on nba.com that made each such select try every one
+ * of the page's 1134 `.space-y-N>:not(template)~:not(template)` rules --
+ * 2500-4000 handler calls an element instead of ~50.
+ *
+ * \return CSS_OK, with *out set to the parent's bloom (owned by its node
+ *         data) or left NULL when the walk ran too deep; appropriate error
+ *         otherwise.
+ */
+static css_error css__build_parent_bloom(void *parent,
+		css_select_handler *handler, void *pw, css_bloom **out)
+{
+	void *chain[CSS_BLOOM_BUILD_MAX];
+	struct css_node_data *nd;
+	const css_bloom *above = NULL;
+	css_bloom *bloom = NULL;
+	void *node = parent;
+	uint32_t n = 0;
+	css_error error;
+
+	*out = NULL;
+
+	/* Up: collect the nodes without a bloom, nearest first. */
+	while (node != NULL) {
+		nd = NULL;
+		error = handler->get_libcss_node_data(pw, node,
+				(void **) (void *) &nd);
+		if (error != CSS_OK)
+			return error;
+		if (nd != NULL && nd->bloom != NULL) {
+			above = nd->bloom;
+			break;
+		}
+		if (n == CSS_BLOOM_BUILD_MAX)
+			return CSS_OK;		/* caller saturates */
+		chain[n++] = node;
+		error = handler->parent_node(pw, node, &node);
+		if (error != CSS_OK)
+			return error;
+	}
+
+	css_bloom_stat_built++;
+	css_bloom_stat_built_walk += n;
+
+	/* Down: each node's bloom is its own names over its parent's. */
+	while (n > 0) {
+		node = chain[--n];
+
+		bloom = calloc(sizeof(css_bloom), CSS_BLOOM_SIZE);
+		if (bloom == NULL)
+			return CSS_NOMEM;
+		error = css__bloom_add_node(node, handler, pw, bloom);
+		if (error != CSS_OK) {
+			free(bloom);
+			return error;
+		}
+		if (above != NULL)
+			css_bloom_merge(above, bloom);
+
+		nd = NULL;
+		error = handler->get_libcss_node_data(pw, node,
+				(void **) (void *) &nd);
+		if (error != CSS_OK) {
+			free(bloom);
+			return error;
+		}
+		if (nd != NULL) {
+			nd->bloom = bloom;	/* had none: checked above */
+		} else {
+			error = css__create_node_data(&nd);
+			if (error != CSS_OK) {
+				free(bloom);
+				return error;
+			}
+			nd->bloom = bloom;
+			error = handler->set_libcss_node_data(pw, node, nd);
+			if (error != CSS_OK) {
+				css__destroy_node_data(nd);
+				return error;
+			}
+		}
+		above = bloom;
+	}
+
+	*out = bloom;
+	return CSS_OK;
+}
+
+
+/**
  * Get a bloom filter for the parent node
  *
  * \param parent	Parent node to get bloom filter for
@@ -859,13 +1013,18 @@ static css_error css__get_parent_bloom(void *parent,
 		/* Need to create parent bloom */
 
 		if (parent != NULL) {
-			/* TODO:
-			 * Build & set the parent node's bloom properly.
-			 * This will speed up the case where DOM change
-			 * has caused bloom to get deleted.  For now we
-			 * fall back to a fully satruated bloom filter,
-			 * which is slower but perfectly valid.
-			 */
+			/* Build the parent's bloom from its ancestors. */
+			error = css__build_parent_bloom(parent, handler, pw,
+					&bloom);
+			if (error != CSS_OK)
+				return error;
+			if (bloom != NULL) {
+				*parent_bloom = bloom;
+				return CSS_OK;
+			}
+
+			/* Deeper than the walk will go: a fully saturated
+			 * filter, which is slower but perfectly valid. */
 			css_bloom_stat_saturated++;
 			bloom = malloc(sizeof(css_bloom) * CSS_BLOOM_SIZE);
 			if (bloom == NULL) {

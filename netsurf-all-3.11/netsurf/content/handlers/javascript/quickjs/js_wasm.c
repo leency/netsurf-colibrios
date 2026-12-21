@@ -59,6 +59,7 @@
 #include "m3_env.h"
 
 #include "js_wasm.h"
+#include "kolibrios/kolibri_debug.h"
 
 #define NSW_PAGE_SIZE 65536u
 /* wasm3 interpreter stack, in bytes.  Emscripten programs keep their own
@@ -244,7 +245,6 @@ static JSValue nsw_throw_named(JSContext *ctx, const char *cls,
 	/* HUNTING google maps: every wasm failure funnels through here, and
 	 * the page swallows all of them. Name each one. */
 	{
-		extern void nsk_log(const char *);
 		char b[220];
 
 		snprintf(b, sizeof(b), "WASMERR %.20s: %.160s\n",
@@ -484,7 +484,6 @@ static JSValue nsw_memory_grow(JSContext *ctx, JSValueConst this_val,
 		old_pages = (inst->rt->memory.mallocated ? m3_GetMemorySize(inst->rt) : 0) / NSW_PAGE_SIZE;
 		res = ResizeMemory(inst->rt, old_pages + delta);
 		{
-			extern void nsk_log(const char *);
 			char b[140];
 
 			snprintf(b, sizeof(b),
@@ -1190,7 +1189,6 @@ static JSValue nsw_module_from_bytes(JSContext *ctx, const uint8_t *bytes,
 	 * WebAssembly, and nothing here has ever said whether the module
 	 * compiles, instantiates or runs. */
 	{
-		extern void nsk_log(const char *);
 		char b[160];
 
 		snprintf(b, sizeof(b), "WASM compile bytes=%u %s\n",
@@ -1483,7 +1481,6 @@ static void nsw_sync_shared_memory(struct nsw_instance *inst)
  */
 static void nsw_log_trap(struct nsw_instance *inst, const char *res)
 {
-	extern void nsk_log(const char *);
 	IM3BacktraceInfo bt;
 	IM3BacktraceFrame f;
 	char b[260];
@@ -1544,7 +1541,6 @@ static JSValue nsw_call_m3_function(JSContext *ctx, JSValueConst inst_obj,
 	 * and getting nothing done. The import trace cannot answer it -- no
 	 * imports is exactly what both look like. */
 	{
-		extern void nsk_log(const char *);
 		static unsigned long n_call;
 		unsigned long k = ++n_call;
 
@@ -1624,7 +1620,6 @@ static JSValue nsw_call_m3_function(JSContext *ctx, JSValueConst inst_obj,
 	 * An emulator sizing its guest RAM does this once, early; a trap just
 	 * after one is a different story from a trap without one. */
 	if (inst->rt != NULL && inst->rt->memory.numPages != pages_before) {
-		extern void nsk_log(const char *);
 		char b[120];
 
 		snprintf(b, sizeof(b), "WASMMEM grow %u -> %u pages (%u KiB)\n",
@@ -1730,7 +1725,6 @@ static JSValue nsw_instantiate(JSContext *ctx, const uint8_t *bytes,
 	res = m3_ParseModule(inst->env, &inst->mod, inst->wasm_copy,
 			     (uint32_t)len);
 	{
-		extern void nsk_log(const char *);
 		char b[160];
 
 		snprintf(b, sizeof(b), "WASM parse bytes=%u %s\n",
@@ -1927,7 +1921,6 @@ memory_done:
 	}
 	inst->loaded = 1;
 	{
-		extern void nsk_log(const char *);
 		char b[160];
 
 		snprintf(b, sizeof(b),

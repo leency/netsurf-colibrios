@@ -14,9 +14,8 @@ const fs = require('fs');
 const vm = require('vm');
 const path = require('path');
 
-const SRC = path.join(__dirname,
-	'../netsurf-all-3.11/netsurf/content/handlers/javascript/quickjs/polyfill.js');
-const src = fs.readFileSync(SRC, 'utf8');
+/* polyfill.js with its polyfill/*.js sections, as the browser runs them */
+const { runPolyfill } = require('../tools/polyfillsrc.mjs');
 
 const nodeDec = new TextDecoder('utf-8', { ignoreBOM: true });
 const nodeDecBom = new TextDecoder('utf-8');
@@ -125,7 +124,7 @@ function makeSandbox(withBindings) {
 	}
 
 	vm.createContext(sandbox);
-	vm.runInContext(src, sandbox, { filename: 'polyfill.js' });
+	runPolyfill(vm, sandbox);
 	/* Constructors from the sandbox's own realm: a page's buffers are made
 	 * by the same Uint8Array/ArrayBuffer the polyfill sees, and testing
 	 * with this realm's would be testing a cross-realm path by accident. */

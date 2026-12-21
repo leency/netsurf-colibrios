@@ -46,7 +46,7 @@ compile "$DOM $WC $HB $PU" \
 
 $TCC -o parsebench_pg.exe $COMMON \
 	$DOM $WC $HB $PU -I$B/libdom/bindings/hubbub \
-	parsebench.c "$OBJ"/*.o 2>&1 | grep -v 'warning:' || true
+	parsebench.c "$OBJ"/*.o -lwinmm 2>&1 | grep -v 'warning:' || true
 
 test -f parsebench_pg.exe || { echo "parsebench_pg.exe FAILED to build" >&2; exit 1; }
 echo "built parsebench_pg.exe ($n objects)"

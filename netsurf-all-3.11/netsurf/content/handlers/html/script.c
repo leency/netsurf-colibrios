@@ -44,6 +44,8 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "javascript/quickjs/qjs.h"
+#include "kolibrios/kolibri_debug.h"
 
 static int html_inline_script_line(html_content *c, const char *text,
 				   size_t tlen);
@@ -112,7 +114,7 @@ nsk_script_recode(html_content *c, const uint8_t *data, size_t size,
 			  &conv, &conv_len) != NSERROR_OK)
 		return NULL;
 
-	{ extern void nsk_log(const char *); char b[120];
+	{ char b[120];
 	  snprintf(b, sizeof b, "SCRIPTRECODE %s %u->%u\n",
 		   c->encoding, (unsigned)size, (unsigned)conv_len);
 	  nsk_log(b); }
@@ -151,7 +153,7 @@ static bool script_fetch_failed(hlcache_handle *script)
 static void script_fetch_discard(html_content *parent, unsigned int i,
 				 struct html_script *s, hlcache_handle *script)
 {
-	{ extern void nsk_log(const char *); char b[240];
+	{ char b[240];
 	  snprintf(b, sizeof b, "SCRIPTHTTPERR i=%u code=%ld url=%.180s\n",
 	    i, content_get_http_code(script),
 	    nsurl_access(hlcache_handle_get_url(script))); nsk_log(b); }
@@ -182,7 +184,6 @@ static void script_fetch_discard(html_content *parent, unsigned int i,
 static void
 nsk_script_trace(unsigned int i, const struct html_script *s, const char *what)
 {
-	extern void nsk_log(const char *);
 	static int budget = 400;
 	const char *url = "(inline)";
 	size_t len;
@@ -353,7 +354,6 @@ static void nsk_defuse_adblocked_script(html_content *c, struct dom_node *node)
 	}
 
 	{
-		extern void nsk_log(const char *);
 		nsk_log("ADBLOCK defuse inline loader (onload/onerror)\n");
 	}
 
@@ -484,7 +484,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 	bool defer_blocked = false;
 
 	if (c->jsthread == NULL) {
-		{ extern void nsk_log(const char *); static int budget = 10;
+		{ static int budget = 10;
 		  if (budget > 0) { budget--;
 			nsk_log("SCRIPT no-jsthread\n"); } }
 		return NSERROR_BAD_PARAMETER;
@@ -517,7 +517,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 			 * whole deferred queue, not just this script, so
 			 * document order survives the wait. */
 			if (s->module && !html_module_graph_complete(c)) {
-				{ extern void nsk_log(const char *);
+				{
 				  static int budget = 40; char b[80];
 				  if (budget > 0) { budget--;
 					snprintf(b, sizeof(b),
@@ -678,7 +678,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 
 	/* One line per pass, so the last pass of a load says outright how many
 	 * scripts the page ended up never running. */
-	{ extern void nsk_log(const char *); static int budget = 200;
+	{ static int budget = 200;
 	  unsigned int pending = 0; char b[100];
 	  for (i = 0; i != c->scripts_count; i++)
 		if (c->scripts[i].already_started == false)
@@ -1294,7 +1294,7 @@ exec_src_script(html_content *c,
 	 * decided it. An ordering fault shows up as a ReferenceError inside
 	 * the wrong bundle, several seconds and one race later, with nothing
 	 * in the log tying it back to this decision. */
-	{ extern void nsk_log(const char *);
+	{
 	  static int budget = 16;
 	  if (budget > 0) {
 		void *m = NULL;
@@ -1428,7 +1428,6 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype,
 	if (c->kos_saw_antiadblock &&
 	    nsk_is_antiadblock_bootstrap(dom_string_data(script),
 					 dom_string_byte_length(script))) {
-		extern void nsk_log(const char *);
 		nsk_log("ADBLOCK defuse inline anti-adblock bootstrap\n");
 		dom_string_unref(script);
 		return DOM_HUBBUB_OK;
@@ -1485,7 +1484,7 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype,
 		if (c->conversion_begun &&
 		    c->parse_in_progress == false &&
 		    html_module_graph_complete(c)) {
-			{ extern void nsk_log(const char *);
+			{
 			  static int budget = 20;
 			  if (budget > 0) { budget--;
 				nsk_log("SCRIPT modnow (inserted after parse)\n"); } }
@@ -1509,17 +1508,12 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype,
 	if (script_handler != NULL) {
 		dom_node *saved;
 		/* quickjs/qjs_prof.c: the bytecode cache keys an inline script
-		 * by its document, since it has no URL of its own. */
-		extern char nsk_jsbc_inline_origin[300];
-		/* ...and names it after the document, as Firefox does. */
-		extern char nsk_inline_doc_url[400];
-
+		 * by its document, since it has no URL of its own... */
 		snprintf(nsk_jsbc_inline_origin, sizeof(nsk_jsbc_inline_origin),
 			 "%s", nsurl_access(c->base_url));
+		/* ...and names it after the document, as Firefox does. */
 		snprintf(nsk_inline_doc_url, sizeof(nsk_inline_doc_url), "%s",
 			 nsurl_access(content_get_url(&c->base)));
-
-		extern int nsk_inline_line;
 
 		nsk_inline_line = html_inline_script_line(c,
 				dom_string_data(script),
@@ -1698,7 +1692,7 @@ html_process_script(void *ctx, dom_node *node)
 		if (dom_element_has_attribute((dom_element *) node,
 				corestring_dom_nomodule, &nomodule) ==
 					DOM_NO_ERR && nomodule) {
-			{ extern void nsk_log(const char *); static int budget = 20;
+			{ static int budget = 20;
 			  if (budget > 0) { budget--;
 				nsk_log("SCRIPT nomodule-skip\n"); } }
 			dom_string_unref(mimetype);

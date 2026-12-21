@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include <dom/dom.h>
+#include <nsutils/time.h>
 
 #include "utils/corestrings.h"
 #include "utils/messages.h"
@@ -55,6 +56,7 @@
 #include "css/customprops.h"
 #include "css/utils.h"
 #include "html/box.h"
+#include "html/html.h"
 #include "html/box_manipulate.h"
 #include "html/box_construct.h"
 #include "html/box_textarea.h"
@@ -71,6 +73,8 @@
 #include "html/textselection.h"
 #include "html/style_features.h"
 #include "image/video.h"
+#include "kolibrios/gui.h"
+#include "kolibrios/kolibri_debug.h"
 
 /**
  * Get pointer shape for given box
@@ -511,7 +515,6 @@ mouse_action_drag_selection(html_content *html,
 	/* TEMPORARY (text selection never reaches the core): does the track
 	 * half of the gesture arrive, and does it land on a text box? */
 	{
-		extern void nsk_log(const char *);
 		static int budget = 12;
 
 		if (budget > 0) {
@@ -2179,7 +2182,6 @@ default_mouse_action(html_content *html,
 		/* TEMPORARY (text selection never reaches the core): which of
 		 * the three gates the gesture falls out of. */
 		if (mouse & (BROWSER_MOUSE_DRAG_1 | BROWSER_MOUSE_PRESS_1)) {
-			extern void nsk_log(const char *);
 			static int budget = 12;
 
 			if (budget > 0) {
@@ -2211,7 +2213,6 @@ default_mouse_action(html_content *html,
 					       &pixel_offset);
 
 			{
-				extern void nsk_log(const char *);
 				static int budget = 12;
 
 				if (budget > 0 &&
@@ -2760,7 +2761,6 @@ mouse_dispatch_dom_events_inner(html_content *html,
 		 * computes the wrong number. Budgeted: this is one line per
 		 * boundary crossing, and the pointer crosses a lot. */
 		{
-			extern void nsk_log(const char *);
 			static int budget = 120;
 
 			if (budget > 0) {
@@ -2841,9 +2841,6 @@ mouse_dispatch_dom_events_inner(html_content *html,
 		 * here, and a popup toggled from a mousedown handler would
 		 * otherwise have its first half unlogged. */
 		{
-			extern int nsk_dom_trace;
-			extern int nsk_dom_trace_ever;
-			extern int nsk_dom_trace_arm;
 			if (nsk_dom_trace_arm) {
 				nsk_dom_trace = 3000;
 				nsk_dom_trace_ever = 1;
@@ -2887,7 +2884,6 @@ mouse_dispatch_dom_events_inner(html_content *html,
 		 * cancelling) for any target it cannot walk up to the
 		 * editor's wrapper from. */
 		{
-			extern void nsk_log(const char *);
 			/* Generous: presses are rare, and a budget small
 			 * enough to be spent by the pages visited BEFORE the
 			 * one being investigated is a trace that is never
@@ -3698,7 +3694,6 @@ mouse_action_drag_none(html_content *html,
 	{
 		/* TEMPORARY: trace the hit test's stacking passes, but only
 		 * for real clicks -- every pointer move runs one too. */
-		extern bool nsk_hit_trace;
 
 		nsk_hit_trace = (mouse & (BROWSER_MOUSE_PRESS_1 |
 					  BROWSER_MOUSE_CLICK_1)) != 0;
@@ -3754,7 +3749,6 @@ mouse_action_drag_none(html_content *html,
 	 * at the same point -- what is under the pointer NOW is what the
 	 * default action applies to. */
 	if (html->kos_box_generation != gen) {
-		extern void nsk_log(const char *);
 		char b[96];
 
 		snprintf(b, sizeof(b), "MASREHIT gen=%u->%u at=%d,%d\n",
@@ -3933,9 +3927,6 @@ mouse_action_drag_none(html_content *html,
 		 * budget used to be armed from prints after the dispatch, so
 		 * the "show" half of a popup toggle was always missing.) */
 		{
-			extern int nsk_dom_trace;
-			extern int nsk_dom_trace_ever;
-			extern int nsk_dom_trace_arm;
 			if (nsk_dom_trace_arm) {
 				nsk_dom_trace = 3000;
 				nsk_dom_trace_ever = 1;
@@ -3965,7 +3956,6 @@ mouse_action_drag_none(html_content *html,
 		 * from act_url/act_target/act_frag and the held node; drop
 		 * the box-owned pointers that anything else here would read. */
 		if (html->kos_box_generation != gen) {
-			extern void nsk_log(const char *);
 			char b[96];
 
 			snprintf(b, sizeof(b),
@@ -4017,16 +4007,12 @@ mouse_action_drag_none(html_content *html,
 			 * Rebox/paint events stay logged past the budget --
 			 * see nsk_dom_trace_ever. */
 			{
-				extern int nsk_dom_trace;
-				extern int nsk_dom_trace_ever;
-				extern int nsk_dom_trace_arm;
 				if (nsk_dom_trace_arm) {
 					nsk_dom_trace = 3000;
 					nsk_dom_trace_ever = 1;
 				}
 			}
 			{
-				extern void nsk_log(const char *);
 				nsk_log(b);
 			}
 			if (cls != NULL) {
@@ -4345,7 +4331,6 @@ bool html_keypress(struct content *c, uint32_t key)
 		 * whether the event is dispatched at all and at what. Keys
 		 * are rare enough to log unconditionally. */
 		{
-			extern void nsk_log(const char *);
 			char b[192];
 
 			snprintf(b, sizeof(b),
@@ -4379,7 +4364,6 @@ bool html_keypress(struct content *c, uint32_t key)
 	 * layout-mapped ones above 0x7f, so the plain ASCII band is exactly
 	 * the set this concerns. */
 	{
-		extern void nsk_key_modifier_state(bool *ctrl, bool *shift);
 		bool ctrl = false, shift = false;
 
 		nsk_key_modifier_state(&ctrl, &shift);
@@ -4403,7 +4387,7 @@ bool html_keypress(struct content *c, uint32_t key)
 		struct box *tabox = html_focused_textarea_box(html);
 
 		if (tabox == NULL) {
-			{ extern void nsk_log(const char *); static int budget = 20;
+			{ static int budget = 20;
 			  if (budget > 0) { budget--;
 				nsk_log("NSKEY focus box gone\n"); } }
 			return false;
@@ -4707,8 +4691,6 @@ void html_scroll_snap(struct box *box)
 	}
 
 	{
-		extern void nsk_log(const char *);
-		extern int nsk_log_enabled;
 		static int budget = 60;
 		char b[160];
 
@@ -4822,7 +4804,6 @@ void html_overflow_scroll_callback(void *client_data,
  */
 void html_scrollbar_forget(struct scrollbar *scrollbar)
 {
-	extern void nsk_log(const char *);
 	struct html_scrollbar_data *data;
 	html_content *html;
 	union html_drag_owner none;
@@ -5205,7 +5186,6 @@ void html_focus_fixup_cb(void *pw)
 	}
 
 	{
-		extern void nsk_log(const char *);
 		static int budget = 20;
 
 		if (budget > 0) {
@@ -5597,7 +5577,7 @@ void html_set_script_focus(html_content *html, dom_node *node)
 		return;
 	}
 
-	{ extern void nsk_log(const char *);
+	{
 	  static int budget = 60;
 
 	  if (budget > 0) {
@@ -5616,7 +5596,6 @@ void html_set_script_focus(html_content *html, dom_node *node)
 		/* Refuse the hop rather than recurse. The focus stays where the
 		 * last accepted call put it, which is what a focus trap fighting
 		 * itself would have settled on anyway. */
-		extern void nsk_log(const char *);
 		static int budget = 5;
 
 		if (budget > 0) {
@@ -5646,7 +5625,6 @@ void html_set_script_focus(html_content *html, dom_node *node)
 	 *   ta=0        -> the node has no text gadget (no box, or no widget)
 	 */
 	{
-		extern void nsk_log(const char *);
 		static int budget = 200;
 
 		if (budget > 0) {

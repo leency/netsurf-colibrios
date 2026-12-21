@@ -40,4 +40,18 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p);
  */
 int schedule_run(void);
 
+extern unsigned int nsk_sched_capped;
+extern unsigned int nsk_sched_empty;
+extern unsigned int nsk_sched_examined;
+extern unsigned int nsk_sched_fired;
+extern unsigned int nsk_sched_nodes;
+extern unsigned int nsk_sched_overdue;
+extern unsigned int nsk_sched_passes;
+void nsk_sched_queue_dump(void);
+extern unsigned int nsk_sched_ret0;
+extern unsigned int nsk_sched_timecap;
+void nsk_sched_top_dump(void);
+void nsk_sched_top_reset(void);
+void nsk_sched_win_dump(int emit);
+
 #endif
